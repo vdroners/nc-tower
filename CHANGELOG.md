@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.18.2] - 2026-10-05
+
+### Changed
+- Supports Nextcloud 35 (`max-version="35"`); verified on 35.0.1.
+
 ## [1.18.1] - 2026-09-09
 
 Fixes a dashboard-wide crash caused by a widget-id mismatch.
