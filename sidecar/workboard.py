@@ -21,6 +21,23 @@ def _collect_simple_spans(s: str) -> list[tuple[int, int]]:
     for pat in SECRET_PATTERNS_SIMPLE:
         for match in pat.finditer(s):
             spans.append((match.start(), match.end()))
+    # Also check short keys / joins: prefix at boundary followed by [+/=_-]
+    for pat in SHORT_KEY_PREFIX_PATTERNS:
+        for match in pat.finditer(s):
+            start = match.start()
+            end = match.end()
+            # If followed by [+/=_-], take the whole following run of [A-Za-z0-9+/=_-]
+            while end < len(s) and (s[end].isalnum() or s[end] in '+/=_-'):
+                end += 1
+            spans.append((start, end))
+    # Also check Bearer without space (e.g. BearerFAKE/)
+    bearer_pat = re.compile(r"(?i)\bbearer\S*")
+    for match in bearer_pat.finditer(s):
+        start = match.start()
+        end = match.end()
+        while end < len(s) and (s[end].isalnum() or s[end] in '+/=_-'):
+            end += 1
+        spans.append((start, end))
     return spans
 
 
@@ -436,11 +453,25 @@ def _sanitize_provider(obj: dict[str, Any]) -> dict[str, Any]:
 def _sanitize_needs_sarge(obj: dict[str, Any]) -> dict[str, Any]:
     out = {}
     # nullable str fields
-    for key in ("id", "question", "asked_at", "answered_at", "answer", "source"):
+    for key in (
+        "id", "question", "asked_at", "answered_at", "answer", "source",
+        "item", "rec", "type", "withdrawn_at", "withdraw_reason", "via"
+    ):
         if key in obj:
             v = _sanitize_nullable_str(obj[key], key)
             if v is not _DROP:
+                # Validate type enum if present
+                if key == "type" and v is not None and v not in ("ask", "answer", "withdraw"):
+                    continue
+                # Validate via enum if present
+                if key == "via" and v is not None and v not in ("board", "chat"):
+                    continue
                 out[key] = v
+    # option_index: nullable int
+    if "option_index" in obj:
+        v = _sanitize_nullable_int(obj["option_index"])
+        if v is not _DROP:
+            out["option_index"] = v
     # options: str_list
     if "options" in obj:
         v = _sanitize_str_list(obj["options"], "options")
@@ -526,17 +557,25 @@ URL_USERINFO_PATTERN = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)[^/\s@]+@")
 # Simple secret patterns (direct replacement)
 SECRET_PATTERNS_SIMPLE = [
     # sk-... (4+ chars after prefix)
-    re.compile(r"sk-[A-Za-z0-9_-]{4,}"),
+    re.compile(r"(?<![A-Za-z0-9+/=_-])sk-[A-Za-z0-9_-]{4,}"),
     # xai-... (4+ chars after prefix)
-    re.compile(r"xai-[A-Za-z0-9_-]{4,}"),
+    re.compile(r"(?<![A-Za-z0-9+/=_-])xai-[A-Za-z0-9_-]{4,}"),
     # ghp_... or gho_... (8+ chars after prefix)
-    re.compile(r"gh[po]_[A-Za-z0-9_]{8,}"),
+    re.compile(r"(?<![A-Za-z0-9+/=_-])gh[po]_[A-Za-z0-9_]{8,}"),
     # AIza... (20+ chars after prefix)
-    re.compile(r"AIza[A-Za-z0-9_-]{20,}"),
+    re.compile(r"(?<![A-Za-z0-9+/=_-])AIza[A-Za-z0-9_-]{20,}"),
     # nvapi-... (8+ chars after prefix)
-    re.compile(r"nvapi-[A-Za-z0-9_-]{8,}"),
+    re.compile(r"(?<![A-Za-z0-9+/=_-])nvapi-[A-Za-z0-9_-]{8,}"),
     # Bearer <token> (case-insensitive, token can have odd chars)
     re.compile(r"(?i)bearer\s+\S+"),
+]
+
+SHORT_KEY_PREFIX_PATTERNS = [
+    re.compile(r"(?<![A-Za-z0-9+/=_-])sk-[A-Za-z0-9_-]{0,3}(?=[+/=_-])"),
+    re.compile(r"(?<![A-Za-z0-9+/=_-])xai-[A-Za-z0-9_-]{0,3}(?=[+/=_-])"),
+    re.compile(r"(?<![A-Za-z0-9+/=_-])gh[po]_[A-Za-z0-9_]{0,7}(?=[+/=_-])"),
+    re.compile(r"(?<![A-Za-z0-9+/=_-])AIza[A-Za-z0-9_-]{0,19}(?=[+/=_-])"),
+    re.compile(r"(?<![A-Za-z0-9+/=_-])nvapi-[A-Za-z0-9_-]{0,7}(?=[+/=_-])"),
 ]
 
 # Opaque run patterns with replacement functions

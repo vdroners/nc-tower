@@ -860,5 +860,105 @@ class TestWorkboardBF5Fixes(unittest.TestCase):
         self.assertEqual(res["data"]["collector"], "[MASKED]")
 
 
+class TestWorkboardBF6Fixes(unittest.TestCase):
+    """Tests for BF6-1, BF6-2, BF6-4 fixes."""
+
+    def setUp(self):
+        self.tmp_dir = tempfile.TemporaryDirectory()
+        self.state_dir = Path(self.tmp_dir.name)
+        self.board_path = self.state_dir / "workboard.json"
+
+    def tearDown(self):
+        self.tmp_dir.cleanup()
+
+    # Trap 0 / Trap 1 / Trap 2 / Trap 4 tests
+
+    def test_bf6_word_boundary_survives(self):
+        for s in [
+            "risk-assessment",
+            "task-sk-board",
+            "desk-lamp",
+            "disk-usage-report",
+            "revc1-composer-w5-signed-checklist-amend-void Run 2",
+        ]:
+            payload = {"schema": 1, "generated_at": "2026-11-29T12:00:00Z", "collector": s}
+            self.board_path.write_text(json.dumps(payload))
+            res = load_workboard(self.board_path)
+            self.assertEqual(res["data"]["collector"], s, f"Word boundary violated for: {s}")
+
+    def test_bf6_short_keys_and_joins(self):
+        cases = [
+            ("sk-abc/" + "B" * 20, "[MASKED]"),
+            ("sk-/" + "QWERTYUIOPASDFGHJKLZ", "[MASKED]"),
+            ("sk-+" + "QWERTYUIOPASDFGHJKLZ", "[MASKED]"),
+            ("sk-=/" + "QWERTYUIOPASDFGHJKLZ", "[MASKED]"),
+            ("xai-ab+" + "C" * 20, "[MASKED]"),
+            ("AIza" + "A" * 19 + "/" + "B" * 20, "[MASKED]"),
+            ("ghp_FAKEFAK/" + "C" * 16, "[MASKED]"),
+            ("ghp_-/" + "C" * 8, "[MASKED]"),
+            ("nvapi-" + "N" * 7 + "/" + "D" * 20, "[MASKED]"),
+            ("AIza/QWERTYUI", "[MASKED]"),
+            ("AIza_QWERTYUI", "[MASKED]"),
+            ("BearerFAKE/" + "Z" * 20, "[MASKED]"),
+            ("two sk-FAKE1/" + "Q" * 12 + " and xai-Z9/" + "R" * 12, "two [MASKED] and [MASKED]"),
+            ("xai-Z9/" + "R" * 12, "[MASKED]"),
+            ("sk-A+" + "B" * 16, "[MASKED]"),
+            ("sk-ab", "sk-ab"),  # bare prefix with 1-3 chars and nothing joined stays
+        ]
+        for val, expected in cases:
+            payload = {"schema": 1, "generated_at": "2026-11-29T12:00:00Z", "collector": val}
+            self.board_path.write_text(json.dumps(payload))
+            res = load_workboard(self.board_path)
+            self.assertEqual(res["data"]["collector"], expected, f"Failed for val: {val}")
+
+    def test_bf6_needs_sarge_allowlist_and_validation(self):
+        payload = {
+            "schema": 1,
+            "generated_at": "2026-11-29T12:00:00Z",
+            "needs_sarge": [
+                {
+                    "id": "n1",
+                    "question": "q",
+                    "asked_at": "t1",
+                    "answered_at": "t2",
+                    "answer": "a",
+                    "source": "s",
+                    "options": ["opt1"],
+                    "item": "item1",
+                    "rec": "rec1",
+                    "type": "ask",
+                    "withdrawn_at": "t3",
+                    "withdraw_reason": "r1",
+                    "via": "board",
+                    "option_index": 0,
+                    "unknown_field": "drop",
+                },
+                {
+                    "id": "n2",
+                    "type": "invalid_type",
+                    "via": "invalid_via",
+                    "option_index": {"not": "int"},
+                },
+            ],
+        }
+        self.board_path.write_text(json.dumps(payload))
+        res = load_workboard(self.board_path)
+        self.assertTrue(res["ok"])
+        ns = res["data"]["needs_sarge"]
+        self.assertEqual(ns[0]["item"], "item1")
+        self.assertEqual(ns[0]["rec"], "rec1")
+        self.assertEqual(ns[0]["type"], "ask")
+        self.assertEqual(ns[0]["withdrawn_at"], "t3")
+        self.assertEqual(ns[0]["withdraw_reason"], "r1")
+        self.assertEqual(ns[0]["via"], "board")
+        self.assertEqual(ns[0]["option_index"], 0)
+        self.assertNotIn("unknown_field", ns[0])
+
+        # invalid type/via dropped
+        self.assertNotIn("type", ns[1])
+        self.assertNotIn("via", ns[1])
+        self.assertNotIn("option_index", ns[1])
+
+
 if __name__ == "__main__":
     unittest.main()
