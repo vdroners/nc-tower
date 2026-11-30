@@ -9,7 +9,9 @@ use OCP\AppFramework\Http\Attribute\NoCSRFRequired;
 use OCP\AppFramework\Http\DataResponse;
 use OCA\NcTower\Service\EndpointConfigService;
 use OCP\IConfig;
+use OCP\IGroupManager;
 use OCP\IRequest;
+use OCP\IUserSession;
 use Psr\Log\LoggerInterface;
 
 /**
@@ -23,9 +25,24 @@ class TowerController extends Controller {
 		private IConfig $config,
 		private LoggerInterface $logger,
 		private EndpointConfigService $endpoints,
+		private IUserSession $userSession,
+		private IGroupManager $groupManager,
 	) {
 		parent::__construct($appName, $request);
 	}
+
+	/**
+	 * Test seam for the command rate limit. Not a constructor argument:
+	 * Nextcloud would autowire an optional service param (trap 70).
+	 *
+	 * @param callable(string):bool $limiter
+	 */
+	public function setWorkboardRateLimit(callable $limiter): void {
+		$this->workboardRateLimit = $limiter;
+	}
+
+	/** @var callable(string):bool|null */
+	private $workboardRateLimit = null;
 
 	private function sidecarBase(): string {
 		return $this->endpoints->getSidecarUrl();
@@ -324,6 +341,76 @@ class TowerController extends Controller {
 		return $this->getJson('/ops/workboard', 15);
 	}
 
+	/**
+	 * Peer admin gate. requireGroupAccess() plus groupManager->isAdmin($userId)
+	 * returns 403. The session user is the only identity; the body is not.
+	 */
+	private function requireGroupAccess(): ?DataResponse {
+		$user = $this->userSession->getUser();
+		if ($user === null) {
+			return new DataResponse([
+				'ok' => false,
+				'error' => 'forbidden',
+				'message' => 'administrator access required',
+			], 403);
+		}
+		$userId = $user->getUID();
+		if (!$this->groupManager->isAdmin($userId)) {
+			return new DataResponse([
+				'ok' => false,
+				'error' => 'forbidden',
+				'message' => 'administrator access required',
+			], 403);
+		}
+		return null;
+	}
+
+	private function workboardCommandAllowed(string $userId): bool {
+		if ($this->workboardRateLimit !== null) {
+			return (bool) ($this->workboardRateLimit)($userId);
+		}
+		return WorkboardCommandRateLimit::allow($userId);
+	}
+
+	/**
+	 * CSRF required — enqueues one allowlisted command. The sidecar writes a
+	 * file; this method does not shell out.
+	 */
+	public function workboardCommand(): DataResponse {
+		$denied = $this->requireGroupAccess();
+		if ($denied !== null) {
+			return $denied;
+		}
+		$user = $this->userSession->getUser();
+		if ($user === null) {
+			return new DataResponse([
+				'ok' => false,
+				'error' => 'forbidden',
+				'message' => 'administrator access required',
+			], 403);
+		}
+		$userId = $user->getUID();
+		if (!$this->workboardCommandAllowed($userId)) {
+			return new DataResponse(['ok' => false, 'error' => 'rate_limited'], 429);
+		}
+		$body = $this->jsonBody();
+		unset($body['user']);
+		$body['user'] = $userId;
+		return $this->requestJson('POST', '/ops/workboard/command', $body, 30);
+	}
+
+	#[NoCSRFRequired]
+	public function workboardCommandStatus(string $id): DataResponse {
+		$denied = $this->requireGroupAccess();
+		if ($denied !== null) {
+			return $denied;
+		}
+		if (preg_match('/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/', $id) !== 1) {
+			return new DataResponse(['ok' => false, 'error' => 'bad_id'], 400);
+		}
+		return $this->getJson('/ops/workboard/command/' . rawurlencode($id), 15);
+	}
+
 	/** CSRF required — mutator */
 	public function opsInboxArchiveStale(): DataResponse {
 		$body = $this->jsonBody();
@@ -522,5 +609,70 @@ class TowerController extends Controller {
 	#[NoCSRFRequired]
 	public function tools(): DataResponse {
 		return new DataResponse($this->endpoints->buildToolsPayload());
+	}
+}
+
+/**
+ * Ten command requests per minute per user.
+ * APCu when the extension is loaded, otherwise memory in this process.
+ * The controller test seam is setWorkboardRateLimit(), not a constructor param.
+ */
+final class WorkboardCommandRateLimit {
+	public const LIMIT = 10;
+	public const WINDOW = 60;
+	private const PREFIX = 'nc_tower_wb_cmd_';
+
+	/** @var array<string, list<int>> */
+	private static array $memory = [];
+
+	public static function allow(string $userId, ?int $now = null): bool {
+		$now = $now ?? time();
+		$key = self::PREFIX . hash('sha256', $userId);
+		if (function_exists('apcu_fetch') && function_exists('apcu_store')) {
+			return self::allowApcu($key, $now);
+		}
+		return self::allowMemory($key, $now);
+	}
+
+	public static function resetMemory(): void {
+		self::$memory = [];
+	}
+
+	private static function allowMemory(string $key, int $now): bool {
+		$hits = self::$memory[$key] ?? [];
+		$fresh = [];
+		foreach ($hits as $ts) {
+			if (is_int($ts) && ($now - $ts) < self::WINDOW) {
+				$fresh[] = $ts;
+			}
+		}
+		if (count($fresh) >= self::LIMIT) {
+			self::$memory[$key] = $fresh;
+			return false;
+		}
+		$fresh[] = $now;
+		self::$memory[$key] = $fresh;
+		return true;
+	}
+
+	/** @param list<int> $hits */
+	private static function allowApcu(string $key, int $now): bool {
+		$ok = false;
+		$hits = apcu_fetch($key, $ok);
+		$fresh = [];
+		if ($ok && is_array($hits)) {
+			foreach ($hits as $ts) {
+				if (is_int($ts) && ($now - $ts) < self::WINDOW) {
+					$fresh[] = $ts;
+				}
+			}
+		}
+		if (count($fresh) >= self::LIMIT) {
+			apcu_store($key, $fresh, self::WINDOW);
+			return false;
+		}
+		$fresh[] = $now;
+		apcu_store($key, $fresh, self::WINDOW);
+		return true;
 	}
 }
