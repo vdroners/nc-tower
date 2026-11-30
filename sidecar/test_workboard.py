@@ -688,6 +688,116 @@ class TestWorkboardBF4Fixes(unittest.TestCase):
         self.assertEqual(res["data"]["collector"], "[MASKED]")
 
 
+class TestWorkboardBF5Regression(unittest.TestCase):
+    """Regression tests for BF5-2: ensure fix-round-4 tests stay green."""
+
+    def setUp(self):
+        self.tmp_dir = tempfile.TemporaryDirectory()
+        self.state_dir = Path(self.tmp_dir.name)
+        self.board_path = self.state_dir / "workboard.json"
+
+    def tearDown(self):
+        self.tmp_dir.cleanup()
+
+    # --- BF4-1 regression tests ---
+
+    def test_bf4_tails_data_equals_a32_slash_b20(self):
+        # Data = + A*32 + / + B*20 + end -> Data [MASKED] end
+        run = "=" + "A" * 32 + "/" + "B" * 20
+        payload = {"schema": 1, "generated_at": "2026-11-29T12:00:00Z", "collector": "Data " + run + " end"}
+        self.board_path.write_text(json.dumps(payload))
+        res = load_workboard(self.board_path)
+        self.assertEqual(res["data"]["collector"], "Data [MASKED] end")
+
+    def test_bf4_tails_data_ab1_c27_dash_d20_slash_e20(self):
+        # Data Ab1 + C*27 + - + D*20 + / + E*20 + end -> Data [MASKED] end
+        run = "Ab1" + "C" * 27 + "-" + "D" * 20 + "/" + "E" * 20
+        payload = {"schema": 1, "generated_at": "2026-11-29T12:00:00Z", "collector": "Data " + run + " end"}
+        self.board_path.write_text(json.dumps(payload))
+        res = load_workboard(self.board_path)
+        self.assertEqual(res["data"]["collector"], "Data [MASKED] end")
+
+    def test_bf4_tails_revc1_long_token_no_tail_left(self):
+        # revc1-AbCdEfGhIjKlMnOpQrStUvWxYz0123456789/abcdefghijabcdefghij -> no abcdefghij left
+        run = "revc1-AbCdEfGhIjKlMnOpQrStUvWxYz0123456789/abcdefghijabcdefghij"
+        payload = {"schema": 1, "generated_at": "2026-11-29T12:00:00Z", "collector": run}
+        self.board_path.write_text(json.dumps(payload))
+        res = load_workboard(self.board_path)
+        self.assertEqual(res["data"]["collector"], "[MASKED]")
+        self.assertNotIn("abcdefghij", res["data"]["collector"])
+
+    # --- BF4-2 regression tests ---
+
+    def test_bf4_overmask_editing_preflight_item2_unchanged(self):
+        # Editing src/components/PreflightChecklistPanel/Item2.vue is masked today -> unchanged
+        path = "Editing src/components/PreflightChecklistPanel/Item2.vue"
+        payload = {"schema": 1, "generated_at": "2026-11-29T12:00:00Z", "collector": path}
+        self.board_path.write_text(json.dumps(payload))
+        res = load_workboard(self.board_path)
+        self.assertEqual(res["data"]["collector"], path)
+
+    def test_bf4_overmask_apps_nc_gcs_preflight_unchanged(self):
+        # apps/nc_gcs/src/components/PreflightChecklist.vue unchanged
+        path = "apps/nc_gcs/src/components/PreflightChecklist.vue"
+        payload = {"schema": 1, "generated_at": "2026-11-29T12:00:00Z", "collector": path}
+        self.board_path.write_text(json.dumps(payload))
+        res = load_workboard(self.board_path)
+        self.assertEqual(res["data"]["collector"], path)
+
+    def test_bf4_overmask_40char_with_one_slash_upper_digit_masked(self):
+        # 40+ run with one '/', uppercase and a digit (e.g. AbC1*10 + /x) is still masked
+        run = ("AbC1" * 10) + "/x"  # 40 chars + 2 = 42 chars
+        payload = {"schema": 1, "generated_at": "2026-11-29T12:00:00Z", "collector": run}
+        self.board_path.write_text(json.dumps(payload))
+        res = load_workboard(self.board_path)
+        self.assertEqual(res["data"]["collector"], "[MASKED]")
+
+    # --- BF4-3 regression tests ---
+
+    def test_bf4_slug_run2_unchanged(self):
+        # revc1-composer-w5-signed-checklist-amend-void Run 2
+        slug = "revc1-composer-w5-signed-checklist-amend-void Run 2"
+        payload = {"schema": 1, "generated_at": "2026-11-29T12:00:00Z", "collector": slug}
+        self.board_path.write_text(json.dumps(payload))
+        res = load_workboard(self.board_path)
+        self.assertEqual(res["data"]["collector"], slug)
+
+    def test_bf4_slug_fix_needed_unchanged(self):
+        # same id + FIX NEEDED
+        slug = "revc1-composer-w5-signed-checklist-amend-void FIX NEEDED"
+        payload = {"schema": 1, "generated_at": "2026-11-29T12:00:00Z", "collector": slug}
+        self.board_path.write_text(json.dumps(payload))
+        res = load_workboard(self.board_path)
+        self.assertEqual(res["data"]["collector"], slug)
+
+    def test_bf4_lowercase_path_unchanged(self):
+        # src/components/preflightchecklistpanel/overview unchanged
+        path = "src/components/preflightchecklistpanel/overview"
+        payload = {"schema": 1, "generated_at": "2026-11-29T12:00:00Z", "collector": path}
+        self.board_path.write_text(json.dumps(payload))
+        res = load_workboard(self.board_path)
+        self.assertEqual(res["data"]["collector"], path)
+
+    def test_bf4_a41_masked(self):
+        # a*41 masked
+        run = "a" * 41
+        payload = {"schema": 1, "generated_at": "2026-11-29T12:00:00Z", "collector": run}
+        self.board_path.write_text(json.dumps(payload))
+        res = load_workboard(self.board_path)
+        self.assertEqual(res["data"]["collector"], "[MASKED]")
+
+    def test_bf4_40char_lowercase_hex_in_commit_kept(self):
+        # 40-char lowercase hex in field 'commit' kept
+        payload = {
+            "schema": 1,
+            "generated_at": "2026-11-29T12:00:00Z",
+            "items": [{"id": "job-1", "checklist": [{"label": "step", "state": "done", "commit": "a" * 40}]}]
+        }
+        self.board_path.write_text(json.dumps(payload))
+        res = load_workboard(self.board_path)
+        self.assertEqual(res["data"]["items"][0]["checklist"][0]["commit"], "a" * 40)
+
+
 class TestWorkboardBF5Fixes(unittest.TestCase):
     """Tests for BF5-1: key-prefix tails in mask_secrets."""
 
