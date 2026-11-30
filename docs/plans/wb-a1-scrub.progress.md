@@ -9,7 +9,7 @@ STARTED 2026-11-30T01:12:00-08:00  CAP 80
 feat/wb-a1-scrub · Base: main b298b2b
 
 ## Found, not fixed
-- tools/workboard/scrub.py:1 — SyntaxWarning: invalid escape sequence '\s' in module docstring (raw string needed)
+(none)
 
 ## Report
 
