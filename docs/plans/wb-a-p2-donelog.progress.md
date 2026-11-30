@@ -21,6 +21,6 @@ STATUS: DONE
 ## Fix round 1
 - [x] AP2F-1 — done — 9408328 — read_tail no-newline window returns empty; is_failure treats incomplete* as failure; removed Optional import
 - [x] AP2F-2 — done — ae012ae — test_max_bytes_no_newline_returns_empty; test_incomplete_statuses_are_failure; test_max_bytes_cuts_first_partial_line asserts count dropped
-- [x] AP2F-3 — done — <this commit> — progress file updated with branch line, AP2-3 hash, Fix round 1 section
+- [x] AP2F-3 — done — 4bdfa9c — progress file updated with branch line, AP2-3 hash, Fix round 1 section
 Test command: python3 -m unittest tools/workboard/tests/test_donelog.py
 Test results: 27 tests passed, 0 failed

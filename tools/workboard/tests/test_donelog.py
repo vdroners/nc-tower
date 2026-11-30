@@ -241,6 +241,16 @@ class TestIsFailure(unittest.TestCase):
             rec = {"status": status}
             self.assertFalse(is_failure(rec), f"Expected {status} to not be failure")
 
+    def test_non_string_status_returns_false(self):
+        # non-string status should not raise, should return False
+        rec = {"status": 1}
+        self.assertFalse(is_failure(rec))
+        # Also test other non-string types
+        rec = {"status": 3.14}
+        self.assertFalse(is_failure(rec))
+        rec = {"status": ["failed"]}
+        self.assertFalse(is_failure(rec))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -149,6 +149,8 @@ def is_failure(rec: dict) -> bool:
     status = rec.get("status")
     if status is None:
         return False
+    if not isinstance(status, str):
+        return False
     failure_statuses = {
         "failed",
         "error",
