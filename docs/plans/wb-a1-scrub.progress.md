@@ -71,3 +71,40 @@ Progress section for fix round 2: commits, test commands, counts, and the known 
 (none)
 
 STATUS: DONE
+
+## Fix round 3
+
+Gate c3 FIX NEEDED. Built on `feat/wb-a1-scrub` from `e726138`.
+
+- [x] A1F3-1 — done — 8840465 — turns≈8
+- [x] A1F3-2 — done — 8840465 — turns≈8
+- [x] A1F3-3 — done — 8840465 — turns≈8
+
+### A1F3-1 (commit 8840465)
+`tools/workboard/scrub.py`:
+- Key prefixes (`sk-`, `xai-`, `gh[po]_`, `AIza`, `nvapi-`) at word boundary (start or after non-alphanumeric, not `-` or `_`) now start a secret regardless of how short the first chunk is.
+- The prefix plus ALL directly joined key-class characters `[A-Za-z0-9+/=_-]` are masked unconditionally.
+- Each following single-space-separated chunk (4+ key-class chars with digit/uppercase) is absorbed into the mask.
+- Main patterns now have `(?<![A-Za-z0-9_-])` lookbehind so `sk-` inside kebab words like `task-sk-board` survives.
+
+### A1F3-2 (commit 8840465)
+Regression asserts in `tools/workboard/tests/test_scrub.py`:
+- `test_fix_round3_short_prefix_and_tails`: 8 cases covering short folded prefixes, `/` and `+` tails, all prefix types.
+- `test_fix_round3_word_boundary`: 2 cases for kebab-word `sk-` and `please` word after key.
+
+### A1F3-3 (commit 8840465)
+Progress section for fix round 3.
+
+### Tests
+```
+python3 -m unittest tools.workboard.tests.test_scrub -v
+python3 -m unittest discover -s tools/workboard/launcher/tests -p "test_runrecord.py" -v
+```
+Both suites: 16 + 15 = 31 tests passed, 0 failed.
+
+No new failing names. The scrub suite was 14 tests before this round.
+
+## Found, not fixed
+(none)
+
+STATUS: DONE
