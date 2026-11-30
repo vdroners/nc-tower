@@ -162,6 +162,21 @@ class TestStartEnd(unittest.TestCase):
         self.assertNotEqual(bad.returncode, 0)
         self.assertEqual(read(path), before)
 
+    def test_reason_note_round_trip(self):
+        proc = self.run_rr(["start", "--builder", "claude", "--item", "gateitem", "--kind", "gate"])
+        run_id = proc.stdout.strip()
+        end = self.run_rr([
+            "end", run_id, "--status", "failed",
+            "--reason-category", "harness", "--reason-detail", "launcher",
+            "--reason-note", "gate ran, no record",
+        ])
+        self.assertEqual(end.returncode, 0, end.stderr)
+        data = json.loads(read(os.path.join(self.runs, run_id + ".json")))
+        self.assertEqual(data["reason"]["category"], "harness")
+        self.assertEqual(data["reason"]["detail"], "launcher")
+        self.assertEqual(data["reason"]["note"], "gate ran, no record")
+        self.assertIn("ended_at", data)
+
     def test_reason_enum_accepts_only_known_pairs(self):
         for category, details in runrecord.REASONS.items():
             for detail in details:

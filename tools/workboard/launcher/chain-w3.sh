@@ -34,11 +34,93 @@
 # Sarge 2026-11-23 8:57 AM PT: NO merge test until EVERY review verdict is PASS or PASS WITH NOTES.
 # SKIP_BUILD=1: skip the builder-notify wait (same rules as chain-w2.sh).
 job=$1; BR=$2; mode=$3; bl=$4
-RV=~/claude-jobs/reviews; NAME=${NJ:-$job}; exec >>$RV/chain-$NAME.log 2>&1
-REPO=/media/4TB/nc-gcs; W=$REPO/.claude/worktrees/$job; N=~/claude-jobs/notify/$NAME.md; BASE=${BASE:-301ba1567}; ADD=${ADDF:-$job-addendum.md}
-ND=~/claude-jobs/notify
+RV=${CHAIN_REVIEWS:-$HOME/claude-jobs/reviews}; NAME=${NJ:-$job}; exec >>$RV/chain-$NAME.log 2>&1
+ND=${CHAIN_NOTIFY:-$HOME/claude-jobs/notify}
+REPO=${CHAIN_REPO:-/media/4TB/nc-gcs}; W=$REPO/.claude/worktrees/$job; N=$ND/$NAME.md; BASE=${BASE:-301ba1567}; ADD=${ADDF:-$job-addendum.md}
+POLL=${CHAIN_POLL_SLEEP:-60}
+SETTLE=${CHAIN_SETTLE_SLEEP:-20}
+JQ=${CHAIN_JOBQUEUE:-$HOME/.local/bin/jobqueue}
+GROKJOB=${CHAIN_GROKJOB:-$HOME/.local/bin/grokjob}
+CURSORJOB=${CHAIN_CURSORJOB:-$HOME/.local/bin/cursorjob}
+FASTTEST=${CHAIN_FASTTEST:-fasttest}
+HERE=$(dirname "$(readlink -f "$0" 2>/dev/null || echo "$0")")
+RR=${CHAIN_RUNRECORD:-$HERE/runrecord.py}
+RR_PY=${CHAIN_PYTHON:-/usr/bin/python3}
+declare -A RR_GATE
+RR_MERGE=""
+rr_warn() { echo "runrecord: $1 failed"; }
+rr_begin() { # builder item kind [model [provider]]
+  local id
+  id=$("$RR_PY" "$RR" start --builder "$1" --item "$2" --kind "$3" \
+        ${4:+--model "$4"} ${5:+--provider "$5"} \
+        --worktree "$W" --branch "$BR" --attempt 1 2>/dev/null) || { rr_warn start; return 0; }
+  printf '%s' "$id" | tr -d '\n'
+}
+rr_end() { # id status [category detail note]
+  [ -n "${1:-}" ] || return 0
+  "$RR_PY" "$RR" end "$1" --status "$2" \
+    ${3:+--reason-category "$3"} ${4:+--reason-detail "$4"} ${5:+--reason-note "$5"} \
+    >/dev/null 2>&1 || rr_warn end
+}
+reviewer_builder() {
+  case "$1" in
+    grok) case "${GROK_VIA:-}" in cursor) echo cursor;; *) echo grok;; esac ;;
+    *) echo claude ;;
+  esac
+}
+reviewer_model() {
+  case "$1" in
+    grok) case "${GROK_VIA:-}" in cursor) echo grok-4.7-high;; *) echo grok-4.7;; esac ;;
+    *) echo "${CLAUDE_REV_MODEL:-opus}" ;;
+  esac
+}
+reviewer_provider() {
+  case "$1" in
+    grok) case "${GROK_VIA:-}" in cursor) echo cursor;; *) echo xai;; esac ;;
+    *) echo anthropic ;;
+  esac
+}
+gate_begin() { # tag — builder is the reviewer that is about to run
+  local b m p
+  b=$(reviewer_builder "$1"); m=$(reviewer_model "$1"); p=$(reviewer_provider "$1")
+  RR_GATE[$1]=$(rr_begin "$b" "$job" gate "$m" "$p")
+}
+gate_end() { # tag report-file. A missing VERDICT: line fails the run closed.
+  local id="${RR_GATE[$1]:-}" rf="$2"
+  if [ -z "$id" ]; then
+    gate_begin "$1"
+    id="${RR_GATE[$1]:-}"
+  fi
+  local stamp="${3-}"
+  if [ -n "$stamp" ] && { [ ! -f "$rf" ] || [ ! "$rf" -nt "$stamp" ]; }; then
+    rf=""
+  fi
+  if [ -n "$rf" ] && [ -f "$rf" ] && grep -q 'VERDICT:' "$rf"; then
+    rr_end "$id" ok
+  else
+    echo "gate ran, no record ($1) $(date)"
+    rr_end "$id" failed harness launcher "gate ran, no record"
+  fi
+  RR_GATE[$1]=""
+}
+close_open_records() {
+  local t id
+  if [ -n "${RR_MERGE:-}" ]; then
+    echo "gate ran, no record (merge_test) $(date)"
+    rr_end "$RR_MERGE" failed harness launcher "gate ran, no record"
+    RR_MERGE=""
+  fi
+  for t in c1 c2 grok; do
+    id="${RR_GATE[$t]:-}"
+    if [ -n "$id" ]; then
+      echo "gate ran, no record ($t) $(date)"
+      rr_end "$id" failed harness launcher "gate ran, no record"
+      RR_GATE[$t]=""
+    fi
+  done
+}
 NOTIFIED=""
-stopnotify() { echo "STOP: $2 $(date)"; NOTIFIED=1; python3 $RV/chain-notify.py chain-$NAME "$1" "$2"; exit 3; }
+stopnotify() { echo "STOP: $2 $(date)"; close_open_records; NOTIFIED=1; python3 $RV/chain-notify.py chain-$NAME "$1" "$2"; exit 3; }
 trap 'rc=$?; if [ $rc -ne 0 ] && [ -z "$NOTIFIED" ]; then NOTIFIED=1; echo "ERROR exit rc=$rc $(date)"; python3 $RV/chain-notify.py chain-$NAME error "chain-$NAME exited rc=$rc before finishing; see reviews/chain-$NAME.log"; fi' EXIT
 if [ "$mode" = og ] && [ "${ALLOW_DUAL:-0}" != 1 ]; then
   echo "ROUTING v2: dual review (og) retired; running single Grok-high gate review (gs) instead (set ALLOW_DUAL=1 to force dual) $(date)"; mode=gs
@@ -55,9 +137,9 @@ esac
 fam_of_text() { case "$(printf '%s' "$1" | tr 'A-Z' 'a-z')" in
   *claude*|*ccjob*) echo claude;; *grok*) echo grok;; *openclaw*|*clawjob*) echo openclaw;; *cursor*) echo cursor;; *) echo "";; esac; }
 read -r ENT_BUILDER ENT_MODEL ENT_TYPE < <(python3 - "$NAME" <<'PY'
-import json, sys
+import json, os, sys
 try:
-    q = json.load(open('/home/vdroners/claude-jobs/queue/queue.json'))
+    q = json.load(open(os.environ.get("CHAIN_QUEUE") or "/home/vdroners/claude-jobs/queue/queue.json"))
     e = next((j for j in q['jobs'] if j['name'] == sys.argv[1]), None)
     print((e.get('builder') or '-') if e else '-', (e.get('model') or '-') if e else '-', (e.get('type') or '-') if e else '-')
 except Exception:
@@ -94,23 +176,23 @@ if [ "${SKIP_BUILD:-0}" = 1 ]; then
     stopnotify builder_failed "no commits on $BR over $BASE; no reviews launched"
   fi
 else
-  echo "chain-w3 (reviews gate the merge test) waiting for $N $(date)"; while [ ! -f $N ]; do sleep 60; done
+  echo "chain-w3 (reviews gate the merge test) waiting for $N $(date)"; while [ ! -f $N ]; do sleep "$POLL"; done
   grep -qE "Status: (ok|ended|success)$" $N || stopnotify builder_failed "builder $NAME did not finish ok ($(grep -m1 Status: $N)); no reviews launched; see $N"
-  sleep 30; H=$(git -C $W rev-parse --short=9 HEAD); echo "builder head $H $(date)"
+  sleep "${CHAIN_BUILDER_SLEEP:-30}"; H=$(git -C $W rev-parse --short=9 HEAD); echo "builder head $H $(date)"
   [ "$BASE" = auto ] && { BASE=$(git -C $REPO merge-base main $BR | cut -c1-9); echo "BASE=auto -> merge-base(main,$BR) $BASE"; }
   [ "$H" = "$BASE" ] && stopnotify builder_failed "no commits on $BR over $BASE; no reviews launched"
 fi
 
 launch_claude() { # launch_claude <name> <prompt> <dir> <model> <effort>
   o=$(python3 $RV/enqueue-review-w3.py "$1" "$2" "$3" ${REV_TURNS:-120} "$4" "$5" 2>&1); echo "$1: $o $(date)"
-  case "$o" in queued*) ( ~/.local/bin/jobqueue tick >/dev/null 2>&1 & ); return 0;; *) return 1;; esac
+  case "$o" in queued*) ( "$JQ" tick >/dev/null 2>&1 & ); return 0;; *) return 1;; esac
 }
 
 launch_cursor() { # launch_cursor <name> <prompt> <dir>
   echo "$1: cursor pool: $(python3 ~/claude-jobs/queue/cursorpool.py status 2>/dev/null || echo unknown) (gate review: never blocked by the 75% cap)"
   # Retry slot-full / same-worktree BLOCKED (bak-20261127-cursor). Any other start failure is a fallback.
   for i in $(seq 1 240); do
-    o=$(NO_WEBHOOK=1 JOB_MAX_SLOTS=6 CURSOR_MODEL=grok-4.7-high ~/.local/bin/cursorjob "$1" "$2" "$3" 2>&1)
+    o=$(NO_WEBHOOK=1 JOB_MAX_SLOTS=6 CURSOR_MODEL=grok-4.7-high "$CURSORJOB" "$1" "$2" "$3" 2>&1)
     echo "$1: $o $(date)"
     case "$o" in
       *started\ slot*) return 0 ;;
@@ -127,7 +209,7 @@ launch_cursor() { # launch_cursor <name> <prompt> <dir>
 
 launch_grok() { # launch_grok <name> <prompt> <dir>: grokjob (SuperGrok), grok-4.7 effort high, READ-ONLY review wrapper, no index, no auto-continue
   for i in $(seq 1 240); do
-    o=$(NO_WEBHOOK=1 JOB_MAX_SLOTS=6 GROK_REVIEW=1 GROK_INDEX=0 GROK_AUTOCONTINUE=0 GROK_MODEL=grok-4.7 GROK_EFFORT=high GROK_MAX_TURNS=${REV_TURNS:-120} ~/.local/bin/grokjob "$1" "$2" "$3" 2>&1)
+    o=$(NO_WEBHOOK=1 JOB_MAX_SLOTS=6 GROK_REVIEW=1 GROK_INDEX=0 GROK_AUTOCONTINUE=0 GROK_MODEL=grok-4.7 GROK_EFFORT=high GROK_MAX_TURNS=${REV_TURNS:-120} "$GROKJOB" "$1" "$2" "$3" 2>&1)
     echo "$1: grokjob: $o $(date)"
     case "$o" in
       *started\ slot*) return 0 ;;
@@ -215,6 +297,7 @@ fallback_grok() {
   prepare_fallback_prompt
   launch_claude rev$GROK_FALLBACK_TAG-$job $RV/PROMPT_rev$GROK_FALLBACK_TAG-$job.md $W "$GROK_FALLBACK_MODEL" "$GROK_FALLBACK_EFFORT" \
     || stopnotify failed "fallback rev$GROK_FALLBACK_TAG-$job could not be queued"
+  gate_begin "$GROK_FALLBACK_TAG"
   TYPES=$(echo " $TYPES " | sed "s/ grok / $GROK_FALLBACK_TAG /" | awk '{$1=$1;print}')
   echo "TYPES now: $TYPES $(date)"
 }
@@ -249,9 +332,9 @@ except Exception: d={"count":0,"limit":3,"runs":[],"note":"Sarge ruling 3 (Nov 2
 d["count"]=d.get("count",0)+1; d["runs"].append({"job":job,"head":h,"started":time.strftime("%Y-%m-%d %H:%M")})
 json.dump(d,open(p,"w"),indent=1)
 PY
-  ( ~/.local/bin/jobqueue tick >/dev/null 2>&1 & )
+  ( "$JQ" tick >/dev/null 2>&1 & )
   nf=$ND/revfx-$job.md; local k=0
-  until [ -f $nf ] && [ $nf -nt $T0 ]; do sleep 60; k=$((k+1)); [ $((k % 5)) = 0 ] && ~/.local/bin/jobqueue tick >/dev/null 2>&1; [ $k -gt 60 ] && { echo "fixcheck: not finished in 60 min, continuing without it"; return 0; }; done
+  until [ -f $nf ] && [ $nf -nt $T0 ]; do sleep "$POLL"; k=$((k+1)); [ $((k % 5)) = 0 ] && "$JQ" tick >/dev/null 2>&1; [ $k -gt 60 ] && { echo "fixcheck: not finished in 60 min, continuing without it"; return 0; }; done
   sleep 10
   echo "fixcheck: $(head -1 $RV/fixcheck-$job.md 2>/dev/null || echo 'no report') ($n+1/3 trial runs) $(date)"
 }
@@ -278,6 +361,7 @@ for t in $TYPES; do
   if [ "$t" = grok ]; then
     if launch_grok_review revgrok-$job $RV/PROMPT_revgrok-$job.md $W; then
       echo "revgrok-$job: Grok review started via $GROK_VIA $(date)"
+      gate_begin grok
     else
       fallback_grok
     fi
@@ -285,6 +369,7 @@ for t in $TYPES; do
     launch_claude rev$t-$job $RV/PROMPT_rev$t-$job.md $W $CLAUDE_REV_MODEL high \
       || { if [ "$CLAUDE_REV_MODEL" != opus ]; then echo "rev$t-$job: $CLAUDE_REV_MODEL could not be queued; falling back to Opus high $(date)"; CLAUDE_REV_MODEL=opus; launch_claude rev$t-$job $RV/PROMPT_rev$t-$job.md $W opus high; else false; fi; } \
       || stopnotify failed "rev$t-$job could not be queued"
+    gate_begin "$t"
   fi
 done
 echo "$H" > $RV/.lastreviewed-$job
@@ -300,32 +385,35 @@ for t in $wait_tags; do
     rf=$RV/$job.$t.md; v=$(grep -m1 -oE 'VERDICT:[* ]*(PASS WITH NOTES|PASS|FIX NEEDED)' $rf 2>/dev/null | sed -E 's/VERDICT:[* ]*//')
     echo "rev$t-$job verdict (kept): ${v:-none} $(date)"; V="$V $t=${v:-none}"
     case "$v" in "PASS"|"PASS WITH NOTES") ;; *) BAD="$BAD rev$t=${v:-none} (reviews/$job.$t.md)";; esac
+    gate_end "$t" "$rf"
     continue
   fi
   until [ -f $nf ] && [ $nf -nt $T0 ]; do
-    sleep 60; n=$((n+1))
-    [ $((n % 5)) = 0 ] && ~/.local/bin/jobqueue tick >/dev/null 2>&1
+    sleep "$POLL"; n=$((n+1))
+    [ $((n % 5)) = 0 ] && "$JQ" tick >/dev/null 2>&1
     [ $n -gt 1440 ] && stopnotify failed "rev$t-$job still not finished after 24 h"
   done
-  sleep 20
+  sleep "$SETTLE"
   # Cursor usage/limit after a "successful" start: fall back once, then wait on the Claude review.
   if [ "$t" = grok ] && cursor_usage_hit "$nf"; then
     echo "revgrok-$job: usage/limit error in notify or log $(date)"
     mv -f "$nf" "$nf.limit-$(date +%H%M).md" 2>/dev/null || true
+    gate_end grok "$RV/$job.grok.md" "$T0"
     if [ "$GROK_VIA" = grokjob ] && launch_cursor revgrok-$job $RV/PROMPT_revgrok-$job.md $W; then
       GROK_VIA=cursor; echo "revgrok-$job: grokjob hit a usage/balance limit; relaunched on Cursor Grok-high $(date)"
       T0=$RV/.chain-$NAME.t0; touch $T0
+      gate_begin grok
     else
       fallback_grok
       t=$GROK_FALLBACK_TAG
     fi
     nf=$ND/rev$t-$job.md; n=0
     until [ -f $nf ] && [ $nf -nt $T0 ]; do
-      sleep 60; n=$((n+1))
-      [ $((n % 5)) = 0 ] && ~/.local/bin/jobqueue tick >/dev/null 2>&1
+      sleep "$POLL"; n=$((n+1))
+      [ $((n % 5)) = 0 ] && "$JQ" tick >/dev/null 2>&1
       [ $n -gt 1440 ] && stopnotify failed "rev$t-$job (fallback) still not finished after 24 h"
     done
-    sleep 20
+    sleep "$SETTLE"
   fi
   rf=$RV/$job.$t.md
   if ! { [ -f $rf ] && [ $rf -nt $T0 ]; }; then
@@ -337,9 +425,16 @@ for t in $wait_tags; do
     v=$(grep -m1 -oE 'VERDICT:[* ]*(PASS WITH NOTES|PASS|FIX NEEDED)' $rf | sed -E 's/VERDICT:[* ]*//')
   else v="no report ($(grep -m1 Status: $nf | sed 's/- //'))"; fi
   echo "rev$t-$job verdict: ${v:-none} $(date)"
-  case "$v" in "no report"*) EMPTY_TAGS="$EMPTY_TAGS $t"; continue;; esac
+  case "$v" in
+    "no report"*)
+      gate_end "$t" "$rf" "$T0"
+      EMPTY_TAGS="$EMPTY_TAGS $t"
+      continue
+      ;;
+  esac
   V="$V $t=${v:-none}"
   case "$v" in "PASS"|"PASS WITH NOTES") ;; *) BAD="$BAD rev$t=${v:-none} (reviews/$job.$t.md)";; esac
+  gate_end "$t" "$rf" "$T0"
 done
 # Empty-report auto-retry, once per review (routing v2).
 for t in $EMPTY_TAGS; do
@@ -347,17 +442,24 @@ for t in $EMPTY_TAGS; do
   T1=$RV/.chain-$NAME.t1; touch $T1; sleep 2
   mv -f $ND/rev$t-$job.md $ND/rev$t-$job.md.empty-$(date +%H%M).md 2>/dev/null || true
   if [ "$t" = grok ]; then
-    launch_grok_review revgrok-$job $RV/PROMPT_revgrok-$job.md $W || { fallback_grok; t=$GROK_FALLBACK_TAG; }
+    if launch_grok_review revgrok-$job $RV/PROMPT_revgrok-$job.md $W; then
+      gate_begin grok
+    else
+      fallback_grok
+      t=$GROK_FALLBACK_TAG
+    fi
   else
     rm_=opus; [ "$mode" = g ] && rm_=sonnet   # cs: an empty Sonnet report retries on Opus (the Opus fallback); co: Opus again
+    CLAUDE_REV_MODEL=$rm_
     launch_claude rev$t-$job $RV/PROMPT_rev$t-$job.md $W $rm_ high || stopnotify failed "retry of rev$t-$job could not be queued"
+    gate_begin "$t"
   fi
   nf=$ND/rev$t-$job.md; n=0
   until [ -f $nf ] && [ $nf -nt $T1 ]; do
-    sleep 60; n=$((n+1)); [ $((n % 5)) = 0 ] && ~/.local/bin/jobqueue tick >/dev/null 2>&1
+    sleep "$POLL"; n=$((n+1)); [ $((n % 5)) = 0 ] && "$JQ" tick >/dev/null 2>&1
     [ $n -gt 1440 ] && stopnotify failed "retry of rev$t-$job still not finished after 24 h"
   done
-  sleep 20; rf=$RV/$job.$t.md
+  sleep "$SETTLE"; rf=$RV/$job.$t.md
   if ! { [ -f $rf ] && [ $rf -nt $T1 ]; }; then
     lg=$(grep -m1 -oE '/home/vdroners/claude-jobs/[0-9-]+-(cursor-|grok-)?rev'$t'-'$job'\.log' $nf)
     [ -n "$lg" ] && [ -f "$lg" ] && python3 $RV/verdict-from-log.py "$lg" $rf && echo "rev$t-$job: report recovered from $lg"
@@ -367,18 +469,20 @@ for t in $EMPTY_TAGS; do
   else v="no report after retry ($(grep -m1 Status: $nf | sed 's/- //'))"; fi
   echo "rev$t-$job verdict after retry: ${v:-none} $(date)"; V="$V $t=${v:-none}"
   case "$v" in "PASS"|"PASS WITH NOTES") ;; *) BAD="$BAD rev$t=${v:-none} (reviews/$job.$t.md)";; esac
+  gate_end "$t" "$rf" "$T1"
 done
 [ -n "$BAD" ] && stopnotify review_fix_needed "$job @ $H:$BAD; all verdicts:$V; merge test NOT started"
 echo "all reviews pass:$V $(date)"
 # merge-test, serialized with chain-w2.sh via the same lock
+RR_MERGE=$(rr_begin "$FAM" "$job" merge_test "" "")
 exec 9>$RV/.mc-w2.lock; echo "waiting for merge-test lock $(date)"; flock 9
 cd $REPO; M=$(git rev-parse --short=9 main); T=$(git merge-tree --write-tree main $BR) || { echo "merge-tree conflict with main $M"; stopnotify conflict "$job merge-tree conflict with main $M"; }
 C=$(git commit-tree $T -p main -p $BR -m "tmp merge-test main+$job (not a branch)"); echo "tmp commit $C on main $M tree $T"
-MC=/media/4TB/wt/mc-$job
+MC=${CHAIN_MC:-/media/4TB/wt/mc-$job}
 if [ -d $MC ]; then git -C $MC checkout -q --detach $C; else git worktree add -q --detach $MC $C 2>&1 | grep -v -e pointer -e portable.zip; fi
 for a in $(ls apps); do [ -d apps/$a/node_modules ] && ! git ls-files --error-unmatch apps/$a/node_modules >/dev/null 2>&1 && [ ! -e $MC/apps/$a/node_modules ] && ln -sfn $REPO/apps/$a/node_modules $MC/apps/$a/node_modules; done
 echo "mc worktree $(git -C $MC log -1 --format=%h) status $(git -C $MC status --short | wc -l)"
-cd $MC && fasttest --full > $RV/mc-$job.fasttest-full.log 2>&1; echo EXIT=$? >> $RV/mc-$job.fasttest-full.log
+cd $MC && "$FASTTEST" --full > $RV/mc-$job.fasttest-full.log 2>&1; echo EXIT=$? >> $RV/mc-$job.fasttest-full.log
 echo "fasttest done $(date)"; bash $RV/cmp.sh $RV/mc-$job.fasttest-full.log
 bash $RV/gwfull.sh $MC $RV/mc-$job.gw-full.log
 echo "gateway done $(date)"
@@ -386,4 +490,17 @@ GWD=$(python3 $RV/gwdiff.py $RV/baseline/gw-baseline-all.failed $RV/mc-$job.gw-f
 VTN=$(bash $RV/cmp.sh $RV/mc-$job.fasttest-full.log | sed -n '/new failures vs baseline:/,/baseline failures now passing:/p' | grep -vc -e 'new failures vs baseline:' -e 'baseline failures now passing:' -e '^$')
 GWN=$(echo "$GWD" | sed -n 's/^NEW gateway test failures vs baseline: //p')
 echo "DONE (no merge) $(date)"
+mf=$RV/$job.merge_test.md
+if [ "${VTN:-0}" != 0 ] || [ "${GWN:-0}" != 0 ]; then
+  printf 'VERDICT: FIX NEEDED\n' > "$mf"
+else
+  printf 'VERDICT: PASS\n' > "$mf"
+fi
+if [ -f "$mf" ] && grep -q 'VERDICT:' "$mf"; then
+  rr_end "$RR_MERGE" ok
+else
+  echo "gate ran, no record (merge_test) $(date)"
+  rr_end "$RR_MERGE" failed harness launcher "gate ran, no record"
+fi
+RR_MERGE=""
 NOTIFIED=1; python3 $RV/chain-notify.py chain-$NAME merge_test_done "$job @ $H reviews:$V; merge test on main $M done: new fasttest names ${VTN:-?}, new gateway tests ${GWN:-?}; see reviews/chain-$NAME.log" >/dev/null

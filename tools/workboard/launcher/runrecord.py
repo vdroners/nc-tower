@@ -227,11 +227,14 @@ def project_checklist(raw):
     return out
 
 
-def project_reason(category, detail):
+def project_reason(category, detail, note=None):
     allowed = REASONS.get(category or "")
     if not allowed or detail not in allowed:
         raise ValueError("bad reason")
-    return {"category": category, "detail": detail}
+    out = {"category": category, "detail": detail}
+    if note:
+        out["note"] = scrub(note, "detail")
+    return out
 
 
 def load_run(path):
@@ -304,7 +307,7 @@ def cmd_end(args):
     record["ended_at"] = now_iso()
     if args.reason_category is not None or args.reason_detail is not None:
         try:
-            record["reason"] = project_reason(args.reason_category, args.reason_detail)
+            record["reason"] = project_reason(args.reason_category, args.reason_detail, args.reason_note)
         except ValueError as exc:
             return die(str(exc))
     if args.turns is not None:
@@ -519,6 +522,7 @@ def build_parser():
     end.add_argument("--status", required=True)
     end.add_argument("--reason-category")
     end.add_argument("--reason-detail")
+    end.add_argument("--reason-note")
     end.add_argument("--turns", type=int)
     end.add_argument("--cost-usd", type=float)
     end.add_argument("--tokens-json")
