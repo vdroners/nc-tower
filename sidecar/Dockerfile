@@ -7,7 +7,7 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
-COPY app.py chassis_fan.py parity.py inventory.py workboard.py /app/
+COPY app.py chassis_fan.py parity.py inventory.py workboard.py workboard_command.py /app/
 
 ENV NC_TOWER_BIND=0.0.0.0 \
     NC_TOWER_PORT=18765 \
