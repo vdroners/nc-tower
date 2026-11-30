@@ -10,6 +10,8 @@
 # omits --requeue-ok so it ends with a normal notify.
 # The script exits with clawjob's real rc on every launch path (a non-5 failure no longer falls through as 0).
 # ABORT paths still exit 1 or 2. FU_REPO, FU_JOBS, FU_CLAWJOB, FU_LOCK and FU_BUILDERS override paths/slots for tests only.
+# FU_FAIL_FAST=1 (Sarge 3:27 PM PT): pass --fail-fast, do not pass --requeue-ok, and do not loop.
+# The launch runs once. Unset, the --requeue-ok loop is unchanged.
 n=$1; slug=$2; vue=${3:-}
 J=${FU_JOBS:-$HOME/claude-jobs}; R=${FU_REPO:-/media/4TB/nc-gcs}; CLAW=${FU_CLAWJOB:-/home/vdroners/claw/bin/clawjob}
 LOCK=${FU_LOCK:-$HOME/claw-jobs/.lock}
@@ -54,6 +56,7 @@ if [ "$vue" = vue ]; then SEED=(--seed-deps $R/apps/nc_gcs/node_modules:apps/nc_
 rqmax=${FU_REQUEUE_MAX:-3}
 rqwait=${FU_REQUEUE_WAIT:-1800}
 slotwait=${FU_SLOT_WAIT:-30}
+failfast=${FU_FAIL_FAST:-0}
 requeues=0
 rc=0
 while true; do
@@ -61,7 +64,8 @@ while true; do
   [ -z "$(git -C $WT status --porcelain)" ] || { echo "ABORT: worktree not clean"; exit 1; }
   extra=()
   if [ "$requeues" -gt 0 ]; then extra+=(--resume); fi
-  if [ "$requeues" -lt "$rqmax" ]; then extra+=(--requeue-ok); fi
+  if [ "$failfast" = 1 ]; then extra+=(--fail-fast)
+  elif [ "$requeues" -lt "$rqmax" ]; then extra+=(--requeue-ok); fi
   echo "launching $N at $(date '+%F %T %Z') (builders before: $(builders))"
   "$CLAW" --name $N --prompt-file "$TASK" --repo $WT --ref $BR --model zai/glm-4.7-flash \
     --claude-notify --import-worktree $WT --timeout 3600 --max-denied 8 \
@@ -69,6 +73,7 @@ while true; do
     --post-import-cmd "$J/fu-post.sh $WT $N $BASE $BR $PYX" "${extra[@]}"
   rc=$?
   echo "clawjob exit $rc at $(date '+%F %T %Z')"
+  if [ "$failfast" = 1 ]; then break; fi
   if [ "$rc" -ne 5 ] || [ "$requeues" -ge "$rqmax" ]; then break; fi
   requeues=$((requeues + 1))
   echo "REQUEUED $requeues/$rqmax at $(date '+%F %T %Z'); next try after ${rqwait}s"
