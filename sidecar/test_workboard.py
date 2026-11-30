@@ -1010,5 +1010,249 @@ class TestPrefixLeadChars(unittest.TestCase):
                 self.assertEqual(self.mask(word), word)
 
 
+class TestWorkboardFreetier(unittest.TestCase):
+    """Optional schema-1 freetier object. Unknown keys are dropped."""
+
+    def setUp(self):
+        self.tmp_dir = tempfile.TemporaryDirectory()
+        self.state_dir = Path(self.tmp_dir.name)
+        self.board_path = self.state_dir / "workboard.json"
+
+    def tearDown(self):
+        self.tmp_dir.cleanup()
+
+    def _load(self, payload):
+        self.board_path.write_text(json.dumps(payload))
+        res = load_workboard(self.board_path)
+        self.assertTrue(res["ok"], res)
+        return res["data"]
+
+    def test_freetier_present_and_sanitized(self):
+        secret_model = "sk-" + ("A" * 20)
+        payload = {
+            "schema": 1,
+            "generated_at": "2026-11-30T08:48:00Z",
+            "freetier": {
+                "generated_at": "2026-11-30T08:48:00Z",
+                "or_remaining": 3,
+                "or_limit": None,
+                "or_floor": "nope",
+                "paid_slots": 0,
+                "paid_max": 2,
+                "paused": False,
+                "cooldowns": [
+                    {"id": "lane-a", "remaining_s": 12, "token": "drop-me"},
+                    "not-a-dict",
+                    {"id": None, "remaining_s": None},
+                ],
+                "lanes": [
+                    {
+                        "id": "ft-1",
+                        "model": secret_model,
+                        "provider": "openrouter",
+                        "family": "free",
+                        "trial": False,
+                        "enabled": True,
+                        "status": None,
+                        "job": "Bearer " + ("Z" * 12),
+                        "kind": 4,
+                        "day_used": 1,
+                        "day_cap": None,
+                        "built": 2,
+                        "failed": 0,
+                        "gate_pass": 1,
+                        "gate_fix": None,
+                        "apiKey": "sk-" + ("B" * 20),
+                    }
+                ],
+                "catalog": {
+                    "age_s": None,
+                    "new": ["model-a", 3, "model-b"],
+                    "dead": [],
+                    "disabled": "nope",
+                    "proposed": ["model-c"],
+                    "token": "drop-me",
+                },
+                "escalations": [
+                    {"id": "esc-1", "state": "open"},
+                    {"id": "esc-2", "state": None},
+                ],
+                "holds": [
+                    {"id": "hold-1", "state": "waiting"},
+                ],
+                "digest": {
+                    "at": "2026-11-30T08:48:00Z",
+                    "line": "three models failed",
+                    "garbage": "x",
+                },
+            },
+        }
+        data = self._load(payload)
+        self.assertEqual(data["schema"], 1)
+        ft = data["freetier"]
+        self.assertEqual(ft["generated_at"], "2026-11-30T08:48:00Z")
+        self.assertEqual(ft["or_remaining"], 3)
+        self.assertIsNone(ft["or_limit"])
+        self.assertNotIn("or_floor", ft)
+        self.assertEqual(ft["paid_slots"], 0)
+        self.assertEqual(ft["paid_max"], 2)
+        self.assertIs(ft["paused"], False)
+
+        self.assertEqual(len(ft["cooldowns"]), 2)
+        self.assertEqual(ft["cooldowns"][0], {"id": "lane-a", "remaining_s": 12})
+        self.assertNotIn("token", ft["cooldowns"][0])
+        self.assertEqual(ft["cooldowns"][1], {"remaining_s": None})
+        self.assertNotIn("id", ft["cooldowns"][1])
+
+        lane = ft["lanes"][0]
+        self.assertEqual(lane["id"], "ft-1")
+        self.assertEqual(lane["model"], "[MASKED]")
+        self.assertNotIn(secret_model, json.dumps(lane))
+        self.assertEqual(lane["provider"], "openrouter")
+        self.assertEqual(lane["family"], "free")
+        self.assertIs(lane["trial"], False)
+        self.assertIs(lane["enabled"], True)
+        self.assertIsNone(lane["status"])
+        self.assertEqual(lane["job"], "[MASKED]")
+        self.assertNotIn("kind", lane)
+        self.assertEqual(lane["day_used"], 1)
+        self.assertIsNone(lane["day_cap"])
+        self.assertEqual(lane["built"], 2)
+        self.assertEqual(lane["failed"], 0)
+        self.assertEqual(lane["gate_pass"], 1)
+        self.assertIsNone(lane["gate_fix"])
+        self.assertNotIn("apiKey", lane)
+
+        catalog = ft["catalog"]
+        self.assertIsNone(catalog["age_s"])
+        self.assertEqual(catalog["new"], ["model-a", "model-b"])
+        self.assertEqual(catalog["dead"], [])
+        self.assertNotIn("disabled", catalog)
+        self.assertEqual(catalog["proposed"], ["model-c"])
+        self.assertNotIn("token", catalog)
+
+        self.assertEqual(ft["escalations"][0], {"id": "esc-1", "state": "open"})
+        self.assertEqual(ft["escalations"][1], {"id": "esc-2", "state": None})
+        self.assertEqual(ft["holds"], [{"id": "hold-1", "state": "waiting"}])
+        self.assertEqual(
+            ft["digest"],
+            {"at": "2026-11-30T08:48:00Z", "line": "three models failed"},
+        )
+
+        null_digest = sanitize_workboard({"schema": 1, "freetier": {"digest": None}})
+        self.assertIsNone(null_digest["freetier"]["digest"])
+        bad_digest = sanitize_workboard({"schema": 1, "freetier": {"digest": "nope"}})
+        self.assertNotIn("digest", bad_digest["freetier"])
+        self.assertEqual(bad_digest["schema"], 1)
+
+    def test_freetier_extra_keys_dropped(self):
+        secret = "sk-" + ("C" * 24)
+        token = "ghp_" + ("D" * 20)
+        data = self._load({
+            "schema": 1,
+            "generated_at": "2026-11-30T08:48:00Z",
+            "freetier": {
+                "generated_at": "2026-11-30T08:48:00Z",
+                "apiKey": secret,
+                "token": token,
+                "garbage": {"nested": True},
+                "paused": "yes",
+                "or_remaining": True,
+            },
+        })
+        self.assertEqual(data["schema"], 1)
+        ft = data["freetier"]
+        self.assertEqual(set(ft), {"generated_at"})
+        blob = json.dumps(ft)
+        self.assertNotIn(secret, blob)
+        self.assertNotIn(token, blob)
+        self.assertNotIn("apiKey", blob)
+        self.assertNotIn("garbage", blob)
+
+    def test_missing_freetier_still_loads(self):
+        data = self._load({
+            "schema": 1,
+            "generated_at": "2026-11-30T08:48:00Z",
+            "collector": "test-collector",
+        })
+        self.assertEqual(data["schema"], 1)
+        self.assertNotIn("freetier", data)
+        self.assertEqual(data["generated_at"], "2026-11-30T08:48:00Z")
+        self.assertEqual(data["collector"], "test-collector")
+
+        dropped = self._load({
+            "schema": 1,
+            "generated_at": "2026-11-30T08:48:00Z",
+            "freetier": ["not-an-object"],
+        })
+        self.assertEqual(dropped["schema"], 1)
+        self.assertNotIn("freetier", dropped)
+
+    def test_freetier_generated_at_kept(self):
+        stamp = "2026-11-30T16:48:00Z"
+        data = self._load({
+            "schema": 1,
+            "generated_at": stamp,
+            "freetier": {"generated_at": stamp},
+        })
+        self.assertEqual(data["schema"], 1)
+        self.assertEqual(data["generated_at"], stamp)
+        self.assertEqual(data["freetier"]["generated_at"], stamp)
+
+    def test_freetier_list_caps(self):
+        data = self._load({
+            "schema": 1,
+            "generated_at": "2026-11-30T08:48:00Z",
+            "freetier": {
+                "cooldowns": [
+                    {"id": f"c{i}", "remaining_s": i} for i in range(501)
+                ],
+                "lanes": [
+                    {
+                        "id": f"l{i}",
+                        "model": "m",
+                        "provider": "p",
+                        "family": "f",
+                    }
+                    for i in range(501)
+                ],
+                "escalations": [
+                    {"id": f"e{i}", "state": "open"} for i in range(501)
+                ],
+                "holds": [
+                    {"id": f"h{i}", "state": None} for i in range(501)
+                ],
+                "catalog": {
+                    "new": [f"n{i}" for i in range(501)],
+                    "dead": [f"d{i}" for i in range(501)],
+                    "disabled": [f"x{i}" for i in range(501)],
+                    "proposed": [f"p{i}" for i in range(501)],
+                },
+            },
+        })
+        self.assertEqual(data["schema"], 1)
+        ft = data["freetier"]
+        self.assertEqual(len(ft["cooldowns"]), 500)
+        self.assertEqual(ft["cooldowns"][0]["id"], "c0")
+        self.assertEqual(ft["cooldowns"][-1]["id"], "c499")
+        self.assertEqual(len(ft["lanes"]), 500)
+        self.assertEqual(ft["lanes"][-1]["id"], "l499")
+        self.assertEqual(len(ft["escalations"]), 500)
+        self.assertEqual(ft["escalations"][-1]["id"], "e499")
+        self.assertEqual(len(ft["holds"]), 500)
+        self.assertEqual(ft["holds"][-1]["id"], "h499")
+        self.assertIsNone(ft["holds"][-1]["state"])
+        for key, prefix in (
+            ("new", "n"),
+            ("dead", "d"),
+            ("disabled", "x"),
+            ("proposed", "p"),
+        ):
+            values = ft["catalog"][key]
+            self.assertEqual(len(values), 500)
+            self.assertEqual(values[0], f"{prefix}0")
+            self.assertEqual(values[-1], f"{prefix}499")
+
+
 if __name__ == "__main__":
     unittest.main()
