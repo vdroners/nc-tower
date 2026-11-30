@@ -61,109 +61,60 @@ def _split_row_text(row_text: str) -> tuple[str, str | None, str | None, str]:
     """
     Split a Format A row text into (id, state, commit, label).
     Returns (id, state_or_None, commit_or_None, label).
-    State is ONLY taken from the second field (parts[1] after splitting).
-    If separators were used and no valid state in second field, commit is NOT extracted
-    UNLESS the second field is itself a commit hash (short form with separators).
-    If no separators (short OpenClaw form), commit is extracted from remaining fields.
-    Tokens that look like commits but have punctuation are skipped (not added to label).
+    State is ONLY taken from the second field (second token after splitting on
+    whitespace and the separators —, - , --).
+    Commit is the FIRST token anywhere in the row (after the box) that fullmatches
+    [0-9a-f]{7,40}, once split on whitespace and the separators. Glued/punctuated
+    tokens (abc1234, (abc1234) fix-abc1234) never count as a commit and are dropped
+    from the label.
     """
-    # Try em dash, then " - ", then " -- "
-    parts = re.split(r"\s+—\s+|\s+-\s+|\s+--\s+", row_text)
-    parts = [p.strip() for p in parts if p.strip()]
+    # Normalize separators to a single space, then split on whitespace into flat tokens
+    normalized = re.sub(r"\s+—\s+|\s+--\s+|\s+-\s+", " ", row_text)
+    tokens = normalized.split()
 
-    if not parts:
+    if not tokens:
         return "", None, None, row_text[:140]
 
-    # Check if separators were found (more than 1 part after split)
-    separators_found = len(parts) > 1
+    id_token = tokens[0]
 
-    # If no separators found at all, split on whitespace for short OpenClaw forms
-    if not separators_found:
-        ws_parts = row_text.split()
-        if len(ws_parts) >= 2:
-            parts = ws_parts
-    else:
-        # Separators found, but some parts may contain multiple tokens (e.g., "BF1-1 2010baf")
-        # Check each part and split if it looks like "id commit" or "id label commit"
-        new_parts = []
-        for part in parts:
-            ws = part.split()
-            if len(ws) > 1:
-                # Check if last token is a commit hash
-                if _extract_commit(ws[-1]):
-                    # Split: all but last go as separate parts, last is commit
-                    new_parts.extend(ws[:-1])
-                    new_parts.append(ws[-1])
-                else:
-                    new_parts.append(part)
-            else:
-                new_parts.append(part)
-        parts = new_parts
-
-    id_token = parts[0]
+    # State comes from the second token only
     state = None
+    state_idx = None
+    if len(tokens) > 1 and tokens[1].lower() in ("done", "partial", "pending", "blocked"):
+        state = tokens[1].lower()
+        state_idx = 1
+
+    # Commit: first hex token anywhere (after id, skipping the state token)
     commit = None
-    label_parts = []
+    commit_idx = None
+    start = 2 if state_idx is not None else 1
+    for i in range(start, len(tokens)):
+        if FULL_COMMIT_RE.fullmatch(tokens[i]):
+            commit = tokens[i]
+            commit_idx = i
+            break
 
-    # State ONLY from second field (parts[1] if exists)
-    state_found = False
-    second_is_commit = False
-    if len(parts) > 1:
-        second = parts[1].lower()
-        if second in ("done", "partial", "pending", "blocked"):
-            state = second
-            state_found = True
-        elif _extract_commit(parts[1]):
-            # Second field is a commit hash (e.g., short form with separators: BF1-1 2010baf — note)
-            second_is_commit = True
-
-    # Helper: check if token looks like a commit with punctuation
     def looks_like_punctuated_commit(token: str) -> bool:
         stripped = token.strip(".,()[]{}")
         return FULL_COMMIT_RE.fullmatch(stripped) is not None
 
-    # Commit and label from remaining parts
-    if state_found:
-        # Valid state in second field - extract commit from parts[2:]
-        for part in parts[2:]:
-            if commit is None:
-                extracted = _extract_commit(part)
-                if extracted:
-                    commit = extracted
-                elif part.lower() != "none" and not looks_like_punctuated_commit(part):
-                    # Skip "none" placeholder and punctuated commit-like tokens
-                    label_parts.append(part)
-            else:
-                label_parts.append(part)
-    elif second_is_commit:
-        # Second field is a commit (short form with separators)
-        commit = _extract_commit(parts[1])
-        # Rest go to label
-        for part in parts[2:]:
-            label_parts.append(part)
-    elif not separators_found:
-        # Short form (no separators) - extract commit from parts[1:]
-        for part in parts[1:]:
-            if commit is None:
-                extracted = _extract_commit(part)
-                if extracted:
-                    commit = extracted
-                elif part.lower() != "none":
-                    label_parts.append(part)
-            else:
-                label_parts.append(part)
-    else:
-        # Separators found but no valid state and no commit in second field
-        # All remaining parts go to label (except punctuated commit-like tokens)
-        for part in parts[1:]:
-            if not looks_like_punctuated_commit(part):
-                label_parts.append(part)
+    # Label: everything except id, the state token, the commit token,
+    # and punctuated commit-like tokens
+    label_parts = []
+    for i, t in enumerate(tokens):
+        if i == 0:
+            continue
+        if state_idx is not None and i == state_idx:
+            continue
+        if commit_idx is not None and i == commit_idx:
+            continue
+        if looks_like_punctuated_commit(t):
+            continue
+        if t.lower() == "none":
+            continue
+        label_parts.append(t)
 
-    label = " ".join(label_parts) if label_parts else ""
-    if not label and len(parts) > 1:
-        # Fallback: everything after id
-        label = " ".join(parts[1:])
-
+    label = " ".join(label_parts)
     return id_token, state, commit, label[:140]
 
 
