@@ -6,6 +6,7 @@ return [
     ['name' => 'page#system', 'url' => '/system', 'verb' => 'GET'],
     ['name' => 'page#user', 'url' => '/user', 'verb' => 'GET'],
     ['name' => 'page#ops', 'url' => '/ops', 'verb' => 'GET'],
+    ['name' => 'page#work', 'url' => '/work', 'verb' => 'GET'],
     ['name' => 'page#tools', 'url' => '/tools', 'verb' => 'GET'],
     ['name' => 'page#host', 'url' => '/host', 'verb' => 'GET'],
     ['name' => 'Apps#appsinfo', 'url' => '/appsinfo', 'verb' => 'GET'],

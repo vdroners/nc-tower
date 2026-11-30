@@ -73,6 +73,12 @@ class PageController extends Controller {
 
 	#[NoCSRFRequired]
 	#[OpenAPI(OpenAPI::SCOPE_IGNORE)]
+	public function work(): TemplateResponse {
+		return new TemplateResponse(Application::APP_ID, 'work');
+	}
+
+	#[NoCSRFRequired]
+	#[OpenAPI(OpenAPI::SCOPE_IGNORE)]
 	public function tools(): TemplateResponse {
 		return new TemplateResponse(Application::APP_ID, 'tools');
 	}
