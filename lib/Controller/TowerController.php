@@ -319,6 +319,11 @@ class TowerController extends Controller {
 		return $this->getJson('/ops/inbox-summary');
 	}
 
+	#[NoCSRFRequired]
+	public function workboard(): DataResponse {
+		return $this->getJson('/ops/workboard', 15);
+	}
+
 	/** CSRF required — mutator */
 	public function opsInboxArchiveStale(): DataResponse {
 		$body = $this->jsonBody();

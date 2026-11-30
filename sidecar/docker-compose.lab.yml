@@ -50,6 +50,7 @@ services:
       - ./chassis_fan.py:/app/chassis_fan.py:ro
       - ./parity.py:/app/parity.py:ro
       - ./inventory.py:/app/inventory.py:ro
+      - ./workboard.py:/app/workboard.py:ro
       - /var/run/docker.sock:/var/run/docker.sock
       - /usr/bin/docker:/usr/bin/docker:ro
       - /usr/libexec/docker/cli-plugins:/usr/libexec/docker/cli-plugins:ro

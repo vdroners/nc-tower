@@ -1,0 +1,596 @@
+"""Work board loader and sanitizer for NC Tower sidecar.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+
+# Sentinel for "drop this key" (wrong type for nullable field)
+_DROP = object()
+
+
+def mask_secrets(val: Any, field_name: str | None = None) -> Any:
+    if isinstance(val, str):
+        # Keep 7-40 char lowercase hex in commit and run_id fields
+        if field_name in ("commit", "run_id") and re.fullmatch(r"[0-9a-f]{7,40}", val):
+            return val
+        s = val
+        # URL userinfo: preserve scheme, mask userinfo
+        s = URL_USERINFO_PATTERN.sub(r"\1[MASKED]@", s)
+        # Secret patterns with simple replacements
+        for pat in SECRET_PATTERNS_SIMPLE:
+            s = pat.sub("[MASKED]", s)
+        # Opaque run patterns with replacement functions that only examine the matched run
+        for pat, repl in SECRET_PATTERNS_OPAQUE:
+            s = pat.sub(repl, s)
+        # Cap strings at 300 characters
+        if len(s) > 300:
+            s = s[:300]
+        return s
+    if isinstance(val, list):
+        # Lists capped at 500 entries
+        return [mask_secrets(x, field_name) for x in val[:500]]
+    if isinstance(val, dict):
+        return {k: mask_secrets(v, k) for k, v in val.items()}
+    return val
+
+
+def _is_int(v: Any) -> bool:
+    return type(v) is int
+
+
+def _is_bool(v: Any) -> bool:
+    return type(v) is bool
+
+
+def _is_num(v: Any) -> bool:
+    return type(v) in (int, float)
+
+
+def _is_num01(v: Any) -> bool:
+    return _is_num(v) and 0 <= v <= 1
+
+
+def _sanitize_str(v: Any, field_name: str | None = None) -> str | None:
+    if not isinstance(v, str):
+        return None
+    return mask_secrets(v, field_name)
+
+
+def _sanitize_int(v: Any) -> int | None:
+    if _is_int(v):
+        return v
+    return None
+
+
+def _sanitize_num(v: Any) -> int | float | None:
+    if _is_num(v):
+        return v
+    return None
+
+
+def _sanitize_num01(v: Any) -> int | float | None:
+    if _is_num01(v):
+        return v
+    return None
+
+
+def _sanitize_nullable_num01(v: Any) -> int | float | None | object:
+    if v is None:
+        return None
+    result = _sanitize_num01(v)
+    if result is None:
+        return _DROP
+    return result
+
+
+def _sanitize_bool(v: Any) -> bool | None:
+    if _is_bool(v):
+        return v
+    return None
+
+
+def _sanitize_nullable_str(v: Any, field_name: str | None = None) -> str | None | object:
+    if v is None:
+        return None
+    result = _sanitize_str(v, field_name)
+    if result is None:
+        return _DROP
+    return result
+
+
+def _sanitize_nullable_int(v: Any) -> int | None | object:
+    if v is None:
+        return None
+    result = _sanitize_int(v)
+    if result is None:
+        return _DROP
+    return result
+
+
+def _sanitize_nullable_num(v: Any) -> int | float | None | object:
+    if v is None:
+        return None
+    result = _sanitize_num(v)
+    if result is None:
+        return _DROP
+    return result
+
+
+def _sanitize_nullable_bool(v: Any) -> bool | None | object:
+    if v is None:
+        return None
+    result = _sanitize_bool(v)
+    if result is None:
+        return _DROP
+    return result
+
+
+def _sanitize_str_list(v: Any, field_name: str | None = None) -> list[str] | None | object:
+    if v is None:
+        return None
+    if not isinstance(v, list):
+        return _DROP
+    out = []
+    for item in v[:500]:
+        if isinstance(item, str):
+            out.append(mask_secrets(item, field_name))
+    if not out:
+        return _DROP
+    return out
+
+
+def _sanitize_str_map(v: Any, field_name: str | None = None) -> dict[str, str] | None | object:
+    if v is None:
+        return None
+    if not isinstance(v, dict):
+        return _DROP
+    out = {}
+    for k, val in list(v.items())[:50]:
+        if not isinstance(k, str) or not isinstance(val, str):
+            continue
+        masked_k = mask_secrets(k, field_name)
+        masked_v = mask_secrets(val, field_name)
+        # If key changed after masking, drop it
+        if masked_k != k:
+            continue
+        out[masked_k] = masked_v
+    return out
+
+
+def _sanitize_claude(obj: dict[str, Any]) -> dict[str, Any]:
+    out = {}
+    # five_hour: nullable num01
+    if "five_hour" in obj:
+        v = _sanitize_nullable_num01(obj["five_hour"])
+        if v is not _DROP:
+            out["five_hour"] = v
+    # seven_day: nullable num01
+    if "seven_day" in obj:
+        v = _sanitize_nullable_num01(obj["seven_day"])
+        if v is not _DROP:
+            out["seven_day"] = v
+    # resets: str_map
+    if "resets" in obj:
+        v = _sanitize_str_map(obj["resets"], "resets")
+        if v is not _DROP:
+            out["resets"] = v
+    # age_s: nullable int
+    if "age_s" in obj:
+        v = _sanitize_nullable_int(obj["age_s"])
+        if v is not _DROP:
+            out["age_s"] = v
+    # read_at: nullable str
+    if "read_at" in obj:
+        v = _sanitize_nullable_str(obj["read_at"], "read_at")
+        if v is not _DROP:
+            out["read_at"] = v
+    # source: nullable str
+    if "source" in obj:
+        v = _sanitize_nullable_str(obj["source"], "source")
+        if v is not _DROP:
+            out["source"] = v
+    return out
+
+
+def _sanitize_slots(obj: dict[str, Any]) -> dict[str, Any]:
+    out = {}
+    # used: int
+    if "used" in obj:
+        v = _sanitize_int(obj["used"])
+        if v is not None:
+            out["used"] = v
+    # max: int
+    if "max" in obj:
+        v = _sanitize_int(obj["max"])
+        if v is not None:
+            out["max"] = v
+    return out
+
+
+def _sanitize_queue(obj: dict[str, Any]) -> dict[str, Any]:
+    out = {}
+    # id: str
+    if "id" in obj:
+        v = _sanitize_str(obj["id"], "id")
+        if v is not None:
+            out["id"] = v
+    # paused: bool
+    if "paused" in obj:
+        v = _sanitize_bool(obj["paused"])
+        if v is not None:
+            out["paused"] = v
+    # current: nullable str
+    if "current" in obj:
+        v = _sanitize_nullable_str(obj["current"], "current")
+        if v is not _DROP:
+            out["current"] = v
+    # remaining: nullable int
+    if "remaining" in obj:
+        v = _sanitize_nullable_int(obj["remaining"])
+        if v is not _DROP:
+            out["remaining"] = v
+    # runner_alive: nullable bool
+    if "runner_alive" in obj:
+        v = _sanitize_nullable_bool(obj["runner_alive"])
+        if v is not _DROP:
+            out["runner_alive"] = v
+    return out
+
+
+def _sanitize_attempt(obj: dict[str, Any]) -> dict[str, Any]:
+    out = {}
+    for key in ("kind", "status", "verdict", "reason", "run_id", "started_at", "ended_at"):
+        if key in obj:
+            v = _sanitize_nullable_str(obj[key], key)
+            if v is not _DROP:
+                out[key] = v
+    # n: nullable int
+    if "n" in obj:
+        v = _sanitize_nullable_int(obj["n"])
+        if v is not _DROP:
+            out["n"] = v
+    return out
+
+
+def _sanitize_checklist(obj: dict[str, Any]) -> dict[str, Any]:
+    out = {}
+    # label: str
+    if "label" in obj:
+        v = _sanitize_str(obj["label"], "label")
+        if v is not None:
+            out["label"] = v
+    # state: str
+    if "state" in obj:
+        v = _sanitize_str(obj["state"], "state")
+        if v is not None:
+            out["state"] = v
+    # commit: nullable str
+    if "commit" in obj:
+        v = _sanitize_nullable_str(obj["commit"], "commit")
+        if v is not _DROP:
+            out["commit"] = v
+    return out
+
+
+def _sanitize_item(obj: dict[str, Any]) -> dict[str, Any]:
+    out = {}
+    # nullable str fields
+    for key in (
+        "id", "builder", "builder_label", "model", "provider", "branch", "stage",
+        "problem", "reason", "percent_kind", "now", "started_at", "queue",
+        "verdict", "title", "why", "run_id", "usage"
+    ):
+        if key in obj:
+            v = _sanitize_nullable_str(obj[key], key)
+            if v is not _DROP:
+                out[key] = v
+    # percent: nullable num
+    if "percent" in obj:
+        v = _sanitize_nullable_num(obj["percent"])
+        if v is not _DROP:
+            out["percent"] = v
+    # claimed_unverified: nullable int
+    if "claimed_unverified" in obj:
+        v = _sanitize_nullable_int(obj["claimed_unverified"])
+        if v is not _DROP:
+            out["claimed_unverified"] = v
+    # elapsed_s: nullable int
+    if "elapsed_s" in obj:
+        v = _sanitize_nullable_int(obj["elapsed_s"])
+        if v is not _DROP:
+            out["elapsed_s"] = v
+    # last_activity_s: nullable int
+    if "last_activity_s" in obj:
+        v = _sanitize_nullable_int(obj["last_activity_s"])
+        if v is not _DROP:
+            out["last_activity_s"] = v
+    # graded: nullable bool
+    if "graded" in obj:
+        v = _sanitize_nullable_bool(obj["graded"])
+        if v is not _DROP:
+            out["graded"] = v
+    # attempts: list[obj]
+    if "attempts" in obj and isinstance(obj["attempts"], list):
+        out["attempts"] = [_sanitize_attempt(a) for a in obj["attempts"][:500] if isinstance(a, dict)]
+    # checklist: list[obj]
+    if "checklist" in obj and isinstance(obj["checklist"], list):
+        out["checklist"] = [_sanitize_checklist(c) for c in obj["checklist"][:500] if isinstance(c, dict)]
+    return out
+
+
+def _sanitize_provider(obj: dict[str, Any]) -> dict[str, Any]:
+    out = {}
+    # id: str
+    if "id" in obj:
+        v = _sanitize_str(obj["id"], "id")
+        if v is not None:
+            out["id"] = v
+    # runs/ok/rate_limits/timeouts/backoff_s: nullable int
+    for key in ("runs", "ok", "rate_limits", "timeouts", "backoff_s"):
+        if key in obj:
+            v = _sanitize_nullable_int(obj[key])
+            if v is not _DROP:
+                out[key] = v
+    # last_success: nullable str
+    if "last_success" in obj:
+        v = _sanitize_nullable_str(obj["last_success"], "last_success")
+        if v is not _DROP:
+            out["last_success"] = v
+    return out
+
+
+def _sanitize_needs_sarge(obj: dict[str, Any]) -> dict[str, Any]:
+    out = {}
+    # nullable str fields
+    for key in ("id", "question", "asked_at", "answered_at", "answer", "source"):
+        if key in obj:
+            v = _sanitize_nullable_str(obj[key], key)
+            if v is not _DROP:
+                out[key] = v
+    # options: str_list
+    if "options" in obj:
+        v = _sanitize_str_list(obj["options"], "options")
+        if v is not _DROP:
+            out["options"] = v
+    return out
+
+
+def _sanitize_ledger(obj: dict[str, Any]) -> dict[str, Any]:
+    out = {}
+    # today_usd/week_usd/saved_usd: nullable num
+    for key in ("today_usd", "week_usd", "saved_usd"):
+        if key in obj:
+            v = _sanitize_nullable_num(obj[key])
+            if v is not _DROP:
+                out[key] = v
+    # saved_basis: nullable str
+    if "saved_basis" in obj:
+        v = _sanitize_nullable_str(obj["saved_basis"], "saved_basis")
+        if v is not _DROP:
+            out["saved_basis"] = v
+    # partial: nullable bool
+    if "partial" in obj:
+        v = _sanitize_nullable_bool(obj["partial"])
+        if v is not _DROP:
+            out["partial"] = v
+    return out
+
+
+def sanitize_workboard(raw: dict[str, Any]) -> dict[str, Any]:
+    cleaned: dict[str, Any] = {}
+
+    # schema: must be exactly int == 1 (validated in load_workboard)
+    if "schema" in raw and _is_int(raw["schema"]):
+        cleaned["schema"] = raw["schema"]
+
+    # generated_at: str
+    if "generated_at" in raw:
+        v = _sanitize_str(raw["generated_at"], "generated_at")
+        if v is not None:
+            cleaned["generated_at"] = v
+
+    # collector: str
+    if "collector" in raw:
+        v = _sanitize_str(raw["collector"], "collector")
+        if v is not None:
+            cleaned["collector"] = v
+
+    # claude: obj
+    if "claude" in raw and isinstance(raw["claude"], dict):
+        cleaned["claude"] = _sanitize_claude(raw["claude"])
+
+    # slots: obj
+    if "slots" in raw and isinstance(raw["slots"], dict):
+        cleaned["slots"] = _sanitize_slots(raw["slots"])
+
+    # queues: list[obj]
+    if "queues" in raw and isinstance(raw["queues"], list):
+        cleaned["queues"] = [_sanitize_queue(q) for q in raw["queues"][:500] if isinstance(q, dict)]
+
+    # items: list[obj]
+    if "items" in raw and isinstance(raw["items"], list):
+        cleaned["items"] = [_sanitize_item(i) for i in raw["items"][:500] if isinstance(i, dict)]
+
+    # providers: list[obj]
+    if "providers" in raw and isinstance(raw["providers"], list):
+        cleaned["providers"] = [_sanitize_provider(p) for p in raw["providers"][:500] if isinstance(p, dict)]
+
+    # needs_sarge: list[obj]
+    if "needs_sarge" in raw and isinstance(raw["needs_sarge"], list):
+        cleaned["needs_sarge"] = [_sanitize_needs_sarge(n) for n in raw["needs_sarge"][:500] if isinstance(n, dict)]
+
+    # ledger: obj
+    if "ledger" in raw and isinstance(raw["ledger"], dict):
+        cleaned["ledger"] = _sanitize_ledger(raw["ledger"])
+
+    return cleaned
+
+
+# URL userinfo pattern (handled separately to preserve scheme)
+URL_USERINFO_PATTERN = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)[^/\s@]+@")
+
+# Simple secret patterns (direct replacement)
+SECRET_PATTERNS_SIMPLE = [
+    # sk-... (4+ chars after prefix)
+    re.compile(r"sk-[A-Za-z0-9_-]{4,}"),
+    # xai-... (4+ chars after prefix)
+    re.compile(r"xai-[A-Za-z0-9_-]{4,}"),
+    # ghp_... or gho_... (8+ chars after prefix)
+    re.compile(r"gh[po]_[A-Za-z0-9_]{8,}"),
+    # AIza... (20+ chars after prefix)
+    re.compile(r"AIza[A-Za-z0-9_-]{20,}"),
+    # nvapi-... (8+ chars after prefix)
+    re.compile(r"nvapi-[A-Za-z0-9_-]{8,}"),
+    # Bearer <token> (case-insensitive, token can have odd chars)
+    re.compile(r"(?i)bearer\s+\S+"),
+]
+
+# Opaque run patterns with replacement functions
+# Each entry is (pattern, replacement_function) where the function sees only the matched run.
+
+
+def _mask_opaque_base64_plus_slash_or_upper_digit(match: re.Match) -> str:
+    run = match.group(0)
+    # Mask if run contains '+', OR contains both a digit and an uppercase letter
+    # '/' alone does not trigger masking
+    if '+' in run:
+        return "[MASKED]"
+    has_digit = any(c.isdigit() for c in run)
+    has_upper = any(c.isupper() for c in run)
+    if has_digit and has_upper:
+        return "[MASKED]"
+    return run
+
+
+def _mask_opaque_base64url_upper_digit(match: re.Match) -> str:
+    run = match.group(0)
+    # Mask only if run contains both an uppercase letter and a digit
+    has_digit = any(c.isdigit() for c in run)
+    has_upper = any(c.isupper() for c in run)
+    if has_digit and has_upper:
+        return "[MASKED]"
+    return run
+
+
+def _mask_opaque_base64ish(match: re.Match) -> str:
+    # Unconditional mask for 32+ alnum += (pattern a)
+    return "[MASKED]"
+
+
+SECRET_PATTERNS_OPAQUE = [
+    # (b) 40+ base64 chars: mask if contains + or /, OR contains both digit and uppercase
+    (re.compile(r"(?<![A-Za-z0-9])[A-Za-z0-9+/]{40,}={0,2}(?![A-Za-z0-9])"),
+     _mask_opaque_base64_plus_slash_or_upper_digit),
+    # (c) 32+ base64url chars: mask only if contains both uppercase and digit
+    (re.compile(r"(?<![A-Za-z0-9])[A-Za-z0-9_-]{32,}(?![A-Za-z0-9])"),
+     _mask_opaque_base64url_upper_digit),
+    # (a) 32+ alnum += (base64-ish) - unconditional
+    (re.compile(r"(?<![A-Za-z0-9])[A-Za-z0-9+=]{32,}(?![A-Za-z0-9])"),
+     _mask_opaque_base64ish),
+]
+
+
+def load_workboard(path: str | Path, state_dir: str | Path | None = None) -> dict[str, Any]:
+    p = Path(path)
+
+    # Default state_dir to parent of path
+    if state_dir is None:
+        state_dir = p.parent
+
+    # Resolve both paths
+    try:
+        real = p.resolve(strict=False)
+        jail = Path(state_dir).resolve(strict=False)
+    except Exception:
+        return {"ok": False, "error": "invalid", "reason": "unresolvable path"}
+
+    # Jail check: real must be inside jail
+    try:
+        if not real.is_relative_to(jail):
+            return {"ok": False, "error": "invalid", "reason": "path outside state dir"}
+    except Exception:
+        return {"ok": False, "error": "invalid", "reason": "path outside state dir"}
+
+    # Missing target (after jail check)
+    if not real.exists():
+        return {
+            "ok": False,
+            "error": "no_data",
+            "reason": "the collector has not written workboard.json yet",
+        }
+
+    # Check file size (max 2 MB)
+    try:
+        if real.stat().st_size > 2 * 1024 * 1024:
+            return {"ok": False, "error": "invalid", "reason": "file too large"}
+    except Exception:
+        return {"ok": False, "error": "invalid", "reason": "cannot stat file"}
+
+    try:
+        content = real.read_text(encoding="utf-8")
+    except Exception:
+        return {"ok": False, "error": "invalid", "reason": "unreadable file"}
+
+    try:
+        data = json.loads(content)
+    except Exception:
+        return {"ok": False, "error": "invalid", "reason": "invalid json"}
+
+    if not isinstance(data, dict):
+        return {"ok": False, "error": "invalid", "reason": "not a json object"}
+
+    # Schema must be exactly int == 1
+    schema_val = data.get("schema")
+    if not _is_int(schema_val) or schema_val != 1:
+        return {"ok": False, "error": "invalid", "reason": "unsupported schema"}
+
+    sanitized = sanitize_workboard(data)
+
+    # Calculate age_s: seconds since generated_at, else since file mtime
+    now = time.time()
+    age_s = None
+    gen_at = data.get("generated_at")
+    if isinstance(gen_at, str):
+        try:
+            # Replace trailing Z or z with +00:00
+            s = gen_at
+            if s.endswith("Z") or s.endswith("z"):
+                s = s[:-1] + "+00:00"
+            dt = datetime.fromisoformat(s)
+            # Naive datetime -> treat as UTC
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            age_s = int(now - dt.timestamp())
+        except Exception:
+            pass
+
+    if age_s is None:
+        try:
+            mtime = real.stat().st_mtime
+            age_s = int(now - mtime)
+        except Exception:
+            age_s = 0
+
+    # Handle clock skew / future timestamps
+    stale = False
+    if age_s < -300:
+        stale = True
+        age_s = 0
+    elif age_s < 0:
+        age_s = 0
+    elif age_s > 120:
+        stale = True
+
+    return {
+        "ok": True,
+        "data": sanitized,
+        "age_s": age_s,
+        "stale": stale,
+    }

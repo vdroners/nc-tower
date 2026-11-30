@@ -1,0 +1,574 @@
+# Test suite for NC Tower sidecar workboard loader.
+
+from __future__ import annotations
+
+import json
+import os
+import tempfile
+import unittest
+from pathlib import Path
+
+import sys
+sys.path.insert(0, str(Path(__file__).parent))
+
+from workboard import load_workboard, sanitize_workboard
+
+
+class TestWorkboard(unittest.TestCase):
+    def setUp(self):
+        self.tmp_dir = tempfile.TemporaryDirectory()
+        self.state_dir = Path(self.tmp_dir.name)
+        self.board_path = self.state_dir / "workboard.json"
+
+    def tearDown(self):
+        self.tmp_dir.cleanup()
+
+    def test_missing_file(self):
+        res = load_workboard(self.board_path)
+        self.assertFalse(res["ok"])
+        self.assertEqual(res["error"], "no_data")
+
+    def test_invalid_json(self):
+        self.board_path.write_text("not json{{{")
+        res = load_workboard(self.board_path)
+        self.assertFalse(res["ok"])
+        self.assertEqual(res["error"], "invalid")
+        self.assertNotIn("not json", res["reason"])
+
+    def test_schema_two(self):
+        payload = {"schema": 2, "generated_at": "2026-11-29T12:00:00Z"}
+        self.board_path.write_text(json.dumps(payload))
+        res = load_workboard(self.board_path)
+        self.assertFalse(res["ok"])
+        self.assertEqual(res["error"], "invalid")
+
+    def test_oversize_file(self):
+        # > 2 MB
+        self.board_path.write_text("a" * (2 * 1024 * 1024 + 10))
+        res = load_workboard(self.board_path)
+        self.assertFalse(res["ok"])
+        self.assertEqual(res["error"], "invalid")
+
+    def test_unknown_keys_and_sanitization(self):
+        payload = {
+            "schema": 1,
+            "generated_at": "2026-11-29T12:00:00Z",
+            "unknown_top_key": "dropme",
+            "collector": "test-collector",
+            "claude": {
+                "five_hour": 0.5,
+                "unknown_claude": "drop",
+            },
+            "slots": {"used": 2, "max": 8, "bad": 99},
+            "items": [
+                {
+                    "id": "job-1",
+                    "title": "A" * 500,  # should be capped at 300
+                    "unknown_item_key": "drop",
+                    "attempts": [
+                        {
+                            "kind": "build",
+                            "n": 1,
+                            "status": "ok",
+                            "secret_field": "sk-FAKEFAKEFAKEAKLSDJFLAKSDJFLKASJDF",
+                        }
+                    ],
+                    "checklist": [
+                        {
+                            "label": "step 1",
+                            "state": "done",
+                            "commit": "2e28ceb6a",  # should be kept
+                        },
+                        {
+                            "label": "step 2",
+                            "state": "done",
+                            "commit": "not-a-hash-but-secret-Bearer FAKEFAKEFAKE",
+                        },
+                    ],
+                }
+            ],
+            "ledger": {"today_usd": 1.23, "unknown_ledger": 99},
+        }
+        self.board_path.write_text(json.dumps(payload))
+        res = load_workboard(self.board_path)
+        self.assertTrue(res["ok"])
+        data = res["data"]
+
+        self.assertNotIn("unknown_top_key", data)
+        self.assertNotIn("unknown_claude", data.get("claude", {}))
+        self.assertNotIn("bad", data.get("slots", {}))
+        
+        item = data["items"][0]
+        self.assertNotIn("unknown_item_key", item)
+        self.assertTrue(len(item["title"]) <= 300)
+        
+        # Check commit preserved vs secret masked
+        self.assertEqual(item["checklist"][0]["commit"], "2e28ceb6a")
+        self.assertIn("[MASKED]", item["checklist"][1]["commit"])
+        self.assertNotIn("secret_field", item["attempts"][0])
+
+    def test_stale_flag(self):
+        from datetime import datetime, timezone, timedelta
+
+        # 5 seconds old -> not stale
+        recent_dt = (datetime.now(timezone.utc) - timedelta(seconds=5)).isoformat()
+        payload = {"schema": 1, "generated_at": recent_dt}
+        self.board_path.write_text(json.dumps(payload))
+        res = load_workboard(self.board_path)
+        self.assertTrue(res["ok"])
+        self.assertFalse(res["stale"])
+
+        # 10 minutes old -> stale
+        old_dt = (datetime.now(timezone.utc) - timedelta(minutes=10)).isoformat()
+        payload2 = {"schema": 1, "generated_at": old_dt}
+        self.board_path.write_text(json.dumps(payload2))
+        res2 = load_workboard(self.board_path)
+        self.assertTrue(res2["ok"])
+        self.assertTrue(res2["stale"])
+
+
+class TestWorkboardBF1Fixes(unittest.TestCase):
+    """Tests for BF1-1, BF1-2, BF1-3 fixes."""
+
+    def setUp(self):
+        self.tmp_dir = tempfile.TemporaryDirectory()
+        self.state_dir = Path(self.tmp_dir.name)
+        self.board_path = self.state_dir / "workboard.json"
+
+    def tearDown(self):
+        self.tmp_dir.cleanup()
+
+    # --- Path jail tests ---
+
+    def test_symlink_outside_state_dir_rejected(self):
+        """Symlink pointing outside state dir -> invalid 'path outside state dir'."""
+        outside_dir = Path(tempfile.mkdtemp())
+        try:
+            outside_file = outside_dir / "workboard.json"
+            outside_file.write_text(json.dumps({"schema": 1, "generated_at": "2026-11-29T12:00:00Z"}))
+            
+            # Create symlink inside state dir pointing outside
+            link_path = self.state_dir / "link.json"
+            link_path.symlink_to(outside_file)
+            
+            res = load_workboard(link_path, state_dir=self.state_dir)
+            self.assertFalse(res["ok"])
+            self.assertEqual(res["error"], "invalid")
+            self.assertEqual(res["reason"], "path outside state dir")
+        finally:
+            import shutil
+            shutil.rmtree(outside_dir, ignore_errors=True)
+
+    def test_symlink_inside_state_dir_ok(self):
+        """Symlink inside state dir pointing to another file inside -> ok."""
+        real_file = self.state_dir / "real.json"
+        real_file.write_text(json.dumps({"schema": 1, "generated_at": "2026-11-29T12:00:00Z"}))
+        
+        link_path = self.state_dir / "link.json"
+        link_path.symlink_to(real_file)
+        
+        res = load_workboard(link_path, state_dir=self.state_dir)
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["data"]["schema"], 1)
+
+    # --- Schema validation tests ---
+
+    def test_schema_true_rejected(self):
+        payload = {"schema": True, "generated_at": "2026-11-29T12:00:00Z"}
+        self.board_path.write_text(json.dumps(payload))
+        res = load_workboard(self.board_path)
+        self.assertFalse(res["ok"])
+        self.assertEqual(res["error"], "invalid")
+        self.assertEqual(res["reason"], "unsupported schema")
+
+    def test_schema_float_rejected(self):
+        payload = {"schema": 1.0, "generated_at": "2026-11-29T12:00:00Z"}
+        self.board_path.write_text(json.dumps(payload))
+        res = load_workboard(self.board_path)
+        self.assertFalse(res["ok"])
+        self.assertEqual(res["error"], "invalid")
+        self.assertEqual(res["reason"], "unsupported schema")
+
+    def test_schema_string_rejected(self):
+        payload = {"schema": "1", "generated_at": "2026-11-29T12:00:00Z"}
+        self.board_path.write_text(json.dumps(payload))
+        res = load_workboard(self.board_path)
+        self.assertFalse(res["ok"])
+        self.assertEqual(res["error"], "invalid")
+        self.assertEqual(res["reason"], "unsupported schema")
+
+    # --- Type filtering / wrong-type drops ---
+
+    def test_unknown_key_dropped_on_checklist_and_attempt(self):
+        payload = {
+            "schema": 1,
+            "generated_at": "2026-11-29T12:00:00Z",
+            "items": [{
+                "id": "job-1",
+                "checklist": [{"label": "step", "state": "done", "unknown_checklist_key": "drop"}],
+                "attempts": [{"kind": "build", "n": 1, "status": "ok", "unknown_attempt_key": "drop"}],
+            }],
+        }
+        self.board_path.write_text(json.dumps(payload))
+        res = load_workboard(self.board_path)
+        self.assertTrue(res["ok"])
+        item = res["data"]["items"][0]
+        self.assertNotIn("unknown_checklist_key", item["checklist"][0])
+        self.assertNotIn("unknown_attempt_key", item["attempts"][0])
+
+    def test_dict_list_dropped_from_various_fields(self):
+        payload = {
+            "schema": 1,
+            "generated_at": "2026-11-29T12:00:00Z",
+            "items": [{
+                "id": "job-1",
+                "title": {"not": "a string"},
+                "usage": ["not", "a string"],
+            }],
+            "queues": [{"id": {"not": "a string"}}],
+            "ledger": {"today_usd": {"not": "a number"}},
+            "providers": [{"id": "p1", "runs": ["not", "an int"]}],
+            "claude": {"age_s": {"not": "an int"}},
+            "needs_sarge": [{"id": "n1", "options": [{"not": "a string"}]}],
+        }
+        self.board_path.write_text(json.dumps(payload))
+        res = load_workboard(self.board_path)
+        self.assertTrue(res["ok"])
+        data = res["data"]
+        # title should be dropped (not present) since it's not a string
+        self.assertNotIn("title", data["items"][0])
+        # usage should be dropped
+        self.assertNotIn("usage", data["items"][0])
+        # queues[0].id should be dropped
+        self.assertNotIn("id", data["queues"][0])
+        # ledger.today_usd should be dropped
+        self.assertNotIn("today_usd", data["ledger"])
+        # providers[0].runs should be dropped
+        self.assertNotIn("runs", data["providers"][0])
+        # claude.age_s should be dropped
+        self.assertNotIn("age_s", data["claude"])
+        # needs_sarge[0].options should be dropped (list of non-str)
+        self.assertNotIn("options", data["needs_sarge"][0])
+
+    def test_slots_used_bool_dropped(self):
+        payload = {
+            "schema": 1,
+            "generated_at": "2026-11-29T12:00:00Z",
+            "slots": {"used": True, "max": 8},
+        }
+        self.board_path.write_text(json.dumps(payload))
+        res = load_workboard(self.board_path)
+        self.assertTrue(res["ok"])
+        self.assertNotIn("used", res["data"]["slots"])
+        self.assertEqual(res["data"]["slots"]["max"], 8)
+
+    def test_five_hour_wrong_types_dropped(self):
+        payload = {
+            "schema": 1,
+            "generated_at": "2026-11-29T12:00:00Z",
+            "claude": {"five_hour": 5},
+        }
+        self.board_path.write_text(json.dumps(payload))
+        res = load_workboard(self.board_path)
+        self.assertTrue(res["ok"])
+        self.assertNotIn("five_hour", res["data"]["claude"])
+
+        payload2 = {
+            "schema": 1,
+            "generated_at": "2026-11-29T12:00:00Z",
+            "claude": {"five_hour": "nope"},
+        }
+        self.board_path.write_text(json.dumps(payload2))
+        res2 = load_workboard(self.board_path)
+        self.assertTrue(res2["ok"])
+        self.assertNotIn("five_hour", res2["data"]["claude"])
+
+    def test_claude_resets_int_and_object_dropped_secret_key_dropped(self):
+        payload = {
+            "schema": 1,
+            "generated_at": "2026-11-29T12:00:00Z",
+            "claude": {
+                "resets": {
+                    "valid_key": "valid_value",
+                    "int_key": 123,
+                    "obj_key": {"nested": "object"},
+                    "sk-FAKEFAKEFAKE1234": "secret_value",
+                }
+            },
+        }
+        self.board_path.write_text(json.dumps(payload))
+        res = load_workboard(self.board_path)
+        self.assertTrue(res["ok"])
+        resets = res["data"]["claude"].get("resets", {})
+        self.assertEqual(resets.get("valid_key"), "valid_value")
+        self.assertNotIn("int_key", resets)
+        self.assertNotIn("obj_key", resets)
+        self.assertNotIn("sk-FAKEFAKEFAKE1234", resets)
+
+    # --- Mask tests ---
+
+    def test_mask_sk_fake(self):
+        payload = {"schema": 1, "generated_at": "2026-11-29T12:00:00Z", "collector": "sk-FAKEKEY123"}
+        self.board_path.write_text(json.dumps(payload))
+        res = load_workboard(self.board_path)
+        self.assertEqual(res["data"]["collector"], "[MASKED]")
+
+    def test_mask_xai_abcdefghi(self):
+        payload = {"schema": 1, "generated_at": "2026-11-29T12:00:00Z", "collector": "xai-abcdefghi"}
+        self.board_path.write_text(json.dumps(payload))
+        res = load_workboard(self.board_path)
+        self.assertEqual(res["data"]["collector"], "[MASKED]")
+
+    def test_mask_bearer_with_odd_chars(self):
+        payload = {"schema": 1, "generated_at": "2026-11-29T12:00:00Z", "collector": "Bearer !@#FAKE!"}
+        self.board_path.write_text(json.dumps(payload))
+        res = load_workboard(self.board_path)
+        self.assertEqual(res["data"]["collector"], "[MASKED]")
+
+    def test_mask_bearer_lowercase(self):
+        payload = {"schema": 1, "generated_at": "2026-11-29T12:00:00Z", "collector": "bearer FAKEFAKE"}
+        self.board_path.write_text(json.dumps(payload))
+        res = load_workboard(self.board_path)
+        self.assertEqual(res["data"]["collector"], "[MASKED]")
+
+    def test_mask_url_userinfo(self):
+        payload = {"schema": 1, "generated_at": "2026-11-29T12:00:00Z", "collector": "https://u:p@example.test/x"}
+        self.board_path.write_text(json.dumps(payload))
+        res = load_workboard(self.board_path)
+        self.assertEqual(res["data"]["collector"], "https://[MASKED]@example.test/x")
+
+    def test_mask_base64_run_with_plus_slash(self):
+        # 40+ char base64 with + and /
+        run = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijkl+/=="  # 40 chars with + and /
+        payload = {"schema": 1, "generated_at": "2026-11-29T12:00:00Z", "collector": run}
+        self.board_path.write_text(json.dumps(payload))
+        res = load_workboard(self.board_path)
+        self.assertEqual(res["data"]["collector"], "[MASKED]")
+
+    def test_mask_base64url_run_upper_digit(self):
+        # 34 char base64url with uppercase and digit
+        run = "ABCDEFGHIJKLMNOPQRSTUVWXYZ012345"  # 32 chars, has upper and digit
+        payload = {"schema": 1, "generated_at": "2026-11-29T12:00:00Z", "collector": run}
+        self.board_path.write_text(json.dumps(payload))
+        res = load_workboard(self.board_path)
+        self.assertEqual(res["data"]["collector"], "[MASKED]")
+
+    # --- Must-survive strings ---
+
+    def test_must_survive_strings_unchanged(self):
+        survive = [
+            "Editing apps/nc_gcs/src/components/PreflightChecklist.vue",
+            "src/components/PreflightChecklist",
+            "nvidia/nvidia/nemotron-3-ultra-550b-a55b",
+            "/media/4TB/ops/state/workboard.json",
+            "2026-11-29T13:45:00-08:00",
+            "revc1-composer-w5-signed-checklist-amend-void",
+            "2e28ceb6a",
+        ]
+        for s in survive:
+            payload = {"schema": 1, "generated_at": "2026-11-29T12:00:00Z", "collector": s}
+            self.board_path.write_text(json.dumps(payload))
+            res = load_workboard(self.board_path)
+            self.assertEqual(res["data"]["collector"], s, f"String changed: {s}")
+
+    # --- String cap test ---
+
+    def test_string_cap_300(self):
+        # 400 char sentence of short words
+        words = ["word"] * 80  # 80 * 5 = 400 chars with spaces
+        long_str = " ".join(words)
+        self.assertEqual(len(long_str), 399)  # 79 spaces + 320 letters = 399
+        payload = {"schema": 1, "generated_at": "2026-11-29T12:00:00Z", "collector": long_str}
+        self.board_path.write_text(json.dumps(payload))
+        res = load_workboard(self.board_path)
+        self.assertEqual(len(res["data"]["collector"]), 300)
+        self.assertEqual(res["data"]["collector"], long_str[:300])
+
+    # --- Time parsing tests ---
+
+    def test_naive_utc_generated_at_stale(self):
+        from datetime import datetime, timezone, timedelta
+        # Naive UTC (no timezone) 10 minutes old -> age_s ~ 600, stale True
+        naive_dt = (datetime.now(timezone.utc) - timedelta(minutes=10)).replace(tzinfo=None).isoformat()
+        payload = {"schema": 1, "generated_at": naive_dt}
+        self.board_path.write_text(json.dumps(payload))
+        res = load_workboard(self.board_path)
+        self.assertTrue(res["ok"])
+        self.assertTrue(res["stale"])
+        self.assertGreaterEqual(res["age_s"], 590)
+        self.assertLessEqual(res["age_s"], 610)
+
+    def test_naive_utc_generated_at_recent_not_stale(self):
+        from datetime import datetime, timezone, timedelta
+        # Naive UTC (no timezone) 5 seconds old -> age_s ~ 5, stale False
+        naive_dt = (datetime.now(timezone.utc) - timedelta(seconds=5)).replace(tzinfo=None).isoformat()
+        payload = {"schema": 1, "generated_at": naive_dt}
+        self.board_path.write_text(json.dumps(payload))
+        res = load_workboard(self.board_path)
+        self.assertTrue(res["ok"])
+        self.assertFalse(res["stale"])
+        self.assertGreaterEqual(res["age_s"], 0)
+        self.assertLessEqual(res["age_s"], 10)
+
+    def test_lowercase_z_generated_at_stale(self):
+        from datetime import datetime, timezone, timedelta
+        # Lowercase z 10 minutes old -> stale True
+        dt = (datetime.now(timezone.utc) - timedelta(minutes=10)).isoformat().replace("+00:00", "z")
+        payload = {"schema": 1, "generated_at": dt}
+        self.board_path.write_text(json.dumps(payload))
+        res = load_workboard(self.board_path)
+        self.assertTrue(res["ok"])
+        self.assertTrue(res["stale"])
+
+    def test_future_timestamp_stale(self):
+        from datetime import datetime, timezone, timedelta
+        # 10 minutes in future -> stale True, age_s 0
+        future_dt = (datetime.now(timezone.utc) + timedelta(minutes=10)).isoformat()
+        payload = {"schema": 1, "generated_at": future_dt}
+        self.board_path.write_text(json.dumps(payload))
+        res = load_workboard(self.board_path)
+        self.assertTrue(res["ok"])
+        self.assertTrue(res["stale"])
+        self.assertEqual(res["age_s"], 0)
+
+
+class TestWorkboardBF3Fixes(unittest.TestCase):
+    """Tests for BF3-1, BF3-2, BF3-3 fixes."""
+
+    def setUp(self):
+        self.tmp_dir = tempfile.TemporaryDirectory()
+        self.state_dir = Path(self.tmp_dir.name)
+        self.board_path = self.state_dir / "workboard.json"
+
+    def tearDown(self):
+        self.tmp_dir.cleanup()
+
+    # --- BF3-1: Opaque run masks on matched run only ---
+
+    def test_opaque_run_slug_plus_run2_unchanged(self):
+        # slug with " Run 2" should not be masked
+        slug = "revc1-composer-w5-signed-checklist-amend-void Run 2"
+        payload = {"schema": 1, "generated_at": "2026-11-29T12:00:00Z", "collector": slug}
+        self.board_path.write_text(json.dumps(payload))
+        res = load_workboard(self.board_path)
+        self.assertEqual(res["data"]["collector"], slug)
+
+    def test_opaque_run_slug_plus_fix_needed_unchanged(self):
+        # slug with " FIX NEEDED" should not be masked
+        slug = "revc1-composer-w5-signed-checklist-amend-void FIX NEEDED"
+        payload = {"schema": 1, "generated_at": "2026-11-29T12:00:00Z", "collector": slug}
+        self.board_path.write_text(json.dumps(payload))
+        res = load_workboard(self.board_path)
+        self.assertEqual(res["data"]["collector"], slug)
+
+    def test_opaque_run_no_digit_slug_plus_run2_unchanged(self):
+        # hyphenated slug with no digit, plus " Run 2" should not be masked
+        slug = "revc-composer-w-signed-checklist-amend-void-extra Run 2"
+        payload = {"schema": 1, "generated_at": "2026-11-29T12:00:00Z", "collector": slug}
+        self.board_path.write_text(json.dumps(payload))
+        res = load_workboard(self.board_path)
+        self.assertEqual(res["data"]["collector"], slug)
+
+    def test_opaque_run_path_with_slashes_unchanged(self):
+        # plain lowercase path with slashes should not be masked
+        path = "src/components/preflightchecklistpanel/overview"
+        payload = {"schema": 1, "generated_at": "2026-11-29T12:00:00Z", "collector": path}
+        self.board_path.write_text(json.dumps(payload))
+        res = load_workboard(self.board_path)
+        self.assertEqual(res["data"]["collector"], path)
+
+    def test_opaque_run_base64_with_plus_slash_masked(self):
+        # 40+ base64 with + or / should be masked
+        run = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijkl+/=="
+        payload = {"schema": 1, "generated_at": "2026-11-29T12:00:00Z", "collector": run}
+        self.board_path.write_text(json.dumps(payload))
+        res = load_workboard(self.board_path)
+        self.assertEqual(res["data"]["collector"], "[MASKED]")
+
+    def test_opaque_run_41_char_a_masked(self):
+        # 41-char run of 'a' (pattern a) should be masked
+        run = "a" * 41
+        payload = {"schema": 1, "generated_at": "2026-11-29T12:00:00Z", "collector": run}
+        self.board_path.write_text(json.dumps(payload))
+        res = load_workboard(self.board_path)
+        self.assertEqual(res["data"]["collector"], "[MASKED]")
+
+    # --- BF3-2: Nullable fields keep JSON null ---
+
+    def test_nullable_null_kept_on_claude_five_hour(self):
+        payload = {"schema": 1, "generated_at": "2026-11-29T12:00:00Z", "collector": "test", "claude": {"five_hour": None}}
+        self.board_path.write_text(json.dumps(payload))
+        res = load_workboard(self.board_path)
+        self.assertTrue(res["ok"])
+        self.assertIn("five_hour", res["data"]["claude"])
+        self.assertIsNone(res["data"]["claude"]["five_hour"])
+
+    def test_nullable_null_kept_on_claude_seven_day(self):
+        payload = {"schema": 1, "generated_at": "2026-11-29T12:00:00Z", "collector": "test", "claude": {"seven_day": None}}
+        self.board_path.write_text(json.dumps(payload))
+        res = load_workboard(self.board_path)
+        self.assertTrue(res["ok"])
+        self.assertIn("seven_day", res["data"]["claude"])
+        self.assertIsNone(res["data"]["claude"]["seven_day"])
+
+    def test_nullable_null_kept_on_claude_age_s(self):
+        payload = {"schema": 1, "generated_at": "2026-11-29T12:00:00Z", "collector": "test", "claude": {"age_s": None}}
+        self.board_path.write_text(json.dumps(payload))
+        res = load_workboard(self.board_path)
+        self.assertTrue(res["ok"])
+        self.assertIn("age_s", res["data"]["claude"])
+        self.assertIsNone(res["data"]["claude"]["age_s"])
+
+    def test_nullable_null_kept_on_item_title(self):
+        payload = {"schema": 1, "generated_at": "2026-11-29T12:00:00Z", "collector": "test", "items": [{"id": "job-1", "title": None}]}
+        self.board_path.write_text(json.dumps(payload))
+        res = load_workboard(self.board_path)
+        self.assertTrue(res["ok"])
+        self.assertIn("title", res["data"]["items"][0])
+        self.assertIsNone(res["data"]["items"][0]["title"])
+
+    def test_nullable_null_kept_on_item_problem(self):
+        payload = {"schema": 1, "generated_at": "2026-11-29T12:00:00Z", "collector": "test", "items": [{"id": "job-1", "problem": None}]}
+        self.board_path.write_text(json.dumps(payload))
+        res = load_workboard(self.board_path)
+        self.assertTrue(res["ok"])
+        self.assertIn("problem", res["data"]["items"][0])
+        self.assertIsNone(res["data"]["items"][0]["problem"])
+
+    def test_nullable_null_kept_on_ledger_week_usd(self):
+        payload = {"schema": 1, "generated_at": "2026-11-29T12:00:00Z", "collector": "test", "ledger": {"week_usd": None}}
+        self.board_path.write_text(json.dumps(payload))
+        res = load_workboard(self.board_path)
+        self.assertTrue(res["ok"])
+        self.assertIn("week_usd", res["data"]["ledger"])
+        self.assertIsNone(res["data"]["ledger"]["week_usd"])
+
+    def test_wrong_type_on_nullable_field_dropped(self):
+        # Wrong types on nullable fields should still be dropped
+        payload = {"schema": 1, "generated_at": "2026-11-29T12:00:00Z", "collector": "test", "claude": {"five_hour": "not a number"}}
+        self.board_path.write_text(json.dumps(payload))
+        res = load_workboard(self.board_path)
+        self.assertTrue(res["ok"])
+        self.assertNotIn("five_hour", res["data"]["claude"])
+
+    # --- BF3-3: Reads use resolved path (symlink race) ---
+
+    def test_symlink_race_reads_resolved_path(self):
+        """After jail check on resolved path, all reads use the resolved path."""
+        import os
+        # Create a real file inside state dir
+        real_file = self.state_dir / "real.json"
+        real_file.write_text(json.dumps({"schema": 1, "generated_at": "2026-11-29T12:00:00Z", "collector": "REAL_CONTENT"}))
+        
+        # Create symlink to it
+        link_path = self.state_dir / "link.json"
+        link_path.symlink_to(real_file)
+        
+        # This should work and read from the real file
+        res = load_workboard(link_path, state_dir=self.state_dir)
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["data"]["collector"], "REAL_CONTENT")
+
+
+if __name__ == "__main__":
+    unittest.main()
