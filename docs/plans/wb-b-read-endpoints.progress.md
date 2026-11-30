@@ -17,3 +17,11 @@ Branch: feat/wb-b-read-endpoints · Base: main 94f6746
   - Command: `python3 -m unittest sidecar/test_workboard.py sidecar/test_parity.py sidecar/test_inventory.py`
   - Result: Ran 34 tests, OK (0 failures, 0 errors).
   - PHP linter (`php`): Not installed in sandbox container environment (skipped).
+
+## Fix round 1
+- [x] BF1-1 2010baf — typed sanitizer with explicit allowlists (str/int/num/num01/bool/nullable/str_list/str_map), path jail (`is_relative_to`), time parsing (Z/z → +00:00, naive→UTC, future>300s→stale/age_s=0, small negatives→0)
+- [x] BF1-2 2010baf — secret masks: sk-, xai-, gh[po]_, AIza, nvapi-, Bearer, URL userinfo (preserves scheme), opaque runs (base64 40+ with +/ or digit+upper, base64url 32+ with upper+digit, base64-ish 32+ alnum+=)
+- [x] BF1-3 2010baf — behavioural tests: symlink outside→invalid, symlink inside→ok, schema true/1.0/"1"→invalid, wrong-type drops (checklist/attempt unknown keys, dict/list on title/usage/id/today_usd/runs/age_s/options, slots.used:bool, five_hour:int/str, claude.resets int/object/secret-key), all mask patterns, all must-survive strings, 400→300 char cap, naive UTC 10m→stale, lowercase z 10m→stale, future 10m→stale/age_s=0
+- Test command & results:
+  - Command: `python3 -m unittest sidecar/test_workboard.py sidecar/test_parity.py sidecar/test_inventory.py`
+  - Result: Ran 56 tests, OK (0 failures, 0 errors). (Added 22 new tests in `TestWorkboardBF1Fixes`.)
