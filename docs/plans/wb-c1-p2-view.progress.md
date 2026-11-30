@@ -3,6 +3,7 @@ Branch: feat/wb-c1-p2-view · Base: feat/wb-c1-p1-model 9004590
 STARTED 2026-11-30
 
 - [x] C1-3 read-only Work tab, route, and mount tests — c09d1c1
+- [x] C1-4 progress report — 8c6ec80
 
 ## Report
 Files:
@@ -13,7 +14,7 @@ Files:
 - src/__tests__/workView.spec.js (372 lines)
 - templates/work.php (9 lines)
 - vitest.config.cjs (133 lines)
-- docs/plans/wb-c1-p2-view.progress.md (40 lines)
+- docs/plans/wb-c1-p2-view.progress.md (41 lines)
 
 Test commands:
 - `npx vitest run src/__tests__/workView.spec.js`
