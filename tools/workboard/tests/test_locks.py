@@ -160,6 +160,89 @@ class TestReadSlots(unittest.TestCase):
         self.assertEqual(len(slots), 1)
         self.assertEqual(len(slots[0]['job']), 200)
 
+    def test_pid_overflow_3000000000(self):
+        # OverflowError from os.kill should not crash
+        self._write('.lock', '3000000000\n')
+        self._write('.lock.name', 'grok:job1')
+        self._write('.lock.dir', '/wt')
+        slots = read_slots(str(self.jobs_dir))
+        self.assertEqual(len(slots), 1)
+        self.assertIsNone(slots[0]['pid'])
+
+    def test_pid_overflow_2147483648(self):
+        # OverflowError from os.kill should not crash
+        self._write('.lock', '2147483648\n')
+        self._write('.lock.name', 'grok:job1')
+        self._write('.lock.dir', '/wt')
+        slots = read_slots(str(self.jobs_dir))
+        self.assertEqual(len(slots), 1)
+        self.assertIsNone(slots[0]['pid'])
+
+    def test_pid_invalid_digit(self):
+        # 9*5000 = 45000 but int() would fail
+        self._write('.lock', '9*5000\n')
+        self._write('.lock.name', 'grok:job1')
+        self._write('.lock.dir', '/wt')
+        slots = read_slots(str(self.jobs_dir))
+        self.assertEqual(len(slots), 1)
+        self.assertIsNone(slots[0]['pid'])
+
+    def test_pid_unicode_digit(self):
+        # Unicode digit should not crash
+        self._write('.lock', '²\n')
+        self._write('.lock.name', 'grok:job1')
+        self._write('.lock.dir', '/wt')
+        slots = read_slots(str(self.jobs_dir))
+        self.assertEqual(len(slots), 1)
+        self.assertIsNone(slots[0]['pid'])
+
+    def test_name_bytes_unicode_decode_error(self):
+        # bytes with unicode decode error should not crash
+        name_file = self.jobs_dir / '.lock.name'
+        name_file.write_bytes(b'grok:goodjob\xff\xfe\n')
+        self._write('.lock', '123\n')
+        self._write('.lock.dir', '/wt')
+        slots = read_slots(str(self.jobs_dir))
+        self.assertEqual(len(slots), 1)
+        self.assertEqual(slots[0]['job'], 'goodjob')  # Should get first line after decode error
+
+    def test_dir_permission_error(self):
+        # PermissionError on .dir should not crash
+        dir_file = self.jobs_dir / '.lock.dir'
+        dir_file.write_text('/wt')
+        dir_file.chmod(0o000)
+        self._write('.lock', '123\n')
+        self._write('.lock.name', 'grok:job1')
+        slots = read_slots(str(self.jobs_dir))
+        self.assertEqual(len(slots), 1)
+        self.assertIsNone(slots[0]['worktree'])  # Should be None due to PermissionError
+
+    def test_all_slots_with_one_bad_file(self):
+        # One bad file should not crash, other slots should still be returned
+        self._write('.lock', '123\n')
+        self._write('.lock.name', 'grok:job1')
+        self._write('.lock.dir', '/wt1')
+        self._write('.lock.s2', '3000000000\n')  # OverflowError
+        self._write('.lock.s2.name', 'claude:job2')
+        self._write('.lock.s2.dir', '/wt2')
+        self._write('.lock.s3', 'not-a-number\n')
+        self._write('.lock.s3.name', 'cursor:job3')
+        self._write('.lock.s3.dir', '/wt3')
+        slots = read_slots(str(self.jobs_dir))
+        self.assertEqual(len(slots), 3)
+        # Slot 1 should be good
+        self.assertEqual(slots[0]['slot'], 1)
+        self.assertEqual(slots[0]['pid'], 123)
+        self.assertEqual(slots[0]['job'], 'job1')
+        # Slot 2 should have pid None due to overflow
+        self.assertEqual(slots[1]['slot'], 2)
+        self.assertIsNone(slots[1]['pid'])
+        self.assertEqual(slots[1]['job'], 'job2')
+        # Slot 3 should have pid None due to invalid number
+        self.assertEqual(slots[2]['slot'], 3)
+        self.assertIsNone(slots[2]['pid'])
+        self.assertEqual(slots[2]['job'], 'job3')
+
 
 class TestClawLockHeld(unittest.TestCase):
     def setUp(self):

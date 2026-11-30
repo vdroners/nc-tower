@@ -32,8 +32,8 @@ def pid_alive(pid: Optional[int]) -> bool:
         os.kill(pid, 0)
     except ProcessLookupError:
         return False
-    except PermissionError:
-        return True
+    except (PermissionError, OverflowError, ValueError, OSError):
+        return False
     return True
 
 
@@ -102,12 +102,19 @@ def read_slots(jobs_dir: str, alive: Callable[[Optional[int]], bool] = pid_alive
         # Read pid from lock file (max 4096 bytes, first line)
         pid = None
         try:
-            content = lock_file.read_text(encoding='utf-8', errors='ignore')
-            first_line = content.splitlines()[0].strip() if content else ''
+            content = lock_file.read_bytes(4096)
+            first_line = content.decode('utf-8', errors='replace').splitlines()[0].strip() if content else ''
             if first_line.isdigit():
                 pid = int(first_line)
+                if not (1 <= pid <= 2**31 - 1):
+                    pid = None
         except OSError:
             pass
+        is_alive = False
+        try:
+            is_alive = alive(pid)
+        except Exception:
+            is_alive = False
 
         # Read .name file
         name_file = path / f'.lock.s{slot}.name' if slot > 1 else path / '.lock.name'
