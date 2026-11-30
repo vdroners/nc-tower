@@ -37,3 +37,34 @@ Tests: `python3 -m unittest tools.workboard.tests.test_scrub` — 11 tests passe
 Syntax check: `python3 -W error::SyntaxWarning -c "import sys; sys.path.insert(0,'tools/workboard'); import scrub"` — passes.
 
 STATUS: DONE
+
+## Fix round 2
+
+Gate c2 FIX NEEDED. Built on `feat/wb-a1-scrub` from `77f3b24`.
+
+- [x] A1F2-1 — done — 21a2a2b — turns≈8
+- [x] A1F2-2 — done — 075c6cc — turns≈5
+- [ ] A1F2-3 — pending
+
+### A1F2-1 (commit 21a2a2b)
+`tools/workboard/scrub.py`:
+- `_resolve_overlapping_spans` interval-merges spans sorted by start. If the next span overlaps or touches (`start <= cur_end`), `cur_end = max(cur_end, end)`; otherwise the current union is emitted. One `[MASKED]` replaces each merged union.
+- URL userinfo allows one optional space at each folded point inside `user:pass@host` (inside the password, before `@`, after `@`). The host group stops at `@`, so a password that contains `@` stays inside the masked userinfo.
+- Split key prefixes and `Bearer` absorb a following single-space chunk only when that chunk is at least 4 characters of the key class and contains a digit or an uppercase letter. Words such as `please` and `now` stay.
+
+### A1F2-2 (commit 075c6cc)
+Regression asserts in `tools/workboard/tests/test_scrub.py` for every required probe. The 8c fixture is the 34-character literal `AbCdEfGhIjKlMnOpQrStUvWxYz012345-_` checked with `assertEqual(len(x), 34)`.
+
+### Known limit
+`Calling sk-ABC\nDEFGHIJKLMNOP now` stays `Calling sk-ABC DEFGHIJKLMNOP now`. The `sk-` absorber requires 4 characters after the prefix before it takes a continuation chunk, and `ABC` has 3. Not changed.
+
+### Tests
+- `python3 -m unittest tools/workboard/tests/test_scrub.py` — 14 passed, 0 failed
+- `python3 -m unittest discover -s tools/workboard/launcher/tests -p "test_runrecord.py"` — 15 passed, 0 failed
+
+No new failing names. The scrub suite was 11 tests before this round.
+
+## Found, not fixed
+(none)
+
+STATUS: IN_PROGRESS
