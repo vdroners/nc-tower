@@ -628,14 +628,87 @@ final class WorkboardCommandRateLimit {
 	public static function allow(string $userId, ?int $now = null): bool {
 		$now = $now ?? time();
 		$key = self::PREFIX . hash('sha256', $userId);
-		if (function_exists('apcu_fetch') && function_exists('apcu_store')) {
+		if (self::apcuAvailable()) {
 			return self::allowApcu($key, $now);
 		}
 		return self::allowMemory($key, $now);
 	}
 
+	/** @var callable(string):bool|null */
+	private static $apcuLock = null;
+
+	/** @var callable(string):bool|null */
+	private static $apcuUnlock = null;
+
+	/** @var callable(string,array<string,mixed>,int):bool|null */
+	private static $apcuStore = null;
+
+	/** @var callable(string,bool&):mixed|null */
+	private static $apcuFetch = null;
+
+	/**
+	 * Test seam: inject APCu primitives so the lock path is exercised in
+	 * process (no APCu extension, no live Nextcloud). Each callable mirrors the
+	 * native signature it replaces; pass null to restore the native function.
+	 *
+	 * @param callable(string):bool|null $lock
+	 * @param callable(string):bool|null $unlock
+	 * @param callable(string,array<string,mixed>,int):bool|null $store
+	 * @param callable(string,bool&):mixed|null $fetch
+	 */
+	public static function setApcuSeam(?callable $lock, ?callable $unlock, ?callable $store, ?callable $fetch): void {
+		self::$apcuLock = $lock;
+		self::$apcuUnlock = $unlock;
+		self::$apcuStore = $store;
+		self::$apcuFetch = $fetch;
+		self::$apcuSeamActive = $lock !== null || $unlock !== null || $store !== null || $fetch !== null;
+	}
+
+	/** @var bool */
+	private static $apcuSeamActive = false;
+
 	public static function resetMemory(): void {
 		self::$memory = [];
+	}
+
+	private static function apcuAvailable(): bool {
+		if (self::$apcuSeamActive) {
+			return true;
+		}
+		return function_exists('apcu_fetch') && function_exists('apcu_store');
+	}
+
+	/** @param array<string,mixed> $value */
+	private static function apcuStore(string $key, array $value, int $ttl): bool {
+		if (self::$apcuStore !== null) {
+			return (self::$apcuStore)($key, $value, $ttl);
+		}
+		return apcu_store($key, $value, $ttl);
+	}
+
+	/** @param bool& $ok */
+	private static function apcuFetch(string $key, bool &$ok): mixed {
+		if (self::$apcuFetch !== null) {
+			return (self::$apcuFetch)($key, $ok);
+		}
+		return apcu_fetch($key, $ok);
+	}
+
+	private static function acquireApcuLock(string $key): bool {
+		if (self::$apcuLock !== null) {
+			return (self::$apcuLock)($key);
+		}
+		return function_exists('apcu_lock') && apcu_lock($key);
+	}
+
+	private static function releaseApcuLock(string $key): void {
+		if (self::$apcuUnlock !== null) {
+			(self::$apcuUnlock)($key);
+			return;
+		}
+		if (function_exists('apcu_unlock')) {
+			apcu_unlock($key);
+		}
 	}
 
 	private static function allowMemory(string $key, int $now): bool {
@@ -657,22 +730,34 @@ final class WorkboardCommandRateLimit {
 
 	/** @param list<int> $hits */
 	private static function allowApcu(string $key, int $now): bool {
-		$ok = false;
-		$hits = apcu_fetch($key, $ok);
-		$fresh = [];
-		if ($ok && is_array($hits)) {
-			foreach ($hits as $ts) {
-				if (is_int($ts) && ($now - $ts) < self::WINDOW) {
-					$fresh[] = $ts;
-				}
-			}
-		}
-		if (count($fresh) >= self::LIMIT) {
-			apcu_store($key, $fresh, self::WINDOW);
+		// fetch / prune / store is a read-modify-write on a shared counter. Two
+		// concurrent POSTs could both read 9 hits and both store a 10th, so more
+		// than LIMIT requests per WINDOW would pass. Hold a short-lived APCu lock
+		// across the whole update; if the lock cannot be taken, fail closed for
+		// this request (never silently allow) and let the caller retry.
+		if (!self::acquireApcuLock($key)) {
 			return false;
 		}
-		$fresh[] = $now;
-		apcu_store($key, $fresh, self::WINDOW);
-		return true;
+		try {
+			$ok = false;
+			$hits = self::apcuFetch($key, $ok);
+			$fresh = [];
+			if ($ok && is_array($hits)) {
+				foreach ($hits as $ts) {
+					if (is_int($ts) && ($now - $ts) < self::WINDOW) {
+						$fresh[] = $ts;
+					}
+				}
+			}
+			if (count($fresh) >= self::LIMIT) {
+				self::apcuStore($key, $fresh, self::WINDOW);
+				return false;
+			}
+			$fresh[] = $now;
+			self::apcuStore($key, $fresh, self::WINDOW);
+			return true;
+		} finally {
+			self::releaseApcuLock($key);
+		}
 	}
 }
