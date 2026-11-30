@@ -1,15 +1,13 @@
 #!/usr/bin/env python3
 """PHP-free gate for the APCu workboard rate-limit race fix.
 
-The sandbox that runs this job has no `php` binary, so the PHPUnit-less
-exercise in tests/WorkboardCommandRateLimitTest.php cannot execute here. This
-gate checks the two things that actually matter and that a missing runtime
-would otherwise hide:
+Checks the shipped lock and the standalone PHP test without executing PHP:
 
-  1. the shipped `allowApcu` takes the APCu lock before the fetch and releases
-     it in `finally`, and fails closed when the lock is unavailable;
-  2. the standalone PHP test still models the race (overlapping calls, limit,
-     fail-closed) so it keeps working where php exists.
+  1. `allowApcu` takes the lock before the fetch and releases it in `finally`.
+     The native lock is `apcu_add` (atomic add-if-absent). APCu has no
+     `apcu_lock` function. A missing or contended lock fails closed.
+  2. tests/unit/WorkboardCommandRateLimitTest.php still overlaps two allow()
+     calls at the limit, expects at most one winner, and covers fail-closed.
 
 Run: python3 tests/workboard_apcu_race_gate.py
 """
@@ -22,7 +20,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 CONTROLLER = ROOT / "lib" / "Controller" / "TowerController.php"
-TEST = ROOT / "tests" / "WorkboardCommandRateLimitTest.php"
+TEST = ROOT / "tests" / "unit" / "WorkboardCommandRateLimitTest.php"
 
 failures: list[str] = []
 passes = 0
@@ -79,6 +77,14 @@ check(
 check("limit stays 10", "const LIMIT = 10;" in src)
 check("window stays 60", "const WINDOW = 60;" in src)
 check("sha256 key prefix kept", "const PREFIX = 'nc_tower_wb_cmd_';" in src)
+
+acquire = method_body(src, "private static function acquireApcuLock")
+release = method_body(src, "private static function releaseApcuLock")
+lock_key = method_body(src, "private static function lockKey")
+check("native lock is apcu_add", "apcu_add(" in acquire)
+check("native unlock is apcu_delete", "apcu_delete(" in release)
+check("lock key is distinct from the hit list", "':lock'" in lock_key)
+check("does not call apcu_lock", "apcu_lock(" not in src and "apcu_unlock(" not in src)
 
 memory = method_body(src, "private static function allowMemory")
 check("allowMemory still present", bool(memory))

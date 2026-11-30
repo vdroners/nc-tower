@@ -622,6 +622,20 @@ final class WorkboardCommandRateLimit {
 	public const WINDOW = 60;
 	private const PREFIX = 'nc_tower_wb_cmd_';
 
+	/**
+	 * How long a crashed holder may keep the lock. The critical section is one
+	 * fetch, a short prune, and one store. The TTL only covers a process that
+	 * dies between the atomic add and the delete.
+	 */
+	private const LOCK_TTL = 5;
+
+	/**
+	 * A request under the limit waits out another request's critical section
+	 * instead of being denied. When the wait is exhausted the call fails closed.
+	 */
+	private const LOCK_ATTEMPTS = 20;
+	private const LOCK_SPIN_US = 1000;
+
 	/** @var array<string, list<int>> */
 	private static array $memory = [];
 
@@ -675,7 +689,12 @@ final class WorkboardCommandRateLimit {
 		if (self::$apcuSeamActive) {
 			return true;
 		}
-		return function_exists('apcu_fetch') && function_exists('apcu_store');
+		// apcu_add is the lock. Without it the shared path cannot be updated
+		// safely, so this request uses the in-process limiter instead.
+		return function_exists('apcu_fetch')
+			&& function_exists('apcu_store')
+			&& function_exists('apcu_add')
+			&& function_exists('apcu_delete');
 	}
 
 	/** @param array<string,mixed> $value */
@@ -694,11 +713,31 @@ final class WorkboardCommandRateLimit {
 		return apcu_fetch($key, $ok);
 	}
 
+	private static function lockKey(string $key): string {
+		return $key . ':lock';
+	}
+
 	private static function acquireApcuLock(string $key): bool {
 		if (self::$apcuLock !== null) {
 			return (self::$apcuLock)($key);
 		}
-		return function_exists('apcu_lock') && apcu_lock($key);
+		// APCu has no lock function. apcu_add stores only when the key is
+		// absent, so two requests cannot both observe the same hit list and
+		// both insert. A missing primitive or a lock that stays held fails
+		// closed: the caller must not silently allow.
+		if (!function_exists('apcu_add')) {
+			return false;
+		}
+		$lockKey = self::lockKey($key);
+		for ($attempt = 0; $attempt < self::LOCK_ATTEMPTS; $attempt++) {
+			if (apcu_add($lockKey, 1, self::LOCK_TTL)) {
+				return true;
+			}
+			if ($attempt + 1 < self::LOCK_ATTEMPTS) {
+				usleep(self::LOCK_SPIN_US);
+			}
+		}
+		return false;
 	}
 
 	private static function releaseApcuLock(string $key): void {
@@ -706,8 +745,8 @@ final class WorkboardCommandRateLimit {
 			(self::$apcuUnlock)($key);
 			return;
 		}
-		if (function_exists('apcu_unlock')) {
-			apcu_unlock($key);
+		if (function_exists('apcu_delete')) {
+			apcu_delete(self::lockKey($key));
 		}
 	}
 
@@ -732,9 +771,9 @@ final class WorkboardCommandRateLimit {
 	private static function allowApcu(string $key, int $now): bool {
 		// fetch / prune / store is a read-modify-write on a shared counter. Two
 		// concurrent POSTs could both read 9 hits and both store a 10th, so more
-		// than LIMIT requests per WINDOW would pass. Hold a short-lived APCu lock
-		// across the whole update; if the lock cannot be taken, fail closed for
-		// this request (never silently allow) and let the caller retry.
+		// than LIMIT requests per WINDOW would pass. apcu_add takes a short-lived
+		// lock around the whole update. If that lock cannot be taken, fail closed
+		// for this request (never silently allow) and let the caller retry.
 		if (!self::acquireApcuLock($key)) {
 			return false;
 		}
