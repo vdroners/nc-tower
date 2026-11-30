@@ -53,9 +53,15 @@ fi
 claude_bin=/home/vdroners/.nvm/versions/node/v24.18.0/lib/node_modules/@anthropic-ai/claude-code/node_modules/@anthropic-ai/claude-code-linux-x64/claude
 tmux has-session -t cc 2>/dev/null || tmux new-session -d -s cc -n home
 echo "===== ccjob code index: kind=${ikind:-off} project=${iproj:-off} =====" > "$log"
+rr_here=$(dirname "$(readlink -f "$0" 2>/dev/null || realpath "$0" 2>/dev/null || echo "$0")")
+rr_hook="$rr_here/runrecord_hook.sh"
+progress="${HOME}/claude-jobs/${name}.progress.md"
+if [ -f "$rr_hook" ]; then
+  bash "$rr_hook" warn --prompt "$pf" --log "$log" || true
+fi
 # Claude-only reviews (Alfred, Nov 27 2026 1:25 AM PT): review jobs (rev*) may write their report under ~/claude-jobs/reviews
 # (acceptEdits only covers the cwd; without this the report Write is denied in headless mode).
 add_flags=""; case "$name" in rev*) add_flags="--add-dir $HOME/claude-jobs/reviews";; esac
-tmux new-window -t cc -n "$name" "echo \$\$ > $lock; echo claude:$name > $lock.name; python3 ~/.local/bin/ccguard.py $log \$\$ >/dev/null 2>&1 & cd $dir && $claude_bin -p \"\$(cat $pf)\" --model $model --effort $effort --max-turns $turns --permission-mode acceptEdits --tools Bash,Read,Edit,Write --strict-mcp-config $mcp_flags $rtk_flags $add_flags --disable-slash-commands --output-format stream-json --verbose 2>&1 | tee -a $log; python3 ~/.local/bin/ccusage.py $log $name $model >> ~/claude-jobs/usage.csv; rm -f $lock $lock.name $lock.dir; echo DONE >> $log; echo \"\$(date '+%F %T') cc $name $log\" >> ~/claude-jobs/done.log; setsid -f $HOME/.local/bin/jobqueue finish cc $name $log >/dev/null 2>&1; exec bash"
+tmux new-window -t cc -n "$name" "echo \$\$ > $lock; echo claude:$name > $lock.name; rr_id=\$(bash \"$rr_hook\" begin --builder claude --item \"$name\" --kind build --model \"$model\" --provider anthropic --dir \"$dir\" --log \"$log\" --prompt \"$pf\" --progress \"$progress\" --quiet-warn) || true; python3 ~/.local/bin/ccguard.py $log \$\$ >/dev/null 2>&1 & cd $dir && $claude_bin -p \"\$(cat $pf)\" --model $model --effort $effort --max-turns $turns --permission-mode acceptEdits --tools Bash,Read,Edit,Write --strict-mcp-config $mcp_flags $rtk_flags $add_flags --disable-slash-commands --output-format stream-json --verbose 2>&1 | tee -a $log; python3 ~/.local/bin/ccusage.py $log $name $model >> ~/claude-jobs/usage.csv; rr_out=\$(bash \"$rr_hook\" close --run-id \"\$rr_id\" --status auto --style plain --dir \"$dir\" --log \"$log\" --progress \"$progress\" --provider anthropic --usage claude) || true; rm -f $lock $lock.name $lock.dir; echo DONE >> $log; echo \"\$(date '+%F %T') cc $name $log\${rr_out}\" >> ~/claude-jobs/done.log; setsid -f $HOME/.local/bin/jobqueue finish cc $name $log >/dev/null 2>&1; exec bash"
 joblock_wait_handoff "$lock" $$ || true
 echo "started slot$slot tmux cc:$name model=$model max-turns=$turns log=$log index=${iproj:-off} index_kind=${ikind:-off} rtk=$rtk_note"

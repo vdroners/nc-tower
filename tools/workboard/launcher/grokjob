@@ -54,6 +54,7 @@
 set -e
 
 self="$(readlink -f "$0" 2>/dev/null || realpath "$0" 2>/dev/null || echo "$0")"
+rr_hook="$(dirname "$self")/runrecord_hook.sh"
 jobs_dir="${HOME}/claude-jobs"
 lock="${jobs_dir}/.lock"
 . "${HOME}/.local/bin/joblock.sh"
@@ -210,6 +211,13 @@ if [ "${1:-}" = "--_run" ]; then
   model="${GROK_MODEL:-grok-4.7}"
   autocontinue="${GROK_AUTOCONTINUE:-1}"
   chain_max="${GROK_CHAIN_MAX:-3}"
+  # Run record. A hook failure must not stop the job.
+  rr_id=""
+  if [ -f "$rr_hook" ]; then
+    rr_id=$(bash "$rr_hook" begin --builder grok --item "$name" --kind build \
+      --model "$model" --provider xai --dir "$dir" --log "$log" \
+      --prompt "$wrapped" --progress "$progress" --quiet-warn) || rr_id=""
+  fi
 
   # Per-run only (does not write ~/.claude.json or ~/.grok/config.toml).
   # Confirmed real in grok 1.0.77: compat.claude.mcps / docs say Claude MCP
@@ -305,8 +313,17 @@ if [ "${1:-}" = "--_run" ]; then
 
   finish() {
     local st=$1
+    local rr_status=$st rr_suffix="" rr_out=""
+    if [ -n "${rr_id:-}" ] && [ -f "$rr_hook" ]; then
+      rr_out=$(bash "$rr_hook" close --run-id "$rr_id" --status "$st" --style status \
+        --dir "$dir" --log "$log" --progress "$progress" --provider xai --usage grok) || rr_out=""
+      if [ -n "$rr_out" ]; then
+        rr_status=${rr_out%%$'\t'*}
+        rr_suffix=${rr_out#*$'\t'}
+      fi
+    fi
     echo DONE >> "$log"
-    echo "$(date '+%F %T') grok ${name} ${log} status=${st}" >> "${jobs_dir}/done.log"
+    echo "$(date '+%F %T') grok ${name} ${log} status=${rr_status}${rr_suffix}" >> "${jobs_dir}/done.log"
     rm -f "$lock" "${lock}.name" "${lock}.dir" "$wrapped"
     joblock_rtk_del $$ grok
     # Auto-launch queue + finish notice (Sarge 2026-11-19): notify/<job>.md, then launch the next eligible job.
@@ -441,6 +458,10 @@ wrapped="${jobs_dir}/.wrap-grok-${name}.txt"
 progress="${jobs_dir}/${name}.progress.md"
 mkdir -p "$jobs_dir"
 write_wrapped_prompt "$wrapped" "$pf" "$model" "$progress"
+# Warn on the operator's stderr and in the log. Do not block the launch.
+if [ -f "$rr_hook" ]; then
+  bash "$rr_hook" warn --prompt "$pf" --log "$log" || true
+fi
 if push_allowed "$pf"; then
   push_note="push=YES"
 else
