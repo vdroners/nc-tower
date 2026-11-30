@@ -44,7 +44,7 @@ Gate c2 FIX NEEDED. Built on `feat/wb-a1-scrub` from `77f3b24`.
 
 - [x] A1F2-1 — done — 21a2a2b — turns≈8
 - [x] A1F2-2 — done — 075c6cc — turns≈5
-- [ ] A1F2-3 — pending
+- [x] A1F2-3 — done — 8896909 — turns≈4
 
 ### A1F2-1 (commit 21a2a2b)
 `tools/workboard/scrub.py`:
@@ -64,7 +64,10 @@ Regression asserts in `tools/workboard/tests/test_scrub.py` for every required p
 
 No new failing names. The scrub suite was 11 tests before this round.
 
+### A1F2-3 (commit 8896909)
+Progress section for fix round 2: commits, test commands, counts, and the known limit.
+
 ## Found, not fixed
 (none)
 
-STATUS: IN_PROGRESS
+STATUS: DONE
