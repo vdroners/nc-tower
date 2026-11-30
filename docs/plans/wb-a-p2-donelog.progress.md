@@ -24,3 +24,10 @@ STATUS: DONE
 - [x] AP2F-3 — done — 4bdfa9c — progress file updated with branch line, AP2-3 hash, Fix round 1 section
 Test command: python3 -m unittest tools/workboard/tests/test_donelog.py
 Test results: 27 tests passed, 0 failed
+
+## Fix round 2
+- [x] AP2F2-1 — done — c221119 — progress file AP2F-3 hash corrected to 4bdfa9c
+- [x] AP2F2-2 — done — c221119 — is_failure returns False for non-string status (no exception); added test_non_string_status_returns_false
+- [x] AP2F2-3 — done — c221119 — progress file updated with Fix round 2 section citing code commit from item 2
+Test command: python3 -m unittest tools/workboard/tests/test_donelog.py
+Test results: 28 tests passed, 0 failed
