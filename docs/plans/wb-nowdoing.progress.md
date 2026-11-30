@@ -1,7 +1,7 @@
 # wb-nowdoing progress
 STARTED 2026-11-30T09:24:00-08:00  CAP 80
 - [x] WBND-1 — done — e72a373 — turns≈3
-- [x] WBND-2 — done — e72a373 — turns≈1
+- [x] WBND-2 — done — f6f18fd — turns≈1
 ## Found, not fixed
 STATUS: DONE
 
