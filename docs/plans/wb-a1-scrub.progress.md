@@ -25,7 +25,7 @@ No code changes.
 Fixed all gate findings from reviews/wb-a1-scrub.c1.md:
 - Finding 1: URL userinfo regex fixed — hosts starting with 's' now masked, second URLs on same line handled, user-only userinfo masked.
 - Finding 2: 8a lookarounds no longer treat `-` and `_` as blockers; test updated.
-- Finding 3: Opaque runs overlap resolved — longest span wins, single `[MASKED]` replaces full span.
+- Finding 3: Opaque runs overlap resolved (round 1 kept the longest span; round 2 replaced this with an interval merge of overlapping/touching spans, one `[MASKED]` per merged span).
 - Finding 4: 8b skips repo-like paths (2+ `/` and no `+` or `=`); spec paths preserved.
 - Finding 5: User-only userinfo (`scheme://user@host`) now masked.
 - Finding 6: Test fixture for 8c updated to 34 chars with uppercase, digit, `-`, `_`.

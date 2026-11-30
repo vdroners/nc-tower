@@ -253,18 +253,18 @@ def scrub_line(text: str, cap: int = 140) -> str | None:
     result = re.sub(r'[\n\r\t]+', ' ', text)
     result = re.sub(r' {2,}', ' ', result).strip()
     
-    # 4. Absorb keys split across collapsed newlines before main patterns
-    # consume only the first piece and leave a tail visible.
+    # 4. Absorb key prefixes plus their joined and folded chunks first, so the
+    #    main patterns cannot mask only the first piece and leave a tail.
     result = _mask_split_keys(result)
     
     # 5. Apply main mask patterns in order (specific patterns 1-7)
     for pattern, replacement in _PATTERNS:
         result = pattern.sub(replacement, result)
     
-    # 6. Mask opaque runs (rule 8) with overlap resolution
+    # 6. Mask opaque runs (rule 8); overlapping/touching spans are merged
     result = _mask_opaque_runs(result)
     
-    # 6. Cap to cap characters
+    # 7. Cap to cap characters (masking is already done)
     if len(result) > cap:
         result = result[:cap - 1] + '…'
     
