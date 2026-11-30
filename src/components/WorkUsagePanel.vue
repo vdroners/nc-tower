@@ -28,7 +28,19 @@
 			<span class="nc-tower-work-usage__basis">basis: {{ panel.ledger.basisText }}</span>
 		</div>
 
-		<div v-if="panel.hasSlices" class="nc-tower-work-usage__slices">
+		<ul v-if="phone && panel.hasSlices" class="nc-tower-work-usage__cards">
+			<li v-for="slice in panel.slices" :key="slice.id" :data-slice="slice.id">
+				<span class="nc-tower-work-usage__slice">{{ slice.title }}</span>
+				<span>$ to merge {{ slice.toMergeText }}</span>
+				<span>$ per passed item {{ slice.perPassedText }}</span>
+				<span>$ total {{ slice.costText }}</span>
+			</li>
+			<li>
+				<span>All slices</span>
+				<span>$ to merge {{ panel.toMergeTotalText }}</span>
+			</li>
+		</ul>
+		<div v-else-if="panel.hasSlices" class="nc-tower-work-usage__slices">
 			<table class="nc-tower-work-usage__table">
 				<thead>
 					<tr>
@@ -77,6 +89,10 @@ export default {
 		board: {
 			type: Object,
 			default: null,
+		},
+		phone: {
+			type: Boolean,
+			default: false,
 		},
 	},
 	computed: {
@@ -172,5 +188,20 @@ export default {
 
 .nc-tower-work-usage__slice {
 	max-width: 24em;
+}
+
+.nc-tower-work-usage__cards {
+	list-style: none;
+	margin: 0;
+	padding: 0;
+
+	li {
+		display: flex;
+		flex-direction: column;
+		gap: 2px;
+		padding: 8px 0;
+		border-top: 1px solid var(--color-border);
+		font-size: 0.85em;
+	}
 }
 </style>

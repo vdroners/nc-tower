@@ -19,6 +19,8 @@
 			</div>
 			<p v-else class="nc-tower-work-header nc-tower-work-header--compact" :class="levelClass">{{ phoneHeader }}</p>
 
+			<WorkUsagePanel :board="sourceBoard" :phone="phone" />
+
 			<div class="nc-tower-work-queue-controls">
 				<div v-for="queue in queues" :key="'controls-' + queue.id" class="nc-tower-work-queue" :data-queue="queue.id">
 					<template v-if="queueControlState(queue) === 'running'">
@@ -37,8 +39,6 @@
 					<p v-for="line in outcomesFor(queue.id, 'queue')" :key="line.scopeId" class="nc-tower-work-outcome">{{ line.text }}</p>
 				</div>
 			</div>
-
-			<WorkUsagePanel :board="sourceBoard" />
 
 			<StatusBanner v-if="header.stale"
 				level="crit"

@@ -144,6 +144,20 @@ Result: 8 passed (vitest 5.1.2). Full roll-up, partial saved total, health
 strip, missing usage, junk rows, board-level roll-up, and the no-button
 guard. Commit d41b6c8.
 
+## Fix round — strip above the OpenClaw lane
+
+The health strip sat under the FU queue controls. §13.9 puts it above the
+OpenClaw lane, so `Work.vue` now mounts `<WorkUsagePanel>` between the
+header and `nc-tower-work-queue-controls`. On a phone the slice roll-up is
+a stacked list, so the Work tab still has no `<table>` at 375 px (the
+existing phone assertion in `workView.spec.js`).
+
+Command: `npx vitest run src/__tests__/workUsagePanel.spec.js`
+
+Result: 10 passed (vitest 5.1.2). `workView.spec.js` and
+`workControls.spec.js` still import `vue`, which this checkout does not
+resolve, so those suites were not re-run.
+
 ## Status
 
-STATUS: DONE
+STATUS: IN PROGRESS

@@ -23,10 +23,9 @@ import { board } from './workUsageFixtures.js'
 // Vite rewrites `new URL(relative, import.meta.url)` into a dev-server URL.
 // readFileSync then throws "The URL must be of scheme file" and the suite
 // never collects. Resolve the real path the way workView.spec.js does.
-const PANEL = readFileSync(
-	join(dirname(fileURLToPath(import.meta.url)), '../components/WorkUsagePanel.vue'),
-	'utf8',
-)
+const HERE = dirname(fileURLToPath(import.meta.url))
+const PANEL = readFileSync(join(HERE, '../components/WorkUsagePanel.vue'), 'utf8')
+const WORK = readFileSync(join(HERE, '../views/Work.vue'), 'utf8')
 
 describe('usagePanel', () => {
 	it('rolls up a full board: health strip, ledger, and $ to merge per slice', () => {
@@ -124,5 +123,24 @@ describe('WorkUsagePanel.vue', () => {
 		const template = PANEL.split('<script>')[0]
 		expect(template).not.toMatch(/<button/i)
 		expect(template).not.toMatch(/(@|v-on:)click/)
+	})
+
+	it('stacks slices on a phone so the Work tab stays free of a data table', () => {
+		const template = PANEL.split('<script>')[0]
+		expect(template).toMatch(/v-if="phone && panel\.hasSlices"/)
+		expect(template).toContain('nc-tower-work-usage__cards')
+		const phoneBlock = template.split('v-else-if="panel.hasSlices"')[0]
+		expect(phoneBlock).not.toMatch(/<table/i)
+	})
+})
+
+describe('Work.vue usage placement', () => {
+	it('puts the usage panel above the OpenClaw queue lane', () => {
+		const usageAt = WORK.indexOf('<WorkUsagePanel')
+		const laneAt = WORK.indexOf('nc-tower-work-queue-controls')
+		expect(usageAt).toBeGreaterThan(-1)
+		expect(laneAt).toBeGreaterThan(-1)
+		expect(usageAt).toBeLessThan(laneAt)
+		expect(WORK).toContain('<WorkUsagePanel :board="sourceBoard" :phone="phone" />')
 	})
 })
