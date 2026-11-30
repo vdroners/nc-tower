@@ -142,7 +142,7 @@ Command: `npx vitest run src/__tests__/workUsagePanel.spec.js`
 
 Result: 8 passed (vitest 5.1.2). Full roll-up, partial saved total, health
 strip, missing usage, junk rows, board-level roll-up, and the no-button
-guard.
+guard. Commit d41b6c8.
 
 ## Status
 
