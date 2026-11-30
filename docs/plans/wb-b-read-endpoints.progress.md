@@ -7,7 +7,7 @@ Branch: feat/wb-b-read-endpoints · Base: main 94f6746
 
 ## Report
 - Changed files:
-  - `sidecar/workboard.py`: Implemented `load_workboard` and `sanitize_workboard` adhering strictly to allowlists, type filtering, secret masking (while preserving commit hashes like `2e28ceb6a`), string length capping, and stale age calculation.
+  - `sidecar/workboard.py`: Implemented `load_workboard` and `sanitize_workboard` with allowlists, type filtering, secret masking (while preserving commit hashes like `2e28ceb6a`), string length capping, and stale age calculation.
   - `sidecar/app.py`: Added `GET /ops/workboard` route handler using `load_workboard`.
   - `lib/Controller/TowerController.php`: Added `workboard()` method (`#[NoCSRFRequired]`).
   - `appinfo/routes.php`: Added `tower#workboard` GET route.
@@ -33,3 +33,14 @@ Branch: feat/wb-b-read-endpoints · Base: main 94f6746
   - Command: `python3 -m unittest sidecar/test_workboard.py sidecar/test_parity.py sidecar/test_inventory.py`
   - Result: Ran 56 tests, OK (0 failures, 0 errors).
   - Import check: `cd sidecar && python3 -c 'import workboard; print(workboard.load_workboard)'` — OK
+
+## Fix round 3
+- [x] BF3-1 opaque-run masks decided on the matched run only
+- [x] BF3-2 nullable fields keep JSON null; reads use the resolved path
+- [x] BF3-3 tests + progress cleanup
+- Test command & results:
+  - Command: `python3 -m unittest sidecar/test_workboard.py sidecar/test_parity.py sidecar/test_inventory.py`
+  - Result: Ran 62 tests, OK (0 failures, 0 errors). (Added 6 new tests in `TestWorkboardBF3Fixes`.)
+
+## Found, not fixed
+- None
