@@ -47,30 +47,35 @@ _PATTERNS = [
     (re.compile(r'AIza[A-Za-z0-9_-]{20,}'), '[MASKED]'),
     # 5. NVIDIA API keys
     (re.compile(r'nvapi-[A-Za-z0-9_-]{8,}'), '[MASKED]'),
-    # 6. Bearer tokens (case-insensitive)
+    # 6. Bearer tokens (case-insensitive). Extra folded chunks are absorbed
+    # by _mask_split_keys before this pattern runs.
     (re.compile(r'Bearer\s+\S+', re.IGNORECASE), '[MASKED]'),
     # 7. URL userinfo: scheme://user:pass@host -> scheme://[MASKED]@host
-    # Also handles scheme://user@host (no password)
-    # Host class: not whitespace, not ':', not '/'
-    # Path/class after host stays outside the match so second URLs are handled separately
-    (re.compile(r'([a-zA-Z][a-zA-Z0-9+.-]*://)[^:@/\s]+(:[^:@/\s]+)?(@[^:/\s]+)'), r'\1[MASKED]\3'),
+    # Also handles scheme://user@host (no password).
+    # After newline collapse, one optional space is allowed at each folded
+    # point inside user:pass@host (inside the password, before '@', after '@').
+    # The host group stops at '@', so a password that itself contains '@'
+    # stays inside the masked userinfo. The path stays outside the match.
+    (re.compile(
+        r'([a-zA-Z][a-zA-Z0-9+.-]*://)'
+        r'(?:[^@/\s]+(?: [^@/\s]+)? ?@ ?)+'
+        r'([^@/\s:]+)'
+    ), r'\1[MASKED]@\2'),
 ]
 
-# Secondary patterns for secrets split by whitespace (after newline collapse)
-# These allow a single space in the middle of the secret
-_PATTERNS_SPLIT = [
-    # sk- prefix: at least 4 chars before and after space
-    (re.compile(r'sk-[A-Za-z0-9_-]{4,} [A-Za-z0-9_-]{4,}'), '[MASKED]'),
-    # xai- prefix
-    (re.compile(r'xai-[A-Za-z0-9_-]{4,} [A-Za-z0-9_-]{4,}'), '[MASKED]'),
-    # ghp_ or gho_ prefix
-    (re.compile(r'gh[po]_[A-Za-z0-9_]{4,} [A-Za-z0-9_]{4,}'), '[MASKED]'),
-    # AIza prefix
-    (re.compile(r'AIza[A-Za-z0-9_-]{10,} [A-Za-z0-9_-]{10,}'), '[MASKED]'),
-    # nvapi- prefix
-    (re.compile(r'nvapi-[A-Za-z0-9_-]{4,} [A-Za-z0-9_-]{4,}'), '[MASKED]'),
-    # Bearer already handles whitespace via \s+
-]
+# Key prefixes that may be split by collapsed newlines. The prefix's own run
+# is masked together with each following single-space chunk that is >= 4
+# chars of the key class and contains a digit or an uppercase letter.
+# Ordinary words (please, now) do not qualify and stay outside the mask.
+# A prefix with no qualifying chunk is left for the main patterns.
+_SPLIT_ABSORB = (
+    (re.compile(r'sk-[A-Za-z0-9_-]{4,}'), re.compile(r'[A-Za-z0-9_-]{4,}')),
+    (re.compile(r'xai-[A-Za-z0-9_-]{4,}'), re.compile(r'[A-Za-z0-9_-]{4,}')),
+    (re.compile(r'gh[po]_[A-Za-z0-9_]{4,}'), re.compile(r'[A-Za-z0-9_]{4,}')),
+    (re.compile(r'AIza[A-Za-z0-9_-]{10,}'), re.compile(r'[A-Za-z0-9_-]{4,}')),
+    (re.compile(r'nvapi-[A-Za-z0-9_-]{4,}'), re.compile(r'[A-Za-z0-9_-]{4,}')),
+    (re.compile(r'Bearer\s+\S+', re.IGNORECASE), re.compile(r'[A-Za-z0-9_-]{4,}')),
+)
 
 # Patterns for finding long opaque runs (item 8) - capture groups for span extraction
 # 8c: base64url tokens (32+ chars, with uppercase AND digit)
@@ -113,31 +118,75 @@ def _collect_opaque_spans(text: str) -> list[tuple[int, int, str]]:
     return spans
 
 
+def _chunk_has_upper_or_digit(chunk: str) -> bool:
+    """True when the chunk itself contains an uppercase letter or a digit."""
+    for ch in chunk:
+        if ch.isupper() or ch.isdigit():
+            return True
+    return False
+
+
+def _absorb_split_key(text: str, prefix: re.Pattern[str], chunk: re.Pattern[str]) -> str:
+    """Mask a key prefix plus qualifying single-space continuation chunks.
+
+    Continuation chunks must be a full match of `chunk` (>= 4 of the key
+    class) and must contain a digit or an uppercase letter. Masking happens
+    only when at least one such chunk is absorbed, so a bare short prefix
+    is left for the main patterns.
+    """
+    parts: list[str] = []
+    pos = 0
+    for match in prefix.finditer(text):
+        if match.start() < pos:
+            continue
+        end = match.end()
+        absorbed = False
+        while end < len(text) and text[end] == ' ':
+            chunk_match = chunk.match(text, end + 1)
+            if chunk_match is None or not _chunk_has_upper_or_digit(chunk_match.group(0)):
+                break
+            end = chunk_match.end()
+            absorbed = True
+        if not absorbed:
+            continue
+        parts.append(text[pos:match.start()])
+        parts.append('[MASKED]')
+        pos = end
+    if not parts:
+        return text
+    parts.append(text[pos:])
+    return ''.join(parts)
+
+
+def _mask_split_keys(text: str) -> str:
+    """Absorb folded key and Bearer chunks after newline collapse."""
+    for prefix, chunk in _SPLIT_ABSORB:
+        text = _absorb_split_key(text, prefix, chunk)
+    return text
+
+
 def _resolve_overlapping_spans(spans: list[tuple[int, int, str]]) -> list[tuple[int, int]]:
     """
-    Resolve overlapping spans by keeping the longest span.
-    Returns list of non-overlapping (start, end) tuples, sorted by start.
+    Merge overlapping or touching spans into unions.
+    Sort by start. If the next span overlaps or touches the current one
+    (start <= cur_end), extend cur_end = max(cur_end, end); otherwise emit.
+    One [MASKED] replaces each merged union.
+    Returns non-overlapping (start, end) tuples, sorted by start.
     """
     if not spans:
         return []
-    
-    # Sort by start, then by length descending (longest first for same start)
-    spans_sorted = sorted(spans, key=lambda s: (s[0], -(s[1] - s[0])))
-    
-    result = []
-    for start, end, _type in spans_sorted:
-        # Check if this span overlaps with any already accepted span
-        overlaps = False
-        for r_start, r_end in result:
-            if not (end <= r_start or start >= r_end):  # Overlaps
-                overlaps = True
-                break
-        if not overlaps:
-            result.append((start, end))
-    
-    # Sort final result by start position
-    result.sort(key=lambda s: s[0])
-    return result
+
+    spans_sorted = sorted(spans, key=lambda s: (s[0], s[1]))
+    cur_start, cur_end, _type = spans_sorted[0]
+    merged: list[tuple[int, int]] = []
+    for start, end, _type in spans_sorted[1:]:
+        if start <= cur_end:
+            cur_end = max(cur_end, end)
+        else:
+            merged.append((cur_start, cur_end))
+            cur_start, cur_end = start, end
+    merged.append((cur_start, cur_end))
+    return merged
 
 
 def _mask_opaque_runs(text: str) -> str:
@@ -186,10 +235,9 @@ def scrub_line(text: str, cap: int = 140) -> str | None:
     result = re.sub(r'[\n\r\t]+', ' ', text)
     result = re.sub(r' {2,}', ' ', result).strip()
     
-    # 4. Apply split-secret patterns first (for secrets broken by newline collapse)
-    # These are more permissive and catch split secrets before main patterns consume parts
-    for pattern, replacement in _PATTERNS_SPLIT:
-        result = pattern.sub(replacement, result)
+    # 4. Absorb keys split across collapsed newlines before main patterns
+    # consume only the first piece and leave a tail visible.
+    result = _mask_split_keys(result)
     
     # 5. Apply main mask patterns in order (specific patterns 1-7)
     for pattern, replacement in _PATTERNS:
