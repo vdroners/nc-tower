@@ -152,7 +152,8 @@ describe('assess — ops inbox and backups', () => {
 			},
 		})
 		expect(result.level).toBe(WARN)
-		expect(find(result, '2 ops warning')).toBeTruthy()
+		// One deduped row = one unique monitor in the headline.
+		expect(find(result, '1 ops warning')).toBeTruthy()
 		expect(find(result, 'container-watchdog')).toBeTruthy()
 		expect(find(result, 'base-station')).toBeFalsy()
 	})
@@ -168,7 +169,57 @@ describe('assess — ops inbox and backups', () => {
 			},
 		})
 		expect(result.level).toBe(WARN)
-		expect(find(result, '2 ops warning')).toBeTruthy()
+		expect(find(result, '2 ops warnings')).toBeTruthy()
+	})
+
+	it('counts unique monitors in the title, repeats and detail in the subtitle', () => {
+		const result = assess({
+			inbox: {
+				active_warnings: [
+					{
+						monitor: 'base-station-freshness',
+						status: 'warn',
+						count: 96,
+						detail: 'no base-station fix for 6 h',
+					},
+					{
+						monitor: 'disk-usage',
+						status: 'warn',
+						count: 4,
+						detail: '/media/raid5 91% full',
+					},
+					{ monitor: 'container-watchdog', status: 'warn', count: 2 },
+				],
+				critical_recent: [],
+				active_critical: [],
+			},
+		})
+		const item = result.items.find((row) => row.title.includes('ops warning'))
+		expect(item).toBeTruthy()
+		// Three monitors, not 96 + 4 + 2 repeats.
+		expect(item.title).toBe('3 ops warnings')
+		expect(item.detail).toContain('base-station-freshness ×96')
+		expect(item.detail).toContain('no base-station fix for 6 h')
+		expect(item.detail).toContain('disk-usage ×4 — /media/raid5 91% full')
+		expect(item.detail).toContain('container-watchdog ×2')
+	})
+
+	it('counts unique monitors in the critical headline too', () => {
+		const result = assess({
+			inbox: {
+				active_critical: [
+					{ monitor: 'timescaledb', status: 'crit', count: 12, detail: 'replication lag 900 s' },
+					{ monitor: 'timescaledb', status: 'crit', count: 3, detail: 'replication lag 300 s' },
+				],
+				active_warnings: [],
+				critical_recent: [],
+			},
+		})
+		expect(result.level).toBe(CRIT)
+		const item = result.items.find((row) => row.title.includes('critical ops alert'))
+		expect(item.title).toBe('1 critical ops alert')
+		expect(item.detail).toContain('timescaledb ×15')
+		expect(item.detail).toContain('replication lag 300 s')
 	})
 
 	it('warns when the last backup failed', () => {
