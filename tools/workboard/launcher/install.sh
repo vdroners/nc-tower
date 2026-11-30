@@ -179,6 +179,28 @@ if [ "$mode" = rollback ]; then
   exit 0
 fi
 
+render_units() {
+  # Render the systemd unit templates with install-time paths. The committed
+  # copies stay @…@ placeholders; the real paths exist only in the user unit
+  # directory. Lab defaults resolve to /media/4TB/nc-tower and
+  # /media/4TB/ops/workboard/commands, the same values the units baked in
+  # before they were parameterized.
+  local unit_dir=$REPO/tools/workboard/launcher/systemd
+  local out_dir=$ROOT_HOME/.config/workboard/systemd
+  mkdir -p "$out_dir"
+  local tmpl rendered
+  for tmpl in "$unit_dir"/*.service "$unit_dir"/*.path; do
+    [ -f "$tmpl" ] || continue
+    rendered=$(sed \
+      -e "s|@INSTALL_HOME@|$ROOT_HOME|g" \
+      -e "s|@INSTALL_REPO@|$REPO|g" \
+      -e "s|@WORKBOARD_COMMANDS_DIR@|${WORKBOARD_COMMANDS_DIR:-/media/4TB/ops/workboard/commands}|g" \
+      "$tmpl")
+    printf '%s\n' "$rendered" > "$out_dir/$(basename "$tmpl")"
+    echo "rendered $(basename "$tmpl") -> $out_dir/$(basename "$tmpl")"
+  done
+}
+
 if ! guards_ok; then
   echo "$mode refused; no files changed" >&2
   exit 1
@@ -231,4 +253,5 @@ while IFS=$'\t' read -r repo dest; do
 done < <(new_rows)
 mkdir -p "$ROOT_HOME/claude-jobs/runs"
 echo "mkdir $ROOT_HOME/claude-jobs/runs"
+render_units
 echo "apply complete"

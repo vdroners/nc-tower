@@ -6,7 +6,7 @@ HERE=$(dirname "$(readlink -f "$0")")
 INSTALL=$HERE/../install.sh
 REPO=$(readlink -f "$HERE/../../../..")
 BASE=efaa7c1
-ROOT=$(mktemp -d /tmp/a0-install.XXXXXX)
+ROOT=$(mktemp -d "${TMPDIR:-/tmp}/a0-install.XXXXXX")
 echo "temp $ROOT"
 HOME_A=$ROOT/home
 mkdir -p "$HOME_A/.local/bin" "$HOME_A/claw/bin" "$HOME_A/claude-jobs/reviews" "$HOME_A/claw-jobs"
@@ -136,6 +136,17 @@ grep -q 'mkdir '"$HOME_A"'/claude-jobs/runs' "$ROOT/apply.out"
 [ "$(hash_of "$HOME_A/.local/bin/runrecord_hook.sh")" = "$(hash_of "$REPO/tools/workboard/launcher/runrecord_hook.sh")" ]
 [ "$(hash_of "$HOME_A/claw/bin/runrecord.py")" = "$(hash_of "$REPO/tools/workboard/launcher/runrecord.py")" ]
 [ "$(hash_of "$HOME_A/.local/bin/grokjob.bak-"*"-a0")" = "$base_hash" ]
+
+# Apply renders the unit templates into the user config dir with real paths.
+UNITS=$HOME_A/.config/workboard/systemd
+[ -f "$UNITS/workboard-runner.service" ]
+[ -f "$UNITS/workboard-runner.path" ]
+grep -q "ExecStart=/usr/bin/python3 $REPO/tools/workboard/runner.py" "$UNITS/workboard-runner.service"
+grep -q "WorkingDirectory=$HOME_A" "$UNITS/workboard-runner.service"
+grep -q 'PathExistsGlob=/media/4TB/ops/workboard/commands/pending/\*.json' "$UNITS/workboard-runner.path"
+grep -q 'Type=oneshot' "$UNITS/workboard-runner.service"
+grep -q 'WantedBy=default.target' "$UNITS/workboard-runner.path"
+! grep -q '@INSTALL_HOME@\|@INSTALL_REPO@\|@WORKBOARD_COMMANDS_DIR@' "$UNITS/workboard-runner.service" "$UNITS/workboard-runner.path"
 # A second apply is refused because the live file no longer matches the baseline.
 set +e
 run_install "$ROOT/ps-idle" --apply >"$ROOT/again.out" 2>"$ROOT/again.err"

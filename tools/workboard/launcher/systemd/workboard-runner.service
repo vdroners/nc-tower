@@ -1,8 +1,11 @@
+# Template - install.sh substitutes the @…@ placeholders when it renders
+# this unit into ~/.config/workboard/systemd/ (see ../README.md).
+# Estate example: ExecStart=/usr/bin/python3 /media/4TB/nc-tower/tools/workboard/runner.py
 [Unit]
 Description=Process one pass of the workboard command queue
 
 [Service]
 Type=oneshot
 User=vdroners
-ExecStart=/usr/bin/python3 /media/4TB/nc-tower/tools/workboard/runner.py
-WorkingDirectory=/media/4TB/nc-tower
+ExecStart=/usr/bin/python3 @INSTALL_REPO@/tools/workboard/runner.py
+WorkingDirectory=@INSTALL_HOME@
