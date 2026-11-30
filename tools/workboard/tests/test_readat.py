@@ -101,7 +101,7 @@ class TestAgeText(unittest.TestCase):
     def test_3599_seconds(self):
         now = int(time.time())
         ts = now - 3599
-        self.assertEqual(age_text(ts, now), "read just now")
+        self.assertEqual(age_text(ts, now), "read 59 min ago")
 
     def test_3600_seconds(self):
         now = int(time.time())
