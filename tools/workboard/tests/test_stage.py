@@ -1,0 +1,253 @@
+#!/usr/bin/env python3
+"""
+Unit tests for tools/workboard/stage.py
+Run from repo root: python3 -m unittest tools/workboard/tests/test_stage.py
+"""
+
+import sys
+import os
+import unittest
+
+# Add tools/workboard to path
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+
+from stage import stage_for, version_ge
+
+
+class TestVersionGe(unittest.TestCase):
+    def test_basic_comparison(self):
+        self.assertTrue(version_ge("5.0.97", "5.0.96"))
+        self.assertTrue(version_ge("5.0.97", "5.0.97"))
+        self.assertFalse(version_ge("5.0.96", "5.0.97"))
+
+    def test_different_lengths(self):
+        self.assertTrue(version_ge("5.0.100", "5.0.99"))
+        self.assertFalse(version_ge("5.0.99", "5.0.100"))
+
+    def test_bad_input(self):
+        self.assertFalse(version_ge("", "1.0"))
+        self.assertFalse(version_ge("1.0", ""))
+        self.assertFalse(version_ge("abc", "1.0"))
+        self.assertFalse(version_ge(None, "1.0"))
+        self.assertFalse(version_ge("1.0", None))
+
+
+class TestStageFailed(unittest.TestCase):
+    def test_failed_status(self):
+        result = stage_for({"done_status": "failed"})
+        self.assertEqual(result["stage"], "failed")
+        self.assertEqual(result["problem"], "failed")
+
+    def test_error_status(self):
+        result = stage_for({"done_status": "error"})
+        self.assertEqual(result["stage"], "failed")
+
+    def test_maxturns_status(self):
+        result = stage_for({"done_status": "maxturns"})
+        self.assertEqual(result["stage"], "failed")
+
+    def test_incomplete_status(self):
+        result = stage_for({"done_status": "incomplete"})
+        self.assertEqual(result["stage"], "failed")
+
+    def test_incomplete_with_suffix(self):
+        result = stage_for({"done_status": "incomplete_unverified"})
+        self.assertEqual(result["stage"], "failed")
+
+    def test_claw_failed(self):
+        result = stage_for({"claw_status": "failed"})
+        self.assertEqual(result["stage"], "failed")
+
+    def test_claw_throttled(self):
+        result = stage_for({"claw_status": "throttled"})
+        self.assertEqual(result["stage"], "failed")
+
+    def test_merge_test_failure(self):
+        result = stage_for({"merge_test_rc": 1, "merge_test_new_failures": 5})
+        self.assertEqual(result["stage"], "failed")
+
+    def test_no_code_guard(self):
+        result = stage_for({"build_ok": True, "commits_not_on_main": 0})
+        self.assertEqual(result["stage"], "failed")
+        self.assertEqual(result["detail"], "no commits")
+
+
+class TestFirstMatchWins(unittest.TestCase):
+    def test_failed_beats_fix_needed(self):
+        # done_status failed should win over fix_needed
+        result = stage_for({
+            "done_status": "failed",
+            "newest_review_verdict": "FIX NEEDED"
+        })
+        self.assertEqual(result["stage"], "failed")
+
+    def test_failed_beats_stalled(self):
+        result = stage_for({
+            "done_status": "failed",
+            "running": True,
+            "log_idle_s": 1000,
+            "builder": "openclaw"
+        })
+        self.assertEqual(result["stage"], "failed")
+
+
+class TestFixNeeded(unittest.TestCase):
+    def test_fix_needed(self):
+        result = stage_for({
+            "newest_review_verdict": "FIX NEEDED",
+            "build_started_after_review": False
+        })
+        self.assertEqual(result["stage"], "fix_needed")
+
+    def test_fix_needed_with_build_after(self):
+        result = stage_for({
+            "newest_review_verdict": "FIX NEEDED",
+            "build_started_after_review": True
+        })
+        # Should not be fix_needed since build started after review
+        self.assertNotEqual(result["stage"], "fix_needed")
+
+
+class TestStalled(unittest.TestCase):
+    def test_openclaw_stalled_900s(self):
+        result = stage_for({
+            "running": True,
+            "builder": "openclaw",
+            "log_idle_s": 900,
+            "build_ok": True
+        })
+        self.assertEqual(result["stage"], "stalled")
+
+    def test_openclaw_not_stalled_899s(self):
+        result = stage_for({
+            "running": True,
+            "builder": "openclaw",
+            "log_idle_s": 899,
+            "build_ok": True
+        })
+        self.assertNotEqual(result["stage"], "stalled")
+
+    def test_grok_stalled_600s(self):
+        result = stage_for({
+            "running": True,
+            "builder": "grok",
+            "log_idle_s": 600
+        })
+        self.assertEqual(result["stage"], "stalled")
+
+    def test_grok_not_stalled_599s(self):
+        result = stage_for({
+            "running": True,
+            "builder": "grok",
+            "log_idle_s": 599
+        })
+        self.assertNotEqual(result["stage"], "stalled")
+
+    def test_backoff_rate_limit(self):
+        result = stage_for({
+            "running": True,
+            "builder": "openclaw",
+            "log_idle_s": 1000,
+            "backoff": {"waited": 300, "total": 600}
+        })
+        self.assertEqual(result["stage"], "building")
+        self.assertEqual(result["detail"], "waiting (rate limit)")
+
+
+class TestOrphaned(unittest.TestCase):
+    def test_orphaned(self):
+        result = stage_for({"lock_pid_dead": True})
+        self.assertEqual(result["stage"], "orphaned")
+
+
+class TestBuilding(unittest.TestCase):
+    def test_holds_build_slot(self):
+        result = stage_for({"holds_build_slot": True})
+        self.assertEqual(result["stage"], "building")
+
+    def test_requeue_loop_alive(self):
+        result = stage_for({
+            "requeue_loop_alive": True,
+            "done_status": "requeued"
+        })
+        self.assertEqual(result["stage"], "building")
+
+
+class TestGate(unittest.TestCase):
+    def test_gate_running(self):
+        result = stage_for({"gate_running": True})
+        self.assertEqual(result["stage"], "gate")
+
+    def test_review_without_verdict(self):
+        result = stage_for({"review_without_verdict": True})
+        self.assertEqual(result["stage"], "gate")
+
+
+class TestVerifying(unittest.TestCase):
+    def test_build_ok_no_review(self):
+        result = stage_for({"build_ok": True})
+        self.assertEqual(result["stage"], "verifying")
+
+    def test_stage_marker_verifying(self):
+        result = stage_for({"stage_marker": "verifying"})
+        self.assertEqual(result["stage"], "verifying")
+
+
+class TestMergeTest(unittest.TestCase):
+    def test_merge_test_running(self):
+        result = stage_for({"merge_test_running": True})
+        self.assertEqual(result["stage"], "merge_test")
+
+
+class TestMerged(unittest.TestCase):
+    def test_merged_marker(self):
+        result = stage_for({"merged_marker": True})
+        self.assertEqual(result["stage"], "merged")
+
+
+class TestDeployed(unittest.TestCase):
+    def test_deployed_version_match(self):
+        result = stage_for({
+            "stage_marker": "deployed 5.0.97",
+            "deployed_version": "5.0.97",
+            "live_version": "5.0.97"
+        })
+        self.assertEqual(result["stage"], "deployed")
+
+    def test_deployed_lower_than_live(self):
+        result = stage_for({
+            "stage_marker": "deployed 5.0.99",
+            "deployed_version": "5.0.99",
+            "live_version": "5.0.100"
+        })
+        self.assertEqual(result["stage"], "deployed")
+
+    def test_deployed_higher_than_live(self):
+        # Marker is higher than live, so not deployed yet
+        result = stage_for({
+            "stage_marker": "deployed 5.0.100",
+            "deployed_version": "5.0.100",
+            "live_version": "5.0.99"
+        })
+        self.assertNotEqual(result["stage"], "deployed")
+
+
+class TestQueuedAndHeld(unittest.TestCase):
+    def test_queued(self):
+        result = stage_for({"queue_state": "queued"})
+        self.assertEqual(result["stage"], "queued")
+
+    def test_held(self):
+        result = stage_for({"queue_state": "held"})
+        self.assertEqual(result["stage"], "held")
+
+
+class TestEmptyDict(unittest.TestCase):
+    def test_empty_dict_defaults_to_queued(self):
+        result = stage_for({})
+        self.assertEqual(result["stage"], "queued")
+        self.assertEqual(result["detail"], "no evidence")
+
+
+if __name__ == "__main__":
+    unittest.main()
