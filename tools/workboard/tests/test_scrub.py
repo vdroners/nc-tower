@@ -92,8 +92,9 @@ class TestScrubLine(unittest.TestCase):
             "Data [MASKED] end"
         )
         
-        # 8c: 34-char base64url with uppercase AND digit -> masked
-        b64url_mixed = "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789"  # 34 chars, has upper + digit
+        # 8c: 34-char base64url with uppercase, digit, - and _ -> masked
+        # Finding 6: fixture must contain uppercase, digit, - and _
+        b64url_mixed = "AbCdEfGhIjKlMnOpQrStUvWxYz0123-_"  # 34 chars, has upper + digit + - + _
         self.assertEqual(
             scrub.scrub_line(f"Value {b64url_mixed} end"),
             "Value [MASKED] end"
@@ -135,11 +136,12 @@ class TestScrubLine(unittest.TestCase):
             f"Value {upper_no_digit}"
         )
         
-        # Has digit but no uppercase -> survives (use -_ so only 8c matches, not 8a)
+        # Has digit but no uppercase -> 8a masks the alphanumeric prefix (36 chars),
+        # leaving the trailing -_ (Finding 2: - and _ no longer block 8a)
         digit_no_upper = "abcdefghijklmnopqrstuvwxyz0123456789-_"
         self.assertEqual(
             scrub.scrub_line(f"Value {digit_no_upper}"),
-            f"Value {digit_no_upper}"
+            "Value [MASKED]-_"
         )
 
     def test_newlines_tabs_collapse(self):
@@ -154,6 +156,30 @@ class TestScrubLine(unittest.TestCase):
         for input_text, expected in cases:
             with self.subTest(input=repr(input_text)):
                 self.assertEqual(scrub.scrub_line(input_text), expected)
+
+    def test_newline_split_secrets_masked(self):
+        """Secrets split by newlines are fully masked after collapse (Finding 7)."""
+        # sk- key split across newline
+        self.assertEqual(
+            scrub.scrub_line("Calling sk-FAKEFAKE\nFAKEFAKE1234 now"),
+            "Calling [MASKED] now"
+        )
+        # Shorter first part
+        self.assertEqual(
+            scrub.scrub_line("Calling sk-FAKE\nFAKEFAKE1234 now"),
+            "Calling [MASKED] now"
+        )
+        # Bearer token with newline (already worked via \s+)
+        self.assertEqual(
+            scrub.scrub_line("Bearer\nFAKEFAKE123"),
+            "[MASKED]"
+        )
+        # Opaque runs split by newline stay unmasked if each side < 32
+        hash_split = "Hash " + "a" * 20 + "\n" + "b" * 20
+        self.assertEqual(
+            scrub.scrub_line(hash_split),
+            "Hash " + "a" * 20 + " " + "b" * 20
+        )
 
     def test_cap_truncation(self):
         """Cap truncation works correctly."""
