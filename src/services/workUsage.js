@@ -243,6 +243,14 @@ export function sliceRows(board) {
 	const rows = []
 	const seen = new Set()
 	const items = Array.isArray(src.items) ? src.items : []
+	const titles = new Map()
+	for (const item of items) {
+		const id = item && typeof item === 'object' ? lineOrNull(item.id) : null
+		const title = id && lineOrNull(item.title)
+		if (id && title && !titles.has(id)) {
+			titles.set(id, title)
+		}
+	}
 	for (const item of items) {
 		if (!item || typeof item !== 'object') {
 			continue
@@ -263,7 +271,7 @@ export function sliceRows(board) {
 			if (seen.has(id)) {
 				continue
 			}
-			const row = sliceRow(rollup[id], id, id)
+			const row = sliceRow(rollup[id], id, titles.get(id) || id)
 			if (row) {
 				seen.add(id)
 				rows.push(row)

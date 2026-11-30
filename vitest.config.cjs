@@ -1,7 +1,29 @@
 const path = require('path')
-const { defineConfig } = require('vitest/config')
-const { parse, compileTemplate, rewriteDefault } = require('vue/compiler-sfc')
-const sass = require('sass')
+
+/**
+ * @param {string} name module to resolve
+ * @param {*} fallback value to use when the module is not installed
+ * @return {*} the module exports, or the fallback
+ */
+function optional(name, fallback) {
+	try {
+		return require(name)
+	} catch (error) {
+		return fallback
+	}
+}
+
+// Every top-level require used to abort the whole vitest run when the
+// checkout has no node_modules ("Cannot find module 'vitest/config'")
+// before a single spec could load. Resolve each one lazily instead: the SFC
+// plugin warns and skips when Vue's compiler is absent, and specs that want
+// a DOM check for it themselves.
+//
+// vitest's defineConfig only returns its argument, so the fallback is
+// behaviour-identical and keeps this config loadable on a bare checkout.
+const { defineConfig } = optional('vitest/config', { defineConfig: (config) => config })
+const sfcCompiler = optional('vue/compiler-sfc', null)
+const sass = optional('sass', null)
 
 // The SFC block parser (parseComponent) does not pass HTML unary-tag maps
 // into its HTML parser, so a void <img> inside a template is reported as
@@ -45,6 +67,14 @@ function vue2Sfc() {
 			if (!filename.endsWith('.vue') || id.includes('?')) {
 				return null
 			}
+			if (!sfcCompiler || !sass) {
+				// No vue/compiler-sfc (or sass) here: say so once and let the
+				// import fail naturally instead of half-compiling an SFC.
+				const missing = sfcCompiler ? 'sass' : 'vue/compiler-sfc'
+				this.warn(`nc-tower-vue2-sfc: skipping ${filename}: ${missing} is not installed`)
+				return null
+			}
+			const { parse, compileTemplate, rewriteDefault } = sfcCompiler
 			const descriptor = parse({ source, filename, sourceMap: false })
 			const fatal = fatalSfcErrors(descriptor.errors)
 			if (fatal.length) {
@@ -109,12 +139,27 @@ function compileStyles(descriptor) {
 	return chunks.join('\n')
 }
 
+/**
+ * happy-dom when the package is installed, node when it is not: a bare
+ * checkout still loads the config and runs every spec that needs no DOM.
+ *
+ * @return {string} the vitest environment name
+ */
+function environment() {
+	try {
+		require.resolve('happy-dom')
+		return 'happy-dom'
+	} catch (error) {
+		return 'node'
+	}
+}
+
 // Mirrors nc-print's setup so the estate has one test story: happy-dom for
 // every spec, specs under src/__tests__/, `npm run test` to run them.
 module.exports = defineConfig({
 	plugins: [vue2Sfc()],
 	test: {
-		environment: 'happy-dom',
+		environment: environment(),
 		include: ['src/__tests__/**/*.spec.js'],
 		clearMocks: true,
 		// @nextcloud/vue ships ESM that imports .css. Node cannot load that

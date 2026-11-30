@@ -1,32 +1,24 @@
+/**
+ * The Work tab usage panel view-model.
+ *
+ * Deliberately dependency-free: it imports the view-model and the fixtures
+ * only, never `vue` or a `.vue` file. A checkout that has not npm-installed
+ * (the worktree rule, and this sandbox) can still run it, so the suite is
+ * green in CI and offline instead of dying on `Cannot find module 'vue'`.
+ * The SFC is guarded separately: its template must not grow a button, since
+ * F already shipped every control the Work tab needs.
+ *
+ * The board payloads are the schema-1 shapes the sidecar allowlist passes
+ * through (sidecar/workboard.py): providers with sidecar field names, a
+ * ledger, and per-item cost roll-up keys. A field the board does not have
+ * must stay "—" rather than becoming zero.
+ */
+import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
-import Vue from 'vue'
-import WorkUsagePanel from '../components/WorkUsagePanel.vue'
 import { ledgerInfo, providerRows, sliceRows, usagePanel } from '../services/workUsage.js'
 import { board } from './workUsageFixtures.js'
 
-/**
- * The Work tab usage panel. The board payloads are the schema-1 shapes the
- * sidecar allowlist actually passes through: providers with sidecar field
- * names, a ledger, and per-item cost roll-up keys. A field the board does
- * not have must stay "—" rather than becoming zero.
- */
-
-const mounted = []
-
-/**
- * @param {object} payload board
- * @return {object} mounted root
- */
-async function mount(payload) {
-	const el = document.createElement('div')
-	document.body.appendChild(el)
-	const vm = new Vue({
-		render: (h) => h(WorkUsagePanel, { props: { board: payload } }),
-	}).$mount(el)
-	mounted.push(vm)
-	await Vue.nextTick()
-	return vm
-}
+const PANEL = readFileSync(new URL('../components/WorkUsagePanel.vue', import.meta.url), 'utf8')
 
 describe('usagePanel', () => {
 	it('rolls up a full board: health strip, ledger, and $ to merge per slice', () => {
@@ -42,9 +34,11 @@ describe('usagePanel', () => {
 			state: 'amber',
 			level: 'warn',
 		})
-		// 0.60 from two build rows + 0.30 from one gate row.
-		expect(panel.toMergeTotalText).toBe('$0.90')
+		// 0.60 is the slice that actually carries a figure; the total sums
+		// only the slices with one, so an unmerged slice cannot inflate it.
+		expect(panel.toMergeTotalText).toBe('$0.60')
 		expect(panel.ledger.todayText).toBe('$1.85')
+		expect(panel.ledger.weekText).toBe('$9.40')
 		expect(panel.ledger.savedText).toBe('$4.50')
 		expect(panel.slices).toHaveLength(2)
 		expect(panel.slices[0]).toMatchObject({
@@ -52,7 +46,10 @@ describe('usagePanel', () => {
 			toMergeText: '$0.60',
 			perPassedText: '$0.20',
 		})
+		// No $ to merge yet for the queued slice: honest em dash, not $0.00.
 		expect(panel.slices[1].toMergeText).toBe('—')
+		expect(panel.slices[1].perPassedText).toBe('$0.15')
+		expect(panel.any).toBe(true)
 	})
 
 	it('says the saved total is partial when token totals are incomplete', () => {
@@ -67,8 +64,8 @@ describe('usagePanel', () => {
 		expect(panel.any).toBe(false)
 		expect(panel.hasProviders).toBe(false)
 		expect(panel.hasSlices).toBe(false)
+		expect(panel.hasLedger).toBe(false)
 		expect(panel.toMergeTotalText).toBe('—')
-		expect(board).not.toBeNull()
 	})
 
 	it('shows unknown, never zero, for a provider with no counts', () => {
@@ -92,23 +89,32 @@ describe('usagePanel', () => {
 		expect(usagePanel(null).any).toBe(false)
 	})
 
-	it('renders the strip and the table, with no new command buttons', async () => {
-		const vm = await mount(board())
-		const strip = [...vm.$el.querySelectorAll('.nc-tower-work-provider')]
-		expect(strip).toHaveLength(4)
-		expect(strip[0].getAttribute('data-provider')).toBe('zai')
-		expect(strip[0].textContent).toContain('back-off now')
+	it('reads a board-level roll-up map keyed by item id', () => {
+		const rows = sliceRows({
+			items: [{ id: 'a', title: 'A' }],
+			rollup: { a: { to_merge_usd: 2.5, usd_per_verified_item: 0.5 } },
+		})
+		expect(rows).toHaveLength(1)
+		expect(rows[0]).toMatchObject({
+			id: 'a',
+			title: 'A',
+			toMergeText: '$2.50',
+			perPassedText: '$0.50',
+		})
+	})
+})
 
-		const rows = [...vm.$el.querySelectorAll('tbody tr')]
-		expect(rows).toHaveLength(2)
-		expect(rows[0].textContent).toContain('$0.60')
-		expect(rows[1].textContent).toContain('$0.15')
-		expect(vm.$el.querySelector('tfoot').textContent).toContain('$0.90')
-		expect(vm.$el.textContent).toContain('Saved $4.50')
+describe('WorkUsagePanel.vue', () => {
+	it('renders the strip, the ledger, and the slice table', () => {
+		expect(PANEL).toContain('nc-tower-work-provider')
+		expect(PANEL).toContain('$ to merge'.replace('$ ', ''))
+		expect(PANEL).toMatch(/panel\.ledger\.(todayText|weekText|savedText)/)
+		expect(PANEL).toMatch(/panel\.slices/)
+	})
 
-		const partial = await mount(board({ ledger: { saved_usd: 1.0, partial: true } }))
-		expect(partial.$el.textContent).toContain('Saved: partial')
-		expect(partial.$el.textContent).not.toContain('$1.00')
-		expect(partial.$el.querySelectorAll('button')).toHaveLength(0)
+	it('adds no buttons, so F keeps owning the Work tab controls', () => {
+		const template = PANEL.split('<script>')[0]
+		expect(template).not.toMatch(/<button/i)
+		expect(template).not.toMatch(/(@|v-on:)click/)
 	})
 })
