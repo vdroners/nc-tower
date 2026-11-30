@@ -15,6 +15,15 @@ from typing import Any
 _DROP = object()
 
 
+def _collect_simple_spans(s: str) -> list[tuple[int, int]]:
+    """Collect spans from simple secret patterns (sk-, xai-, gh[po]_, AIza, nvapi-, Bearer)."""
+    spans: list[tuple[int, int]] = []
+    for pat in SECRET_PATTERNS_SIMPLE:
+        for match in pat.finditer(s):
+            spans.append((match.start(), match.end()))
+    return spans
+
+
 def _collect_opaque_spans(s: str) -> list[tuple[int, int]]:
     """Collect spans that opaque patterns would mask, using same logic as replacement functions."""
     spans: list[tuple[int, int]] = []
@@ -44,7 +53,7 @@ def _collect_opaque_spans(s: str) -> list[tuple[int, int]]:
     return spans
 
 
-def _merge_spans(spans: list[tuple[int, int]]) -> list[tuple[int, int]]:
+def _merge_spans(spans: list[tuple[int, int]], s: str) -> list[tuple[int, int]]:
     """Merge overlapping or touching spans."""
     if not spans:
         return []
@@ -55,7 +64,12 @@ def _merge_spans(spans: list[tuple[int, int]]) -> list[tuple[int, int]]:
         if start <= last_end:  # overlap or touch
             merged[-1] = (last_start, max(last_end, end))
         else:
-            merged.append((start, end))
+            # Check if gap is only [+/=_-] characters
+            gap = s[last_end:start]
+            if all(c in '+/=_-' for c in gap):
+                merged[-1] = (last_start, end)
+            else:
+                merged.append((start, end))
     return merged
 
 
@@ -96,12 +110,10 @@ def mask_secrets(val: Any, field_name: str | None = None) -> Any:
         s = val
         # URL userinfo: preserve scheme, mask userinfo
         s = URL_USERINFO_PATTERN.sub(r"\1[MASKED]@", s)
-        # Secret patterns with simple replacements
-        for pat in SECRET_PATTERNS_SIMPLE:
-            s = pat.sub("[MASKED]", s)
-        # Opaque run patterns: single span pass
-        spans = _collect_opaque_spans(s)
-        spans = _merge_spans(spans)
+        # Collect all secret spans: simple patterns and opaque runs
+        spans = _collect_simple_spans(s)
+        spans.extend(_collect_opaque_spans(s))
+        spans = _merge_spans(spans, s)
         spans = _grow_spans(s, spans)
         s = _apply_masks(s, spans)
         # Cap strings at 300 characters

@@ -688,5 +688,67 @@ class TestWorkboardBF4Fixes(unittest.TestCase):
         self.assertEqual(res["data"]["collector"], "[MASKED]")
 
 
+class TestWorkboardBF5Fixes(unittest.TestCase):
+    """Tests for BF5-1: key-prefix tails in mask_secrets."""
+
+    def setUp(self):
+        self.tmp_dir = tempfile.TemporaryDirectory()
+        self.state_dir = Path(self.tmp_dir.name)
+        self.board_path = self.state_dir / "workboard.json"
+
+    def tearDown(self):
+        self.tmp_dir.cleanup()
+
+    # --- BF5-1: Simple patterns with tails ---
+
+    def test_bf5_sk_fake_slash_b20_masked(self):
+        # sk-FAKE/ + B*20 -> [MASKED]
+        secret = "sk-FAKE/" + "B" * 20
+        payload = {"schema": 1, "generated_at": "2026-11-29T12:00:00Z", "collector": secret}
+        self.board_path.write_text(json.dumps(payload))
+        res = load_workboard(self.board_path)
+        self.assertEqual(res["data"]["collector"], "[MASKED]")
+
+    def test_bf5_sk_fake_plus_qwerty_masked(self):
+        # sk-FAKE+QWERTYUIOPASDFGHJKLZ -> [MASKED]
+        secret = "sk-FAKE+QWERTYUIOPASDFGHJKLZ"
+        payload = {"schema": 1, "generated_at": "2026-11-29T12:00:00Z", "collector": secret}
+        self.board_path.write_text(json.dumps(payload))
+        res = load_workboard(self.board_path)
+        self.assertEqual(res["data"]["collector"], "[MASKED]")
+
+    def test_bf5_aiza_a20_slash_b20_masked(self):
+        # AIza + A*20 + / + B*20 -> [MASKED]
+        secret = "AIza" + "A" * 20 + "/" + "B" * 20
+        payload = {"schema": 1, "generated_at": "2026-11-29T12:00:00Z", "collector": secret}
+        self.board_path.write_text(json.dumps(payload))
+        res = load_workboard(self.board_path)
+        self.assertEqual(res["data"]["collector"], "[MASKED]")
+
+    def test_bf5_ghp_fake_fake_slash_c16_masked(self):
+        # ghp_FAKEFAKE/ + C*16 -> [MASKED]
+        secret = "ghp_FAKEFAKE/" + "C" * 16
+        payload = {"schema": 1, "generated_at": "2026-11-29T12:00:00Z", "collector": secret}
+        self.board_path.write_text(json.dumps(payload))
+        res = load_workboard(self.board_path)
+        self.assertEqual(res["data"]["collector"], "[MASKED]")
+
+    def test_bf5_b31_equals_a32_masked(self):
+        # B*31 + =_ + A*32 -> [MASKED]
+        secret = "B" * 31 + "=_" + "A" * 32
+        payload = {"schema": 1, "generated_at": "2026-11-29T12:00:00Z", "collector": secret}
+        self.board_path.write_text(json.dumps(payload))
+        res = load_workboard(self.board_path)
+        self.assertEqual(res["data"]["collector"], "[MASKED]")
+
+    def test_bf5_bearer_fake_slash_z20_masked(self):
+        # Bearer FAKE/ + Z*20 -> [MASKED]
+        secret = "Bearer FAKE/" + "Z" * 20
+        payload = {"schema": 1, "generated_at": "2026-11-29T12:00:00Z", "collector": secret}
+        self.board_path.write_text(json.dumps(payload))
+        res = load_workboard(self.board_path)
+        self.assertEqual(res["data"]["collector"], "[MASKED]")
+
+
 if __name__ == "__main__":
     unittest.main()
