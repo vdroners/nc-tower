@@ -5,7 +5,7 @@ STARTED 2026-11-30T15:40:00-08:00
 Branch: feat/wb-ft4-js. Push: no. No Vue markup (that is FT5).
 
 - [x] FT4-1 — header chips in `src/services/workboard.js` and tests — done — 190b941
-- [x] FT4-2 — this progress file — done
+- [x] FT4-2 — this progress file — done — 9fb241c
 
 `headerInfo` now includes the free-tier chips, and `freetierInfo(board)` returns the same chip object. Both accept the raw board or the sidecar `{ok, data}` wrapper.
 
@@ -28,7 +28,7 @@ No compose file, Dockerfile, `.env`, or `info.xml` was edited. Vue, the sidecar,
 |---|---|
 | `src/services/workboard.js` | 190b941 |
 | `src/__tests__/workboard.spec.js` | 190b941 |
-| `docs/plans/wb-ft4-js.progress.md` | this commit |
+| `docs/plans/wb-ft4-js.progress.md` | 9fb241c |
 
 ## Tests
 
