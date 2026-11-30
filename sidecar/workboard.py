@@ -15,6 +15,79 @@ from typing import Any
 _DROP = object()
 
 
+def _collect_opaque_spans(s: str) -> list[tuple[int, int]]:
+    """Collect spans that opaque patterns would mask, using same logic as replacement functions."""
+    spans: list[tuple[int, int]] = []
+    for pat, repl_fn in SECRET_PATTERNS_OPAQUE:
+        for match in pat.finditer(s):
+            run = match.group(0)
+            # Check if this match would be masked by calling the replacement function logic
+            should_mask = False
+            if repl_fn is _mask_opaque_base64ish:
+                should_mask = True
+            elif repl_fn is _mask_opaque_base64url_upper_digit:
+                has_digit = any(c.isdigit() for c in run)
+                has_upper = any(c.isupper() for c in run)
+                should_mask = has_digit and has_upper
+            elif repl_fn is _mask_opaque_base64_plus_slash_or_upper_digit:
+                # Path detection: 2+ '/' and NO '+' and NO '=' -> not a secret
+                if run.count('/') >= 2 and '+' not in run and '=' not in run:
+                    should_mask = False
+                elif '+' in run:
+                    should_mask = True
+                else:
+                    has_digit = any(c.isdigit() for c in run)
+                    has_upper = any(c.isupper() for c in run)
+                    should_mask = has_digit and has_upper
+            if should_mask:
+                spans.append((match.start(), match.end()))
+    return spans
+
+
+def _merge_spans(spans: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    """Merge overlapping or touching spans."""
+    if not spans:
+        return []
+    spans.sort()
+    merged = [spans[0]]
+    for start, end in spans[1:]:
+        last_start, last_end = merged[-1]
+        if start <= last_end:  # overlap or touch
+            merged[-1] = (last_start, max(last_end, end))
+        else:
+            merged.append((start, end))
+    return merged
+
+
+def _grow_spans(s: str, spans: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    """Grow each span over directly adjacent [A-Za-z0-9+/=_-] characters."""
+    grown = []
+    for start, end in spans:
+        # Grow left
+        while start > 0 and (s[start - 1].isalnum() or s[start - 1] in '+/=_-'):
+            start -= 1
+        # Grow right
+        while end < len(s) and (s[end].isalnum() or s[end] in '+/=_-'):
+            end += 1
+        grown.append((start, end))
+    return grown
+
+
+def _apply_masks(s: str, spans: list[tuple[int, int]]) -> str:
+    """Replace each span with [MASKED]."""
+    if not spans:
+        return s
+    # Build result by iterating through spans
+    result = []
+    last_end = 0
+    for start, end in spans:
+        result.append(s[last_end:start])
+        result.append("[MASKED]")
+        last_end = end
+    result.append(s[last_end:])
+    return "".join(result)
+
+
 def mask_secrets(val: Any, field_name: str | None = None) -> Any:
     if isinstance(val, str):
         # Keep 7-40 char lowercase hex in commit and run_id fields
@@ -26,9 +99,11 @@ def mask_secrets(val: Any, field_name: str | None = None) -> Any:
         # Secret patterns with simple replacements
         for pat in SECRET_PATTERNS_SIMPLE:
             s = pat.sub("[MASKED]", s)
-        # Opaque run patterns with replacement functions that only examine the matched run
-        for pat, repl in SECRET_PATTERNS_OPAQUE:
-            s = pat.sub(repl, s)
+        # Opaque run patterns: single span pass
+        spans = _collect_opaque_spans(s)
+        spans = _merge_spans(spans)
+        spans = _grow_spans(s, spans)
+        s = _apply_masks(s, spans)
         # Cap strings at 300 characters
         if len(s) > 300:
             s = s[:300]
@@ -458,6 +533,9 @@ SECRET_PATTERNS_SIMPLE = [
 
 def _mask_opaque_base64_plus_slash_or_upper_digit(match: re.Match) -> str:
     run = match.group(0)
+    # Path detection: 2+ '/' and NO '+' and NO '=' -> not a secret, don't mask
+    if run.count('/') >= 2 and '+' not in run and '=' not in run:
+        return run
     # Mask if run contains '+', OR contains both a digit and an uppercase letter
     # '/' alone does not trigger masking
     if '+' in run:
@@ -485,7 +563,7 @@ def _mask_opaque_base64ish(match: re.Match) -> str:
 
 
 SECRET_PATTERNS_OPAQUE = [
-    # (b) 40+ base64 chars: mask if contains + or /, OR contains both digit and uppercase
+    # (b) 40+ base64 chars: mask if contains + or both digit and uppercase (but not paths with 2+ '/' and no + or =)
     (re.compile(r"(?<![A-Za-z0-9])[A-Za-z0-9+/]{40,}={0,2}(?![A-Za-z0-9])"),
      _mask_opaque_base64_plus_slash_or_upper_digit),
     # (c) 32+ base64url chars: mask only if contains both uppercase and digit
