@@ -147,6 +147,21 @@ class TestReadTail(unittest.TestCase):
             for rec in records:
                 self.assertEqual(rec["tool"], "openclaw")
                 self.assertEqual(rec["job"], "job")
+            # Record count should be less than total lines (first partial dropped)
+            self.assertLess(len(records), 100)
+
+    def test_max_bytes_no_newline_returns_empty(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = os.path.join(tmpdir, "done.log")
+            # 100 'Z' bytes + a complete line without newline
+            suffix = "2026-11-29 21:24:08 openclaw ghost /path.log status=ok"
+            prefix = "Z" * 100
+            content = prefix + suffix
+            with open(path, "w") as f:
+                f.write(content)
+            # max_bytes = len of suffix -> window contains no newline
+            records = read_tail(path, max_lines=1000, max_bytes=len(suffix))
+            self.assertEqual(records, [])
 
     def test_missing_file_returns_empty_list(self):
         records = read_tail("/nonexistent/path/done.log")
@@ -207,10 +222,16 @@ class TestLatestByJob(unittest.TestCase):
 class TestIsFailure(unittest.TestCase):
     def test_failure_statuses(self):
         failure_statuses = [
-            "failed", "error", "maxturns", "incomplete",
+            "failed", "error", "maxturns",
             "aborted_denied_execs", "import_failed", "blocked-secret-scan", "throttled"
         ]
         for status in failure_statuses:
+            rec = {"status": status}
+            self.assertTrue(is_failure(rec), f"Expected {status} to be failure")
+
+    def test_incomplete_statuses_are_failure(self):
+        incomplete_statuses = ["incomplete", "incomplete_unverified", "incomplete_something"]
+        for status in incomplete_statuses:
             rec = {"status": status}
             self.assertTrue(is_failure(rec), f"Expected {status} to be failure")
 
@@ -219,6 +240,16 @@ class TestIsFailure(unittest.TestCase):
         for status in non_failure:
             rec = {"status": status}
             self.assertFalse(is_failure(rec), f"Expected {status} to not be failure")
+
+    def test_non_string_status_returns_false(self):
+        # non-string status should not raise, should return False
+        rec = {"status": 1}
+        self.assertFalse(is_failure(rec))
+        # Also test other non-string types
+        rec = {"status": 3.14}
+        self.assertFalse(is_failure(rec))
+        rec = {"status": ["failed"]}
+        self.assertFalse(is_failure(rec))
 
 
 if __name__ == "__main__":

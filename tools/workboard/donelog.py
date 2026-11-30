@@ -19,7 +19,6 @@ job name, log path, then zero or more key=value tokens.
 """
 
 from datetime import datetime
-from typing import Optional
 
 
 BUILDER_LABELS = {
@@ -117,6 +116,9 @@ def read_tail(path: str, max_lines: int = 1000, max_bytes: int = 262144) -> list
         newline_pos = text.find("\n")
         if newline_pos != -1:
             text = text[newline_pos + 1 :]
+        else:
+            # No newline in the window: whole window is a fragment of one long line
+            text = ""
 
     lines = text.splitlines()
     records = []
@@ -147,14 +149,18 @@ def is_failure(rec: dict) -> bool:
     status = rec.get("status")
     if status is None:
         return False
+    if not isinstance(status, str):
+        return False
     failure_statuses = {
         "failed",
         "error",
         "maxturns",
-        "incomplete",
         "aborted_denied_execs",
         "import_failed",
         "blocked-secret-scan",
         "throttled",
     }
-    return status in failure_statuses
+    if status in failure_statuses:
+        return True
+    # Any status starting with 'incomplete' is a failure (e.g., incomplete_unverified)
+    return status.startswith("incomplete")
