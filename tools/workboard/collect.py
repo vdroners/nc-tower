@@ -10,6 +10,8 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
+import subprocess
 import sys
 import tempfile
 from dataclasses import dataclass
@@ -40,6 +42,62 @@ from sidecar.workboard import sanitize_workboard
 VERSION = "1.0.0"
 DAY_S = 86400
 TAIL_BYTES = 256 * 1024
+_GATE_NAME = re.compile(r"^revc\d+-")
+_CHAIN_NAME = re.compile(r"^chain-")
+_BACKOFF = re.compile(r"waited (\d+) of (\d+) s", re.IGNORECASE)
+_TERMINAL_STATUS = frozenset({
+    "ok", "failed", "error", "maxturns", "throttled", "cancelled", "merged",
+    "aborted_denied_execs", "import_failed", "blocked-secret-scan",
+})
+
+
+_BUILDER_IDS = {
+    "cc": "cc",
+    "ccjob": "cc",
+    "claude": "cc",
+    "grok": "grok",
+    "grokjob": "grok",
+    "supergrok": "grok",
+    "cursor": "cursor",
+    "cursorjob": "cursor",
+    "openclaw": "openclaw",
+    "claw": "openclaw",
+    "clawjob": "openclaw",
+}
+
+
+def _builder_id(value):
+    """Map a lock prefix, tool name, or progress Builder line to cc/grok/cursor/openclaw."""
+    if not isinstance(value, str):
+        return None
+    parts = value.strip().lower().split()
+    if not parts:
+        return None
+    return _BUILDER_IDS.get(parts[0])
+
+
+def _terminal_status(status):
+    if not isinstance(status, str) or not status:
+        return False
+    if status in _TERMINAL_STATUS or status.startswith("incomplete"):
+        return True
+    return False
+
+
+def _blocked(path):
+    """Secret, env, prompt, and home-agent paths the collector must not open."""
+    try:
+        path = Path(path).expanduser()
+    except (TypeError, ValueError):
+        return True
+    name = path.name
+    if name in ("askpass.sh", ".env") or name.startswith(".env.") or name.endswith(".env"):
+        return True
+    if name.startswith((".clawtask-", "PROMPT_", "BRIEF_")):
+        return True
+    if name.startswith(".mcp-") and name.endswith(".json"):
+        return True
+    return any(part in (".secrets", ".grok") for part in path.parts)
 
 
 @dataclass(frozen=True)
@@ -113,7 +171,7 @@ class FileCache:
             finally:
                 if os.path.exists(tmp):
                     os.unlink(tmp)
-        except OSError:
+        except (OSError, TypeError, ValueError):
             pass
 
 
@@ -148,6 +206,10 @@ def _done_epoch(record):
 
 
 def _read_json(path, cache, tail=False):
+    path = Path(path)
+    if _blocked(path):
+        return None
+
     def load(target):
         try:
             with target.open("rb") as handle:
@@ -170,6 +232,10 @@ def _read_json(path, cache, tail=False):
 
 
 def _tail_text(path, cache):
+    path = Path(path)
+    if _blocked(path):
+        return ""
+
     def load(target):
         try:
             with target.open("rb") as handle:
@@ -248,9 +314,9 @@ def _run_records(config, cache, names, now):
     return records
 
 
-def _log_candidates(record, builder, worktree, cache):
-    path = record.get("log")
-    if not isinstance(path, str) or not path:
+def _log_candidates(record, builder, worktree, cache, log_path=None):
+    path = log_path if isinstance(log_path, str) and log_path else record.get("log")
+    if not isinstance(path, str) or not path or _blocked(path):
         return []
     text = _tail_text(Path(path), cache)
     found = []
@@ -298,7 +364,63 @@ def _progress_for(record, name, cache):
 
 
 def _scrub_text(value):
-    return scrub.scrub_line(value, cap=300) if isinstance(value, str) else None
+    return scrub.scrub_line(value) if isinstance(value, str) else None
+
+
+def _git_branch(worktree):
+    """Current branch of an active worktree. None when git cannot answer."""
+    if _blocked(worktree):
+        return None
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(worktree), "rev-parse", "--abbrev-ref", "HEAD"],
+            timeout=2,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if result.returncode != 0:
+        return None
+    name = (result.stdout or "").strip()
+    if not name or name == "HEAD" or any(ch.isspace() for ch in name):
+        return None
+    return name[:200]
+
+
+def _claw_branch(config, cache, name):
+    """fix/<job> only when a launch-fu / FU queue tail actually names it."""
+    if not isinstance(name, str) or not name or "/" in name:
+        return None
+    needle = "fix/" + name
+    for rel in ("fu-queue.log", "queue/fu-queue.log", "launch-fu.log"):
+        path = config.jobs_dir / rel
+        if not path.is_file() or _blocked(path):
+            continue
+        if needle in (_tail_text(path, cache) or ""):
+            return needle[:200]
+    return None
+
+
+def _backoff_from(text):
+    if not isinstance(text, str) or not text:
+        return None
+    found = None
+    for found in _BACKOFF.finditer(text):
+        pass
+    if found is None:
+        return None
+    return {"waited": int(found.group(1)), "total": int(found.group(2))}
+
+
+def _reason_text(value):
+    if isinstance(value, dict):
+        detail = value.get("detail") or value.get("category")
+        return detail if isinstance(detail, str) and detail else None
+    if isinstance(value, str) and value and value != "no evidence":
+        return value
+    return None
 
 
 def _make_item(name, facts, records, config, cache, now, ledger_costs):
@@ -307,15 +429,26 @@ def _make_item(name, facts, records, config, cache, now, ledger_costs):
     queue_row = facts.get("queue_row") or {}
     ordered = sorted(records, key=lambda row: _epoch(row.get("started_at")) or 0)
     record = ordered[-1] if ordered else {}
-    builder = record.get("builder") or queue_row.get("builder") or slot.get("builder") or done.get("tool") or "openclaw"
     running = bool(facts.get("running"))
     queued = facts.get("queue_state") in ("queued", "held")
     worktree = record.get("worktree") or slot.get("worktree")
     parsed_progress = _progress_for(record, name, cache)
-    rows = parsed_progress.get("rows") if isinstance(parsed_progress, dict) else []
+    if not isinstance(parsed_progress, dict):
+        parsed_progress = {}
+    builder = (
+        _builder_id(record.get("builder"))
+        or _builder_id(queue_row.get("builder"))
+        or _builder_id(slot.get("builder"))
+        or _builder_id(done.get("tool"))
+        or _builder_id(parsed_progress.get("builder"))
+    )
+    rows = parsed_progress.get("rows")
     rows = rows if isinstance(rows, list) else []
     done_status = done.get("status")
     build_ok = (record.get("kind") == "build" and record.get("status") == "ok") or (not record and done_status == "ok")
+    job_name = name if isinstance(name, str) else ""
+    gate_name = bool(_GATE_NAME.match(job_name))
+    chain_name = bool(_CHAIN_NAME.match(job_name))
     stage_facts = {
         "done_status": done_status,
         "claw_status": record.get("status") if record.get("ended_at") else None,
@@ -323,9 +456,11 @@ def _make_item(name, facts, records, config, cache, now, ledger_costs):
         "commits_not_on_main": record.get("commits_on_branch"),
         "running": running,
         "builder": builder,
-        "holds_build_slot": running,
+        "holds_build_slot": running and not gate_name and not chain_name,
         "lock_pid_dead": bool(slot.get("orphaned")),
         "queue_state": facts.get("queue_state"),
+        "gate_running": running and gate_name,
+        "merge_test_running": running and chain_name,
         "log_idle_s": None,
         "turns": record.get("turns"),
     }
@@ -334,42 +469,69 @@ def _make_item(name, facts, records, config, cache, now, ledger_costs):
                 "merge_test_new_failures", "stage_marker", "deployed_version", "live_version"):
         if key in record:
             stage_facts[key] = record[key]
+    # A live revc*/chain-* job is a gate or merge test even when the newest record says otherwise.
+    if running and gate_name:
+        stage_facts["holds_build_slot"] = False
+        stage_facts["gate_running"] = True
+        stage_facts["merge_test_running"] = False
+    elif running and chain_name:
+        stage_facts["holds_build_slot"] = False
+        stage_facts["merge_test_running"] = True
+        stage_facts["gate_running"] = False
+    recent = any((_epoch(rec.get("ended_at")) or now) >= now - DAY_S for rec in ordered)
     branch = record.get("branch") or queue_row.get("branch") or parsed_progress.get("branch")
+    if not branch and (running or recent) and isinstance(worktree, str) and worktree and Path(worktree).is_dir():
+        branch = _git_branch(worktree)
+    if not branch and builder == "openclaw":
+        branch = _claw_branch(config, cache, job_name)
     if branch:
         stage_facts["merged_marker"] = (config.jobs_dir / "merged" / (cost_rollup.item_id(name) + ".merged")).exists()
     log_path = record.get("log") or done.get("log")
+    if not isinstance(log_path, str) or not log_path or _blocked(log_path):
+        log_path = None
     try:
         log_mtime = Path(log_path).stat().st_mtime if log_path else None
     except OSError:
         log_mtime = None
     if running and log_mtime is not None:
         stage_facts["log_idle_s"] = max(0, now - log_mtime)
+    if running and log_path:
+        backoff = _backoff_from(_tail_text(Path(log_path), cache))
+        if backoff:
+            stage_facts["backoff"] = backoff
     stage_info = stage.stage_for(stage_facts)
 
     pct_rows = [{"done": row.get("state") in ("done", "verified") or row.get("done") is True,
                  "text": str(row.get("label", row.get("text", ""))) + " " + str(row.get("commit", ""))}
                 for row in rows if isinstance(row, dict)]
-    recent = any((_epoch(rec.get("ended_at")) or now) >= now - DAY_S for rec in ordered)
-    can_git = (running or recent) and isinstance(worktree, str) and Path(worktree).is_dir() and any(row["done"] for row in pct_rows)
+    can_git = (running or recent) and isinstance(worktree, str) and worktree and Path(worktree).is_dir() and any(row["done"] for row in pct_rows) and not _blocked(worktree)
     ancestor = progress.git_is_ancestor(worktree, branch or "HEAD") if can_git else lambda _commit: False
     pct = percent.percent_for(stage_info["stage"], rows=pct_rows, is_ancestor=ancestor,
                               turns=record.get("turns"), max_turns=parsed_progress.get("cap"))
     checklist_label = next((row.get("label") for row in rows if isinstance(row, dict)
                             and row.get("state") not in ("done", "verified")), None)
-    now_label = nowdoing.now_doing(_log_candidates(record, builder, worktree, cache), checklist_label) if running else None
+    now_label = nowdoing.now_doing(
+        _log_candidates(record, builder, worktree, cache, log_path), checklist_label) if running else None
     started = _epoch(record.get("started_at")) or _epoch(parsed_progress.get("started")) or _done_epoch(done)
     ended = _epoch(record.get("ended_at")) or (_done_epoch(done) if not running and not queued else None)
     position = facts.get("queue_position")
-    eta_text = eta.eta_text({"state": stage_info["stage"], "builder": builder,
-                             "stalled": stage_info["stage"] == "stalled", "backoff": stage_info.get("detail") == "waiting (rate limit)",
+    remaining_rows = sum(not row["done"] for row in pct_rows) if pct_rows else None
+    eta_line = eta.eta_text({"state": stage_info["stage"], "builder": builder,
+                             "stalled": stage_info["stage"] == "stalled",
+                             "backoff": stage_info.get("detail") == "waiting (rate limit)",
                              "jobs_ahead": max(0, (position or 1) - 1), "verified_times": [],
-                             "remaining_rows": sum(not row["done"] for row in pct_rows),
+                             "remaining_rows": remaining_rows,
                              "attempt_started_at": started}, [], now)
+    if position:
+        queue_text = "#%d" % position
+    else:
+        queue_text = None
+    if stage_info["stage"] == "queued" and isinstance(eta_line, str) and eta_line:
+        queue_text = "%s · %s" % (queue_text, eta_line) if queue_text else eta_line
     attempts = []
     for rec in ordered:
-        reason = rec.get("reason") if isinstance(rec.get("reason"), dict) else {}
         attempts.append({"kind": rec.get("kind"), "n": rec.get("attempt"), "status": rec.get("status"),
-                         "reason": reason.get("detail"), "run_id": rec.get("run_id"),
+                         "reason": _reason_text(rec.get("reason")), "run_id": rec.get("run_id"),
                          "started_at": rec.get("started_at"), "ended_at": rec.get("ended_at")})
     if not attempts and done:
         attempts.append({"kind": "build", "n": done.get("attempts"), "status": done_status,
@@ -382,14 +544,16 @@ def _make_item(name, facts, records, config, cache, now, ledger_costs):
         usage = "%d builds, $%.2f" % (cost.get("builds", 0), cost.get("cost_usd", 0.0))
     return {
         "id": cost_rollup.item_id(name), "builder": builder,
-        "builder_label": donelog.BUILDER_LABELS.get(builder, builder), "model": record.get("model"),
-        "provider": record.get("provider"), "branch": branch, "stage": stage_info["stage"],
-        "problem": stage_info.get("problem"), "reason": _scrub_text(done.get("reason") or stage_info.get("detail") or eta_text),
+        "builder_label": donelog.BUILDER_LABELS.get(builder, builder) if builder else None,
+        "model": record.get("model") or queue_row.get("model"),
+        "provider": record.get("provider") or queue_row.get("provider"), "branch": branch, "stage": stage_info["stage"],
+        "problem": stage_info.get("problem"),
+        "reason": _scrub_text(_reason_text(done.get("reason")) or _reason_text(record.get("reason")) or _reason_text(stage_info.get("detail"))),
         "percent": pct.get("percent"), "percent_kind": pct.get("kind"),
         "claimed_unverified": pct.get("claimed_unverified", 0), "now": now_label,
         "started_at": _iso(started), "elapsed_s": max(0, int((ended or now) - started)) if started is not None else None,
         "last_activity_s": max(0, int(now - log_mtime)) if log_mtime is not None else None,
-        "queue": "#%d" % position if position else None, "verdict": record.get("verdict"),
+        "queue": queue_text, "verdict": record.get("verdict"),
         "title": _scrub_text(record.get("title") or queue_row.get("title")),
         "why": _scrub_text(record.get("why") or queue_row.get("why")),
         "run_id": record.get("run_id"), "usage": usage, "attempts": attempts, "checklist": checklist,
@@ -448,7 +612,7 @@ def collect_board(config=None, now=None):
     cache = FileCache(config.cache)
     done_records = cache.get(config.done_log, lambda path: donelog.read_tail(str(path), max_lines=1000, max_bytes=TAIL_BYTES)) or []
     latest_done = donelog.latest_by_job(done_records)
-    slots = locks.read_slots(str(config.jobs_dir))
+    slots = locks.read_slots(str(config.jobs_dir), alive=locks.pid_alive)
     try:
         claw_jobs = locks.running_claw_jobs()
     except OSError:
@@ -474,9 +638,19 @@ def collect_board(config=None, now=None):
             entry = facts.setdefault(name, {})
             entry.update(queue_row=row, queue_state=str(row.get("state") or "queued").lower(), queue_position=position)
         for row in rows:
-            if str(row.get("state", "")).upper() == "STARTED" and _job_name(row):
-                facts.setdefault(_job_name(row), {})["running"] = True
-                facts[_job_name(row)]["queue_row"] = row
+            started_name = _job_name(row)
+            if str(row.get("state", "")).upper() != "STARTED" or not started_name:
+                continue
+            entry = facts.setdefault(started_name, {})
+            entry["queue_row"] = row
+            slot = entry.get("slot") or {}
+            done_row = entry.get("done") or {}
+            # A stale STARTED row loses to a dead lock or a finished done.log line.
+            if slot.get("orphaned"):
+                continue
+            if _terminal_status(done_row.get("status")) and not slot.get("alive"):
+                continue
+            entry["running"] = True
     records = _run_records(config, cache, set(facts), now)
     for record in records:
         name = _job_name(record)
@@ -547,7 +721,7 @@ def write_board(board, path):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(prog="workboard-collect", description=__doc__)
     parser.add_argument("--once", action="store_true", help="perform one collection and exit")
     parser.add_argument("--stdout", action="store_true", help="print JSON without writing the ops directory")
     args = parser.parse_args(argv)

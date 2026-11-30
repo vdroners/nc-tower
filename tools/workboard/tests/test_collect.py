@@ -31,8 +31,15 @@ class CollectorTest(unittest.TestCase):
         self.old_env = os.environ.copy()
         os.environ.update({"HOME": str(self.home), "WORKBOARD_OPS_ROOT": str(self.ops)})
         self.now = datetime(2026, 11, 30, 14, 55).astimezone().timestamp()
+        # Host /proc and live pids must not leak into a temp HOME/ops run.
+        self.pids = mock.patch.object(collect.locks, "pid_alive", return_value=False)
+        self.claw = mock.patch.object(collect.locks, "running_claw_jobs", return_value=[])
+        self.pids.start()
+        self.claw.start()
 
     def tearDown(self):
+        self.claw.stop()
+        self.pids.stop()
         os.environ.clear()
         os.environ.update(self.old_env)
         self.temp.cleanup()
@@ -69,6 +76,7 @@ class CollectorTest(unittest.TestCase):
         demo = next(item for item in board["items"] if item["id"] == "demo")
         self.assertEqual(demo["stage"], "failed")
         self.assertEqual(demo["problem"], "failed")
+        self.assertEqual(demo["reason"], "rate_limited")
         self.assertTrue(any(item["stage"] == "orphaned" for item in board["items"]))
         self.assertTrue(any(item["stage"] == "held" for item in board["items"]))
         self.assertEqual(board["queues"][0]["remaining"], 1)
@@ -131,6 +139,61 @@ class CollectorTest(unittest.TestCase):
         board = collect.collect_board(self.config(), now=self.now)
         self.assertEqual(board["items"], [])
         self.assertEqual(board["slots"], {"used": 0, "max": 3})
+
+    def test_once_writes_schema_v1(self):
+        self.fixture()
+        target = self.ops / "state" / "workboard.json"
+        self.assertFalse(target.exists())
+        self.assertEqual(collect.main(["--once"]), 0)
+        self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o640)
+        written = json.loads(target.read_text())
+        self.assertEqual(written["schema"], 1)
+        self.assertNotIn("_ended", json.dumps(written))
+        self.assertNotIn("_active", json.dumps(written))
+
+    def test_stale_started_loses_to_done_log(self):
+        stamp = "2026-11-30 14:50:00"
+        log = self.home / "claw-jobs" / "stale.log"
+        log.parent.mkdir(parents=True)
+        log.write_text("finished\n")
+        (self.jobs / "done.log").write_text(
+            "%s grok grok-stale-item %s status=ok\n" % (stamp, log))
+        queue = self.jobs / "queue"
+        queue.mkdir()
+        (queue / "q.state.json").write_text(json.dumps({
+            "id": "q", "rows": [{"id": "grok-stale-item", "state": "STARTED"}]}))
+        board = collect.collect_board(self.config(), now=self.now)
+        item = next(row for row in board["items"] if row["id"] == "stale-item")
+        self.assertEqual(item["stage"], "verifying")
+        self.assertNotEqual(item["stage"], "building")
+
+    def test_gate_name_is_not_building(self):
+        with mock.patch.object(collect.locks, "pid_alive", return_value=True):
+            (self.jobs / ".lock").write_text("4242\n")
+            (self.jobs / ".lock.name").write_text("cursor:revc1-demo-gate\n")
+            board = collect.collect_board(self.config(), now=self.now)
+        item = next(row for row in board["items"] if row["id"] == "demo-gate")
+        self.assertEqual(item["stage"], "gate")
+        self.assertEqual(item["builder_label"], "Cursor")
+
+    def test_secret_paths_are_not_opened(self):
+        secret = self.home / ".secrets" / "key"
+        secret.parent.mkdir()
+        secret.write_text("RATE-LIMITED attempt 1 waited 1 of 9 s\nsk-supersecretvalue\n")
+        stamp = "2026-11-30 14:55:00"
+        (self.jobs / "done.log").write_text(
+            "%s openclaw secret-job %s status=requeued reason=rate_limited\n" % (stamp, secret))
+        queue = self.jobs / "queue"
+        queue.mkdir()
+        (queue / "fu.state.json").write_text(json.dumps({
+            "id": "fu", "rows": [{"id": "secret-job", "state": "STARTED"}]}))
+        board = collect.collect_board(self.config(), now=self.now)
+        blob = json.dumps(board)
+        self.assertNotIn("sk-supersecretvalue", blob)
+        self.assertNotIn("supersecret", blob)
+        item = next(row for row in board["items"] if row["id"] == "secret-job")
+        self.assertEqual(item["now"], "Working (no detail)")
+        self.assertNotEqual(item["now"], "Waiting on rate limit (1/9 s)")
 
 
 if __name__ == "__main__":
