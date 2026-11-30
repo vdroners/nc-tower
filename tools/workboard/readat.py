@@ -47,17 +47,15 @@ def age_text(read_at, now):
     if read_at > now + 60:
         return "read time unknown"
     delta = now - read_at
-    if delta == 0:
+    if delta <= 0:
         return "read just now"
-    if delta < 60:
-        return f"read {delta} min ago"
     minutes = delta // 60
     if minutes < 60:
         return f"read {minutes} min ago"
     hours = minutes // 60
     mins = minutes % 60
     if mins == 0:
-        return f"read {hours} h 0 min ago"
+        return f"read {hours} h ago"
     return f"read {hours} h {mins} min ago"
 
 

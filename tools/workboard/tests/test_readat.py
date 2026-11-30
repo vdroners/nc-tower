@@ -79,6 +79,11 @@ class TestAgeText(unittest.TestCase):
         future = now + 120
         self.assertEqual(age_text(future, now), "read time unknown")
 
+    def test_small_future_skew(self):
+        now = int(time.time())
+        future = now + 30
+        self.assertEqual(age_text(future, now), "read just now")
+
     def test_just_now(self):
         now = int(time.time())
         self.assertEqual(age_text(now, now), "read just now")
@@ -86,7 +91,7 @@ class TestAgeText(unittest.TestCase):
     def test_59_seconds(self):
         now = int(time.time())
         ts = now - 59
-        self.assertEqual(age_text(ts, now), "read 59 min ago")
+        self.assertEqual(age_text(ts, now), "read just now")
 
     def test_60_seconds(self):
         now = int(time.time())
@@ -96,12 +101,12 @@ class TestAgeText(unittest.TestCase):
     def test_3599_seconds(self):
         now = int(time.time())
         ts = now - 3599
-        self.assertEqual(age_text(ts, now), "read 59 min ago")
+        self.assertEqual(age_text(ts, now), "read just now")
 
     def test_3600_seconds(self):
         now = int(time.time())
         ts = now - 3600
-        self.assertEqual(age_text(ts, now), "read 1 h 0 min ago")
+        self.assertEqual(age_text(ts, now), "read 1 h ago")
 
     def test_3660_seconds(self):
         now = int(time.time())
@@ -111,7 +116,7 @@ class TestAgeText(unittest.TestCase):
     def test_7200_seconds(self):
         now = int(time.time())
         ts = now - 7200
-        self.assertEqual(age_text(ts, now), "read 2 h 0 min ago")
+        self.assertEqual(age_text(ts, now), "read 2 h ago")
 
     def test_7260_seconds(self):
         now = int(time.time())
