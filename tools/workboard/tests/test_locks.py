@@ -310,5 +310,90 @@ class TestBuilderCount(unittest.TestCase):
         self.assertEqual(count, 2 + 2)  # 2 alive slots + 2 claw jobs
 
 
+class TestReadSlotsFixRound1(unittest.TestCase):
+    """Fix round 1 regression probes: read_slots must never raise."""
+
+    def setUp(self):
+        self.tmpdir = tempfile.TemporaryDirectory()
+        self.jobs_dir = Path(self.tmpdir.name)
+
+    def tearDown(self):
+        self.tmpdir.cleanup()
+
+    def _write(self, filename, content):
+        (self.jobs_dir / filename).write_text(content, encoding='utf-8')
+
+    def _good_slot1(self):
+        self._write('.lock', '123\n')
+        self._write('.lock.name', 'grok:okjob')
+        self._write('.lock.dir', '/wt1')
+
+    def test_bad_pid_lines_yield_none_but_slots_returned(self):
+        # Overflow (os.kill), arith junk and unicode digits must not raise.
+        for bad in ('3000000000', '2147483648', '9*5000', '\u00b2'):
+            with self.subTest(pid_line=bad):
+                self._good_slot1()
+                self._write('.lock.s2', bad + '\n')
+                self._write('.lock.s2.name', 'claude:job2')
+                slots = read_slots(str(self.jobs_dir))
+                self.assertEqual([s['slot'] for s in slots], [1, 2])
+                self.assertEqual(slots[0]['pid'], 123)
+                self.assertEqual(slots[0]['job'], 'okjob')
+                self.assertIsNone(slots[1]['pid'])
+                self.assertEqual(slots[1]['job'], 'job2')
+
+    def test_name_bad_bytes_keep_good_slot(self):
+        # b'\xff\xfe' must not lose the slot or crash.
+        (self.jobs_dir / '.lock.name').write_bytes(b'grok:ok\xff\xfe\n')
+        self._write('.lock', '123\n')
+        self._write('.lock.dir', '/wt1')
+        slots = read_slots(str(self.jobs_dir))
+        self.assertEqual(len(slots), 1)
+        self.assertEqual(slots[0]['builder'], 'grok')
+        self.assertEqual(slots[0]['job'], 'ok')
+
+    def test_name_and_dir_use_first_line_only(self):
+        self._write('.lock', '123\n')
+        self._write('.lock.name', 'grok:goodjob\nNOT_A_NAME junk\n')
+        (self.jobs_dir / '.lock.dir').write_bytes(b'/ok/path\nsecond line\n')
+        slots = read_slots(str(self.jobs_dir))
+        self.assertEqual(len(slots), 1)
+        self.assertEqual(slots[0]['job'], 'goodjob')
+        self.assertEqual(slots[0]['worktree'], '/ok/path')
+
+    def test_empty_builder_or_job_become_none(self):
+        self._write('.lock', '123\n')
+        self._write('.lock.name', ':onlyjob')
+        self._write('.lock.s2', '456\n')
+        self._write('.lock.s2.name', 'grok:')
+        slots = read_slots(str(self.jobs_dir))
+        self.assertIsNone(slots[0]['builder'])
+        self.assertEqual(slots[0]['job'], 'onlyjob')
+        self.assertEqual(slots[1]['builder'], 'grok')
+        self.assertIsNone(slots[1]['job'])
+
+    def test_pid_file_capped_at_4096_bytes(self):
+        self._good_slot1()
+        self._write('.lock.s2', '1' * 4100 + '\n')  # no newline within cap
+        self._write('.lock.s3', '12345\n' + 'x' * 5000)
+        slots = read_slots(str(self.jobs_dir))
+        self.assertEqual(len(slots), 3)
+        self.assertIsNone(slots[1]['pid'])  # no ValueError from huge int()
+        self.assertEqual(slots[2]['pid'], 12345)
+
+    def test_glob_permission_error_returns_empty(self):
+        self._good_slot1()
+        self.jobs_dir.chmod(0o000)
+        try:
+            slots = read_slots(str(self.jobs_dir))
+        finally:
+            self.jobs_dir.chmod(0o700)
+        self.assertEqual(slots, [])
+
+    def test_pid_alive_huge_pid_false(self):
+        self.assertFalse(pid_alive(2 ** 40))
+        self.assertFalse(pid_alive(10 ** 20))
+
+
 if __name__ == '__main__':
     unittest.main()
