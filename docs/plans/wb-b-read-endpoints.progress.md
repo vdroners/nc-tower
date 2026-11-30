@@ -25,3 +25,11 @@ Branch: feat/wb-b-read-endpoints · Base: main 94f6746
 - Test command & results:
   - Command: `python3 -m unittest sidecar/test_workboard.py sidecar/test_parity.py sidecar/test_inventory.py`
   - Result: Ran 56 tests, OK (0 failures, 0 errors). (Added 22 new tests in `TestWorkboardBF1Fixes`.)
+
+## Fix round 2
+- [x] BF2-1 d036dda — sidecar compose and Dockerfile ship workboard.py
+- [x] BF2-2 c08ec1e — G40 gates for workboard.py presence and compose/Dockerfile
+- Test command & results:
+  - Command: `python3 -m unittest sidecar/test_workboard.py sidecar/test_parity.py sidecar/test_inventory.py`
+  - Result: Ran 56 tests, OK (0 failures, 0 errors).
+  - Import check: `cd sidecar && python3 -c 'import workboard; print(workboard.load_workboard)'` — OK
