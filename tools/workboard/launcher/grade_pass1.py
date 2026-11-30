@@ -1,8 +1,6 @@
-#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
 """
-Grade Pass 1 - First-pass grading of a finished build.
-Checks: commits on branch, uncommitted files, scope, checklist verification.
-No model calls - pure script checks.
+Grade Pass 1 - first-pass build grading
 """
 
 import argparse
@@ -16,18 +14,17 @@ from typing import List, Dict, Any, Optional
 
 def _run_git(worktree: str, args: List[str]) -> subprocess.CompletedProcess:
     """Run git command in worktree with safety checks."""
-    # Validate worktree path
     worktree_path = Path(worktree).resolve()
     if not worktree_path.exists():
         return subprocess.CompletedProcess([], 1, "", "worktree not found")
     
-    # Validate ref arguments - only allow hex hashes (7-40 chars) or safe branch names
     for arg in args:
+        if arg.startswith("-"):
+            continue
         if re.fullmatch(r'[0-9a-f]{7,40}', arg):
             continue
         if re.fullmatch(r'[A-Za-z0-9._/-]+', arg):
             continue
-        # Reject anything else without calling git
         return subprocess.CompletedProcess([], 1, "", f"invalid ref: {arg}")
     
     cmd = ["git", "-C", str(worktree_path)] + args
@@ -41,7 +38,11 @@ def _run_git(worktree: str, args: List[str]) -> subprocess.CompletedProcess:
 
 def commits_not_on_main(worktree: str, branch: str, main: str = "main") -> List[str]:
     """Get short hashes of commits on branch but not on main, newest first."""
-    result = _run_git(worktree, ["rev-list", "--abbrev-commit", f"{main}..{branch}"])
+    if branch.startswith("-") or main.startswith("-"):
+        return []
+    if not branch or not main:
+        return []
+    result = _run_git(worktree, ["rev-list", "--abbrev-commit", "--end-of-options", f"{main}..{branch}"])
     if result.returncode != 0:
         return []
     lines = result.stdout.strip().splitlines()
@@ -57,19 +58,19 @@ def uncommitted(worktree: str) -> List[str]:
     for line in result.stdout.strip().splitlines():
         if not line:
             continue
-        # Format: XY PATH (XY = status codes, PATH = file path)
-        # Path starts after the two status chars and a space
         parts = line.split(maxsplit=1)
         if len(parts) == 2:
             path = parts[1].strip()
             if path:
                 paths.append(path)
-    return paths[:200]  # Max 200 entries
+    return paths[:200]
 
 
 def changed_files(worktree: str, base: str, branch: str) -> List[str]:
     """Get list of files changed between base and branch."""
-    result = _run_git(worktree, ["diff", "--name-only", f"{base}...{branch}"])
+    if base.startswith("-") or branch.startswith("-"):
+        return []
+    result = _run_git(worktree, ["diff", "--name-only", "--end-of-options", f"{base}...{branch}"])
     if result.returncode != 0:
         return []
     lines = result.stdout.strip().splitlines()
@@ -94,32 +95,51 @@ def done_rows(progress_text: str) -> List[Dict[str, Any]]:
     """Extract done rows from progress text: - [x] ... lines and markdown table rows with Status=done."""
     rows = []
     
-    # Split at "## Found" heading
     parts = progress_text.split("## Found", 1)
     relevant_text = parts[0]
     
     # Pattern 1: - [x] ... lines
-    checkbox_pattern = re.compile(r'^-\s*\[x\]\s*(.+)$', re.MULTILINE)
+    checkbox_pattern = re.compile(r'^-\s*\[x\]\s*(.*)$', re.MULTILINE)
     for match in checkbox_pattern.finditer(relevant_text):
+        full_row = match.group(0)
         label = match.group(1).strip()[:140]
-        # Extract all hex hashes (7-40 chars)
-        hashes = re.findall(r'\b[0-9a-f]{7,40}\b', label)
+        # Match only tokens that are exactly fullmatched by [0-9a-f]{7,40} when split by non-alphanumeric or punctuation
+        # Specifically, check words/tokens bounded by whitespace or non-alphanumeric separators
+        # Let's split by non-alphanumeric / whitespace or use regex finding strictly delimited 7-40 hex chars
+        tokens = re.findall(r'(?i)(?:^|[^0-9a-fA-F])([0-9a-f]{7,40})(?:$|[^0-9a-fA-F])', full_row)
+        # Note: re.findall with capturing group returns the group. If there are overlapping boundaries or adjacent non-hex chars,
+        # let's be precise: iterate over all whitespace/separator delimited tokens:
+        raw_tokens = re.split(r'[\s,;|()[\]{}]+', full_row)
+        hashes = [t for t in raw_tokens if re.fullmatch(r'[0-9a-f]{7,40}', t, re.IGNORECASE)]
         rows.append({"label": label, "hashes": hashes})
     
     # Pattern 2: Markdown table rows with Status cell = done
-    # Table format: | ... | Status | ... | or similar
-    table_pattern = re.compile(r'^\|(.+)\|$', re.MULTILINE)
-    for match in table_pattern.finditer(relevant_text):
-        line = match.group(1)
-        cells = [cell.strip() for cell in line.split('|')]
-        # Check if any cell is "done" (case-insensitive)
-        if any(cell.lower() == "done" for cell in cells):
-            # Use first non-empty cell as label, or join all
-            label_cells = [c for c in cells if c and c.lower() != "done"]
-            label = (label_cells[0] if label_cells else "|".join(cells))[:140]
-            hashes = re.findall(r'\b[0-9a-f]{7,40}\b', line)
-            rows.append({"label": label, "hashes": hashes})
-    
+    table_lines = [line.strip() for line in relevant_text.splitlines() if line.strip().startswith('|') and line.strip().endswith('|')]
+    if table_lines:
+        header_cells = None
+        status_col_idx = None
+        for line in table_lines:
+            cells = [c.strip() for c in line.split('|')[1:-1]]
+            if all(re.fullmatch(r':?-+:?', c) for c in cells if c):
+                continue
+            lower_cells = [c.lower() for c in cells]
+            if "status" in lower_cells:
+                header_cells = cells
+                status_col_idx = lower_cells.index("status")
+                continue
+            
+            if header_cells is not None and status_col_idx is not None:
+                if len(cells) > status_col_idx:
+                    status_val = cells[status_col_idx].lower()
+                    if status_val == "done":
+                        label_cells = [c for c in cells if c and c.lower() != "done"]
+                        label = (label_cells[0] if label_cells else "|".join(cells))[:140]
+                        raw_tokens = re.split(r'[\s,;|()[\]{}]+', line)
+                        hashes = [t for t in raw_tokens if re.fullmatch(r'[0-9a-f]{7,40}', t, re.IGNORECASE)]
+                        rows.append({"label": label, "hashes": hashes})
+            else:
+                pass
+
     return rows
 
 
@@ -127,6 +147,9 @@ def check_done_rows(worktree: str, rows: List[Dict[str, Any]], ref: str) -> Dict
     """Verify each row's hashes are ancestors of ref."""
     verified = 0
     unverified_labels = []
+    
+    if ref.startswith("-"):
+        return {"verified": 0, "unverified": [row.get("label", "unknown") for row in rows]}
     
     for row in rows:
         hashes = row.get("hashes", [])
@@ -138,7 +161,10 @@ def check_done_rows(worktree: str, rows: List[Dict[str, Any]], ref: str) -> Dict
         
         all_verified = True
         for h in hashes:
-            result = _run_git(worktree, ["merge-base", "--is-ancestor", h, ref])
+            if h.startswith("-"):
+                all_verified = False
+                break
+            result = _run_git(worktree, ["merge-base", "--is-ancestor", "--end-of-options", h, ref])
             if result.returncode != 0:
                 all_verified = False
                 break
@@ -153,15 +179,19 @@ def check_done_rows(worktree: str, rows: List[Dict[str, Any]], ref: str) -> Dict
 
 def grade(worktree: str, branch: str, progress_path: str, allowed: List[str], base: str = "main") -> Dict[str, Any]:
     """Run all checks and return grade result."""
-    # Read progress file
     progress_text = ""
+    has_progress_file = True
     try:
-        with open(progress_path, "r") as f:
-            progress_text = f.read()
+        progress_p = Path(progress_path)
+        if not progress_p.exists():
+            has_progress_file = False
+        else:
+            with open(progress_p, "rb") as f:
+                content_bytes = f.read(262144)
+                progress_text = content_bytes.decode("utf-8", errors="ignore")
     except Exception:
-        pass
+        has_progress_file = False
     
-    # Run checks
     commits = commits_not_on_main(worktree, branch, base)
     uncommitted_files = uncommitted(worktree)
     changed = changed_files(worktree, base, branch)
@@ -171,6 +201,8 @@ def grade(worktree: str, branch: str, progress_path: str, allowed: List[str], ba
     checked_base = check_done_rows(worktree, rows, base)
     
     reasons = []
+    if not has_progress_file:
+        reasons.append("no progress file")
     if not commits:
         reasons.append("no commits")
     if uncommitted_files:
@@ -180,7 +212,7 @@ def grade(worktree: str, branch: str, progress_path: str, allowed: List[str], ba
     if checked_branch["unverified"]:
         reasons.append("claimed, unverified")
     
-    suggest = "pass" if not reasons else "fail"
+    suggest = "fail" if (not has_progress_file or reasons) else "pass"
     
     return {
         "commits_not_on_main": commits,
@@ -204,7 +236,6 @@ def render_md(item: str, result: Dict[str, Any]) -> str:
     lines.append("> This is a suggestion. The grade is confirmed with `workstage <item> grade`.")
     lines.append("")
     
-    # Commits
     lines.append("## Commits not on main")
     commits = result["commits_not_on_main"]
     if commits:
@@ -214,7 +245,6 @@ def render_md(item: str, result: Dict[str, Any]) -> str:
         lines.append("(none)")
     lines.append("")
     
-    # Uncommitted
     lines.append("## Uncommitted files")
     uncommitted_files = result["uncommitted"]
     if uncommitted_files:
@@ -224,7 +254,6 @@ def render_md(item: str, result: Dict[str, Any]) -> str:
         lines.append("(none)")
     lines.append("")
     
-    # Scope
     lines.append("## Scope check")
     scope = result["scope"]
     if scope["ok"]:
@@ -235,7 +264,6 @@ def render_md(item: str, result: Dict[str, Any]) -> str:
             lines.append(f"- {f}")
     lines.append("")
     
-    # Done rows - branch
     lines.append("## Checklist verification (branch)")
     checked_branch = result["checked_branch"]
     lines.append(f"Verified: {checked_branch['verified']}")
@@ -247,7 +275,6 @@ def render_md(item: str, result: Dict[str, Any]) -> str:
         lines.append("All verified")
     lines.append("")
     
-    # Done rows - base
     lines.append("## Checklist verification (base)")
     checked_base = result["checked_base"]
     lines.append(f"Verified: {checked_base['verified']}")
@@ -259,7 +286,6 @@ def render_md(item: str, result: Dict[str, Any]) -> str:
         lines.append("All verified")
     lines.append("")
     
-    # Reasons
     if result["reasons"]:
         lines.append("## Reasons for fail")
         for r in result["reasons"]:

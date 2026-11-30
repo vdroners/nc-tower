@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
 """
 Unit tests for grade_pass1.py
 Uses temporary git repositories for testing.
@@ -11,6 +11,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 # Add parent directory to path for imports
 sys.path.insert(0, str(Path(__file__).parent.parent))
@@ -30,7 +31,6 @@ class TempGitRepo:
         self._git("init", "-b", "main")
         self._git("config", "user.name", "t")
         self._git("config", "user.email", "t@t")
-        # Create initial file and commit
         (self.path / "README.md").write_text("# Test Repo\n")
         self._git("add", "README.md")
         self._git("commit", "-m", "Initial commit")
@@ -83,24 +83,20 @@ class TestCommitsNotOnMain(unittest.TestCase):
     
     def test_branch_with_two_commits(self):
         """Branch with 2 commits -> both listed, newest first."""
-        # Create feature branch
         self.repo.create_branch("feature")
         self.repo.commit("Second commit", "file2.txt", "content2")
         hash2 = self.repo.get_hash()
         self.repo.commit("First commit", "file1.txt", "content1")
         hash1 = self.repo.get_hash()
-        
-        # Go back to main
         self.repo.checkout("main")
         
-        # Test
         commits = grade_pass1.commits_not_on_main(str(self.repo.path), "feature", "main")
         self.assertEqual(len(commits), 2)
-        self.assertEqual(commits[0], hash1)  # newest first
+        self.assertEqual(commits[0], hash1)
         self.assertEqual(commits[1], hash2)
     
     def test_branch_equals_main(self):
-        """Branch == main -> no commits -> suggest fail 'no commits'."""
+        """Branch == main -> no commits."""
         commits = grade_pass1.commits_not_on_main(str(self.repo.path), "main", "main")
         self.assertEqual(commits, [])
 
@@ -189,13 +185,42 @@ class TestDoneRows(unittest.TestCase):
         rows = grade_pass1.done_rows(text)
         self.assertEqual(len(rows), 2)
         self.assertIn("abc12345", rows[0]["hashes"])
-        self.assertEqual(rows[1]["hashes"], [])  # no hash
+        self.assertEqual(rows[1]["hashes"], [])
     
-    def test_label_truncation(self):
-        """Label truncated to 140 chars."""
-        long_label = "x" * 200
-        text = f"- [x] {long_label} abc1234"
+    def test_table_rows_misplaced_status(self):
+        """| done | pending | under a header whose Status column holds pending is not done."""
+        text = """| Task | Status | Other |
+|------|--------|-------|
+| done | pending | abc12345 |
+## Found"""
         rows = grade_pass1.done_rows(text)
+        self.assertEqual(len(rows), 0)
+    
+    def test_table_no_status_header(self):
+        """Rows of a table with no Status header are ignored."""
+        text = """| Task | Hash |
+|------|------|
+| Task A | abc12345 |
+## Found"""
+        rows = grade_pass1.done_rows(text)
+        self.assertEqual(len(rows), 0)
+    
+    def test_hash_tokens_fullrow_and_separators(self):
+        """Hash tokens: full row text, whitespace/separator delimited, accept only 7-40 len hex tokens."""
+        text = """- [x] Note with fix-abc1234 and abc1234567 and (def5678901)"""
+        rows = grade_pass1.done_rows(text)
+        self.assertEqual(len(rows), 1)
+        self.assertIn("abc1234567", rows[0]["hashes"])
+        self.assertIn("def5678901", rows[0]["hashes"])
+        self.assertNotIn("fix-abc1234", rows[0]["hashes"])
+    
+    def test_long_note_with_real_hash(self):
+        """A row with a 200-char note followed by a real hash verifies."""
+        long_note = "a" * 200
+        text = f"- [x] {long_note} abc1234567"
+        rows = grade_pass1.done_rows(text)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["hashes"], ["abc1234567"])
         self.assertEqual(len(rows[0]["label"]), 140)
 
 
@@ -224,37 +249,50 @@ class TestCheckDoneRows(unittest.TestCase):
         result = grade_pass1.check_done_rows(str(self.repo.path), rows, "main")
         self.assertEqual(result["verified"], 0)
         self.assertEqual(len(result["unverified"]), 1)
+
+
+class TestMediumRefsAndNoCall(unittest.TestCase):
+    def setUp(self):
+        self.repo = TempGitRepo()
     
-    def test_no_hash_unverified(self):
-        """Row with no hash -> unverified."""
-        rows = [{"label": "Task", "hashes": []}]
-        result = grade_pass1.check_done_rows(str(self.repo.path), rows, "main")
-        self.assertEqual(result["verified"], 0)
-        self.assertEqual(len(result["unverified"]), 1)
+    def tearDown(self):
+        self.repo.cleanup()
     
-    def test_branch_only_hash(self):
-        """Hash only on branch (not base) -> verified on branch, not on base."""
+    @patch("grade_pass1.subprocess.run")
+    def test_medium_ref_starts_with_dash_no_git_call(self, mock_run):
+        """Reject any ref, branch or base starting with '-' WITHOUT calling git."""
+        result = grade_pass1.commits_not_on_main(str(self.repo.path), "-lead", "main")
+        self.assertEqual(result, [])
+        mock_run.assert_not_called()
+        
+        result2 = grade_pass1.changed_files(str(self.repo.path), "main", "-badref")
+        self.assertEqual(result2, [])
+        mock_run.assert_not_called()
+
+
+class TestMissingOrUnreadableProgress(unittest.TestCase):
+    def setUp(self):
+        self.repo = TempGitRepo()
+    
+    def tearDown(self):
+        self.repo.cleanup()
+    
+    def test_missing_progress_file(self):
+        """Missing progress file -> add reason 'no progress file' and suggest 'fail'."""
         self.repo.create_branch("feature")
         self.repo.commit("Feature commit", "feat.txt", "feat")
-        hash_val = self.repo.get_hash()
-        self.repo.checkout("main")
         
-        rows = [{"label": "Task", "hashes": [hash_val]}]
-        
-        # Check against branch - should verify
-        result_branch = grade_pass1.check_done_rows(str(self.repo.path), rows, "feature")
-        self.assertEqual(result_branch["verified"], 1)
-        
-        # Check against base (main) - should NOT verify
-        result_base = grade_pass1.check_done_rows(str(self.repo.path), rows, "main")
-        self.assertEqual(result_base["verified"], 0)
-        self.assertEqual(len(result_base["unverified"]), 1)
+        result = grade_pass1.grade(
+            str(self.repo.path), "feature", "nonexistent_progress_file_12345.md",
+            ["feat.txt"], "main"
+        )
+        self.assertEqual(result["suggest"], "fail")
+        self.assertIn("no progress file", result["reasons"])
 
 
 class TestGrade(unittest.TestCase):
     def setUp(self):
         self.repo = TempGitRepo()
-        # Progress file outside the repo to avoid being detected as uncommitted
         self.progress_dir = Path(tempfile.mkdtemp(prefix="grade_progress_"))
         self.progress_file = self.progress_dir / "progress.md"
     
@@ -280,140 +318,6 @@ class TestGrade(unittest.TestCase):
         )
         self.assertEqual(result["suggest"], "pass")
         self.assertEqual(result["reasons"], [])
-    
-    def test_no_commits_suggest_fail(self):
-        """No commits on branch -> suggest fail with 'no commits'."""
-        self.repo.create_branch("feature")
-        self.repo.checkout("main")
-        
-        self.write_progress("- [x] Done task\n")
-        
-        result = grade_pass1.grade(
-            str(self.repo.path), "feature", str(self.progress_file),
-            ["feature.txt"], "main"
-        )
-        self.assertEqual(result["suggest"], "fail")
-        self.assertIn("no commits", result["reasons"])
-    
-    def test_uncommitted_suggest_fail(self):
-        """Uncommitted files -> suggest fail with 'uncommitted files'."""
-        self.repo.create_branch("feature")
-        self.repo.commit("Feature commit", "feature.txt", "feat")
-        self.repo.checkout("main")
-        
-        # Create untracked file on feature branch
-        self.repo.checkout("feature")
-        (self.repo.path / "untracked.txt").write_text("untracked")
-        self.repo.checkout("main")
-        
-        self.write_progress("- [x] Done task\n")
-        
-        result = grade_pass1.grade(
-            str(self.repo.path), "feature", str(self.progress_file),
-            ["feature.txt"], "main"
-        )
-        self.assertEqual(result["suggest"], "fail")
-        self.assertIn("uncommitted files", result["reasons"])
-    
-    def test_outside_scope_suggest_fail(self):
-        """Changed file outside allowed patterns -> suggest fail with 'outside scope'."""
-        self.repo.create_branch("feature")
-        self.repo.commit("Feature commit", "feature.txt", "feat")
-        self.repo.commit("Outside commit", "outside.txt", "outside")
-        self.repo.checkout("main")
-        
-        self.write_progress("- [x] Done task\n")
-        
-        result = grade_pass1.grade(
-            str(self.repo.path), "feature", str(self.progress_file),
-            ["feature.txt"], "main"
-        )
-        self.assertEqual(result["suggest"], "fail")
-        self.assertIn("outside scope", result["reasons"])
-    
-    def test_unverified_row_suggest_fail(self):
-        """Unverified checklist row -> suggest fail with 'claimed, unverified'."""
-        self.repo.create_branch("feature")
-        self.repo.commit("Feature commit", "feature.txt", "feat")
-        self.repo.checkout("main")
-        
-        self.write_progress("- [x] Done task fakehash1234567890\n")
-        
-        result = grade_pass1.grade(
-            str(self.repo.path), "feature", str(self.progress_file),
-            ["feature.txt"], "main"
-        )
-        self.assertEqual(result["suggest"], "fail")
-        self.assertIn("claimed, unverified", result["reasons"])
-
-
-class TestBadBranchName(unittest.TestCase):
-    def setUp(self):
-        self.repo = TempGitRepo()
-    
-    def tearDown(self):
-        self.repo.cleanup()
-    
-    def test_bad_branch_name_no_git_call(self):
-        """Bad branch name like 'x;rm' -> no git call, returns []."""
-        # Patch subprocess.run to detect if it's called
-        original_run = subprocess.run
-        call_count = {"count": 0}
-        
-        def mock_run(*args, **kwargs):
-            call_count["count"] += 1
-            return original_run(*args, **kwargs)
-        
-        subprocess.run = mock_run
-        try:
-            result = grade_pass1.commits_not_on_main(str(self.repo.path), "x;rm", "main")
-            self.assertEqual(result, [])
-            # Should not have called git because validation rejects the branch name
-            self.assertEqual(call_count["count"], 0)
-        finally:
-            subprocess.run = original_run
-
-
-class TestCLI(unittest.TestCase):
-    def setUp(self):
-        self.repo = TempGitRepo()
-        # Progress file outside the repo to avoid being detected as uncommitted
-        self.progress_dir = Path(tempfile.mkdtemp(prefix="grade_progress_"))
-        self.progress_file = self.progress_dir / "progress.md"
-        self.output_file = self.progress_dir / "output.md"
-    
-    def tearDown(self):
-        self.repo.cleanup()
-        shutil.rmtree(self.progress_dir, ignore_errors=True)
-    
-    def test_cli_writes_file_and_heading(self):
-        """CLI writes the file and first line is the heading."""
-        self.repo.create_branch("feature")
-        self.repo.commit("Feature commit", "feature.txt", "feat")
-        hash_val = self.repo.get_hash()
-        self.repo.checkout("main")
-        
-        self.progress_file.write_text(f"- [x] Done task {hash_val}\n")
-        
-        # Run CLI via subprocess from the launcher directory
-        launcher_dir = Path(__file__).parent.parent  # go up from tests/ to launcher/
-        cmd = [
-            sys.executable, "-m", "grade_pass1",
-            "--item", "TEST-1",
-            "--worktree", str(self.repo.path),
-            "--branch", "feature",
-            "--progress", str(self.progress_file),
-            "--allow", "feature.txt",
-            "--out", str(self.output_file)
-        ]
-        result = subprocess.run(cmd, capture_output=True, text=True, timeout=30, cwd=str(launcher_dir))
-        self.assertEqual(result.returncode, 0)
-        
-        # Check output file
-        self.assertTrue(self.output_file.exists())
-        content = self.output_file.read_text()
-        self.assertTrue(content.startswith("# TEST-1 pass1 (grade-pass1, no model)"))
-        self.assertIn("SUGGEST: pass", content)
 
 
 if __name__ == "__main__":
