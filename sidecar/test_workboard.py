@@ -688,5 +688,327 @@ class TestWorkboardBF4Fixes(unittest.TestCase):
         self.assertEqual(res["data"]["collector"], "[MASKED]")
 
 
+class TestWorkboardBF5Regression(unittest.TestCase):
+    """Regression tests for BF5-2: ensure fix-round-4 tests stay green."""
+
+    def setUp(self):
+        self.tmp_dir = tempfile.TemporaryDirectory()
+        self.state_dir = Path(self.tmp_dir.name)
+        self.board_path = self.state_dir / "workboard.json"
+
+    def tearDown(self):
+        self.tmp_dir.cleanup()
+
+    # --- BF4-1 regression tests ---
+
+    def test_bf4_tails_data_equals_a32_slash_b20(self):
+        # Data = + A*32 + / + B*20 + end -> Data [MASKED] end
+        run = "=" + "A" * 32 + "/" + "B" * 20
+        payload = {"schema": 1, "generated_at": "2026-11-29T12:00:00Z", "collector": "Data " + run + " end"}
+        self.board_path.write_text(json.dumps(payload))
+        res = load_workboard(self.board_path)
+        self.assertEqual(res["data"]["collector"], "Data [MASKED] end")
+
+    def test_bf4_tails_data_ab1_c27_dash_d20_slash_e20(self):
+        # Data Ab1 + C*27 + - + D*20 + / + E*20 + end -> Data [MASKED] end
+        run = "Ab1" + "C" * 27 + "-" + "D" * 20 + "/" + "E" * 20
+        payload = {"schema": 1, "generated_at": "2026-11-29T12:00:00Z", "collector": "Data " + run + " end"}
+        self.board_path.write_text(json.dumps(payload))
+        res = load_workboard(self.board_path)
+        self.assertEqual(res["data"]["collector"], "Data [MASKED] end")
+
+    def test_bf4_tails_revc1_long_token_no_tail_left(self):
+        # revc1-AbCdEfGhIjKlMnOpQrStUvWxYz0123456789/abcdefghijabcdefghij -> no abcdefghij left
+        run = "revc1-AbCdEfGhIjKlMnOpQrStUvWxYz0123456789/abcdefghijabcdefghij"
+        payload = {"schema": 1, "generated_at": "2026-11-29T12:00:00Z", "collector": run}
+        self.board_path.write_text(json.dumps(payload))
+        res = load_workboard(self.board_path)
+        self.assertEqual(res["data"]["collector"], "[MASKED]")
+        self.assertNotIn("abcdefghij", res["data"]["collector"])
+
+    # --- BF4-2 regression tests ---
+
+    def test_bf4_overmask_editing_preflight_item2_unchanged(self):
+        # Editing src/components/PreflightChecklistPanel/Item2.vue is masked today -> unchanged
+        path = "Editing src/components/PreflightChecklistPanel/Item2.vue"
+        payload = {"schema": 1, "generated_at": "2026-11-29T12:00:00Z", "collector": path}
+        self.board_path.write_text(json.dumps(payload))
+        res = load_workboard(self.board_path)
+        self.assertEqual(res["data"]["collector"], path)
+
+    def test_bf4_overmask_apps_nc_gcs_preflight_unchanged(self):
+        # apps/nc_gcs/src/components/PreflightChecklist.vue unchanged
+        path = "apps/nc_gcs/src/components/PreflightChecklist.vue"
+        payload = {"schema": 1, "generated_at": "2026-11-29T12:00:00Z", "collector": path}
+        self.board_path.write_text(json.dumps(payload))
+        res = load_workboard(self.board_path)
+        self.assertEqual(res["data"]["collector"], path)
+
+    def test_bf4_overmask_40char_with_one_slash_upper_digit_masked(self):
+        # 40+ run with one '/', uppercase and a digit (e.g. AbC1*10 + /x) is still masked
+        run = ("AbC1" * 10) + "/x"  # 40 chars + 2 = 42 chars
+        payload = {"schema": 1, "generated_at": "2026-11-29T12:00:00Z", "collector": run}
+        self.board_path.write_text(json.dumps(payload))
+        res = load_workboard(self.board_path)
+        self.assertEqual(res["data"]["collector"], "[MASKED]")
+
+    # --- BF4-3 regression tests ---
+
+    def test_bf4_slug_run2_unchanged(self):
+        # revc1-composer-w5-signed-checklist-amend-void Run 2
+        slug = "revc1-composer-w5-signed-checklist-amend-void Run 2"
+        payload = {"schema": 1, "generated_at": "2026-11-29T12:00:00Z", "collector": slug}
+        self.board_path.write_text(json.dumps(payload))
+        res = load_workboard(self.board_path)
+        self.assertEqual(res["data"]["collector"], slug)
+
+    def test_bf4_slug_fix_needed_unchanged(self):
+        # same id + FIX NEEDED
+        slug = "revc1-composer-w5-signed-checklist-amend-void FIX NEEDED"
+        payload = {"schema": 1, "generated_at": "2026-11-29T12:00:00Z", "collector": slug}
+        self.board_path.write_text(json.dumps(payload))
+        res = load_workboard(self.board_path)
+        self.assertEqual(res["data"]["collector"], slug)
+
+    def test_bf4_lowercase_path_unchanged(self):
+        # src/components/preflightchecklistpanel/overview unchanged
+        path = "src/components/preflightchecklistpanel/overview"
+        payload = {"schema": 1, "generated_at": "2026-11-29T12:00:00Z", "collector": path}
+        self.board_path.write_text(json.dumps(payload))
+        res = load_workboard(self.board_path)
+        self.assertEqual(res["data"]["collector"], path)
+
+    def test_bf4_a41_masked(self):
+        # a*41 masked
+        run = "a" * 41
+        payload = {"schema": 1, "generated_at": "2026-11-29T12:00:00Z", "collector": run}
+        self.board_path.write_text(json.dumps(payload))
+        res = load_workboard(self.board_path)
+        self.assertEqual(res["data"]["collector"], "[MASKED]")
+
+    def test_bf4_40char_lowercase_hex_in_commit_kept(self):
+        # 40-char lowercase hex in field 'commit' kept
+        payload = {
+            "schema": 1,
+            "generated_at": "2026-11-29T12:00:00Z",
+            "items": [{"id": "job-1", "checklist": [{"label": "step", "state": "done", "commit": "a" * 40}]}]
+        }
+        self.board_path.write_text(json.dumps(payload))
+        res = load_workboard(self.board_path)
+        self.assertEqual(res["data"]["items"][0]["checklist"][0]["commit"], "a" * 40)
+
+
+class TestWorkboardBF5Fixes(unittest.TestCase):
+    """Tests for BF5-1: key-prefix tails in mask_secrets."""
+
+    def setUp(self):
+        self.tmp_dir = tempfile.TemporaryDirectory()
+        self.state_dir = Path(self.tmp_dir.name)
+        self.board_path = self.state_dir / "workboard.json"
+
+    def tearDown(self):
+        self.tmp_dir.cleanup()
+
+    # --- BF5-1: Simple patterns with tails ---
+
+    def test_bf5_sk_fake_slash_b20_masked(self):
+        # sk-FAKE/ + B*20 -> [MASKED]
+        secret = "sk-FAKE/" + "B" * 20
+        payload = {"schema": 1, "generated_at": "2026-11-29T12:00:00Z", "collector": secret}
+        self.board_path.write_text(json.dumps(payload))
+        res = load_workboard(self.board_path)
+        self.assertEqual(res["data"]["collector"], "[MASKED]")
+
+    def test_bf5_sk_fake_plus_qwerty_masked(self):
+        # sk-FAKE+QWERTYUIOPASDFGHJKLZ -> [MASKED]
+        secret = "sk-FAKE+QWERTYUIOPASDFGHJKLZ"
+        payload = {"schema": 1, "generated_at": "2026-11-29T12:00:00Z", "collector": secret}
+        self.board_path.write_text(json.dumps(payload))
+        res = load_workboard(self.board_path)
+        self.assertEqual(res["data"]["collector"], "[MASKED]")
+
+    def test_bf5_aiza_a20_slash_b20_masked(self):
+        # AIza + A*20 + / + B*20 -> [MASKED]
+        secret = "AIza" + "A" * 20 + "/" + "B" * 20
+        payload = {"schema": 1, "generated_at": "2026-11-29T12:00:00Z", "collector": secret}
+        self.board_path.write_text(json.dumps(payload))
+        res = load_workboard(self.board_path)
+        self.assertEqual(res["data"]["collector"], "[MASKED]")
+
+    def test_bf5_ghp_fake_fake_slash_c16_masked(self):
+        # ghp_FAKEFAKE/ + C*16 -> [MASKED]
+        secret = "ghp_FAKEFAKE/" + "C" * 16
+        payload = {"schema": 1, "generated_at": "2026-11-29T12:00:00Z", "collector": secret}
+        self.board_path.write_text(json.dumps(payload))
+        res = load_workboard(self.board_path)
+        self.assertEqual(res["data"]["collector"], "[MASKED]")
+
+    def test_bf5_b31_equals_a32_masked(self):
+        # B*31 + =_ + A*32 -> [MASKED]
+        secret = "B" * 31 + "=_" + "A" * 32
+        payload = {"schema": 1, "generated_at": "2026-11-29T12:00:00Z", "collector": secret}
+        self.board_path.write_text(json.dumps(payload))
+        res = load_workboard(self.board_path)
+        self.assertEqual(res["data"]["collector"], "[MASKED]")
+
+    def test_bf5_bearer_fake_slash_z20_masked(self):
+        # Bearer FAKE/ + Z*20 -> [MASKED]
+        secret = "Bearer FAKE/" + "Z" * 20
+        payload = {"schema": 1, "generated_at": "2026-11-29T12:00:00Z", "collector": secret}
+        self.board_path.write_text(json.dumps(payload))
+        res = load_workboard(self.board_path)
+        self.assertEqual(res["data"]["collector"], "[MASKED]")
+
+
+class TestWorkboardBF6Fixes(unittest.TestCase):
+    """Tests for BF6-1, BF6-2, BF6-4 fixes."""
+
+    def setUp(self):
+        self.tmp_dir = tempfile.TemporaryDirectory()
+        self.state_dir = Path(self.tmp_dir.name)
+        self.board_path = self.state_dir / "workboard.json"
+
+    def tearDown(self):
+        self.tmp_dir.cleanup()
+
+    # Trap 0 / Trap 1 / Trap 2 / Trap 4 tests
+
+    def test_bf6_word_boundary_survives(self):
+        for s in [
+            "risk-assessment",
+            "task-sk-board",
+            "desk-lamp",
+            "disk-usage-report",
+            "revc1-composer-w5-signed-checklist-amend-void Run 2",
+        ]:
+            payload = {"schema": 1, "generated_at": "2026-11-29T12:00:00Z", "collector": s}
+            self.board_path.write_text(json.dumps(payload))
+            res = load_workboard(self.board_path)
+            self.assertEqual(res["data"]["collector"], s, f"Word boundary violated for: {s}")
+
+    def test_bf6_short_keys_and_joins(self):
+        cases = [
+            ("sk-abc/" + "B" * 20, "[MASKED]"),
+            ("sk-/" + "QWERTYUIOPASDFGHJKLZ", "[MASKED]"),
+            ("sk-+" + "QWERTYUIOPASDFGHJKLZ", "[MASKED]"),
+            ("sk-=/" + "QWERTYUIOPASDFGHJKLZ", "[MASKED]"),
+            ("xai-ab+" + "C" * 20, "[MASKED]"),
+            ("AIza" + "A" * 19 + "/" + "B" * 20, "[MASKED]"),
+            ("ghp_FAKEFAK/" + "C" * 16, "[MASKED]"),
+            ("ghp_-/" + "C" * 8, "[MASKED]"),
+            ("nvapi-" + "N" * 7 + "/" + "D" * 20, "[MASKED]"),
+            ("AIza/QWERTYUI", "[MASKED]"),
+            ("AIza_QWERTYUI", "[MASKED]"),
+            ("BearerFAKE/" + "Z" * 20, "[MASKED]"),
+            ("two sk-FAKE1/" + "Q" * 12 + " and xai-Z9/" + "R" * 12, "two [MASKED] and [MASKED]"),
+            ("xai-Z9/" + "R" * 12, "[MASKED]"),
+            ("sk-A+" + "B" * 16, "[MASKED]"),
+            ("sk-ab", "sk-ab"),  # bare prefix with 1-3 chars and nothing joined stays
+        ]
+        for val, expected in cases:
+            payload = {"schema": 1, "generated_at": "2026-11-29T12:00:00Z", "collector": val}
+            self.board_path.write_text(json.dumps(payload))
+            res = load_workboard(self.board_path)
+            self.assertEqual(res["data"]["collector"], expected, f"Failed for val: {val}")
+
+    def test_bf6_needs_sarge_allowlist_and_validation(self):
+        payload = {
+            "schema": 1,
+            "generated_at": "2026-11-29T12:00:00Z",
+            "needs_sarge": [
+                {
+                    "id": "n1",
+                    "question": "q",
+                    "asked_at": "t1",
+                    "answered_at": "t2",
+                    "answer": "a",
+                    "source": "s",
+                    "options": ["opt1"],
+                    "item": "item1",
+                    "rec": "rec1",
+                    "type": "ask",
+                    "withdrawn_at": "t3",
+                    "withdraw_reason": "r1",
+                    "via": "board",
+                    "option_index": 0,
+                    "unknown_field": "drop",
+                },
+                {
+                    "id": "n2",
+                    "type": "invalid_type",
+                    "via": "invalid_via",
+                    "option_index": {"not": "int"},
+                },
+            ],
+        }
+        self.board_path.write_text(json.dumps(payload))
+        res = load_workboard(self.board_path)
+        self.assertTrue(res["ok"])
+        ns = res["data"]["needs_sarge"]
+        self.assertEqual(ns[0]["item"], "item1")
+        self.assertEqual(ns[0]["rec"], "rec1")
+        self.assertEqual(ns[0]["type"], "ask")
+        self.assertEqual(ns[0]["withdrawn_at"], "t3")
+        self.assertEqual(ns[0]["withdraw_reason"], "r1")
+        self.assertEqual(ns[0]["via"], "board")
+        self.assertEqual(ns[0]["option_index"], 0)
+        self.assertNotIn("unknown_field", ns[0])
+
+        # invalid type/via dropped
+        self.assertNotIn("type", ns[1])
+        self.assertNotIn("via", ns[1])
+        self.assertNotIn("option_index", ns[1])
+
+
+class TestPrefixLeadChars(unittest.TestCase):
+    """Regression tests for /, + and = immediately before key prefixes."""
+
+    PREFIXES = ("sk-", "xai-", "ghp_", "gho_", "AIza", "nvapi-")
+
+    def mask(self, value):
+        from workboard import mask_secrets
+
+        return mask_secrets(value, "collector")
+
+    def test_long_and_short_secrets_with_each_lead_and_embedding(self):
+        for lead, prefix in ((lead, prefix) for lead in ("/", "+", "=")
+                             for prefix in self.PREFIXES):
+            bodies = (
+                (prefix + "F" * 32 + "/" + "B" * 20, "B"),
+                (prefix + "abc/" + "C" * 20, "C"),
+            )
+            for body, tail in bodies:
+                for secret in (lead + body, "see " + lead + body + " now",
+                               "token=" + lead + body):
+                    with self.subTest(lead=lead, prefix=prefix, secret=secret):
+                        masked = self.mask(secret)
+                        self.assertIn("[MASKED]", masked)
+                        self.assertNotIn(tail, masked)
+
+    def test_reviewer_probes(self):
+        for secret, tail in (
+            ("token=/sk-/" + "Q" * 31, "Q"),
+            ("/xai-Z9/" + "R" * 12, "R"),
+            ("https://example.test/sk-abc/" + "B" * 8, "B"),
+        ):
+            with self.subTest(secret=secret):
+                masked = self.mask(secret)
+                self.assertIn("[MASKED]", masked)
+                self.assertNotIn(tail, masked)
+
+    def test_non_boundaries_and_words_stay_unchanged(self):
+        for lead, prefix in ((lead, prefix) for lead in ("_", "-", "a")
+                             for prefix in self.PREFIXES):
+            secret = lead + prefix + "a/" + "B" * 20
+            with self.subTest(lead=lead, prefix=prefix):
+                self.assertEqual(self.mask(secret), secret)
+
+        for word in ("task-sk-board", "risk-assessment", "desk-lamp",
+                     "disk-usage-report", "flask-server", "whisk-broom",
+                     "relaxai-bot", "anvapi-documentation"):
+            with self.subTest(word=word):
+                self.assertEqual(self.mask(word), word)
+
+
 if __name__ == "__main__":
     unittest.main()
