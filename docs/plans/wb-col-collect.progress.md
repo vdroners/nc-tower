@@ -1,7 +1,7 @@
 # wb-col-collect progress
 STARTED 2026-11-30T15:06:44-08:00  CAP 80
 - [x] COL-1 — done — 0fbfe72 — turns≈24
-- [x] COL-2 — done — pending — turns≈25
+- [x] COL-2 — done — 50c7d86 — turns≈25
 ## Found, not fixed
 - none
 STATUS: DONE
