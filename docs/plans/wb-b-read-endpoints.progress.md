@@ -50,5 +50,13 @@ Branch: feat/wb-b-read-endpoints · Base: main 94f6746
   - Command: `python3 -m unittest sidecar/test_workboard.py sidecar/test_parity.py sidecar/test_inventory.py`
   - Result: Ran 83 tests, OK (0 failures, 0 errors). (Added 12 new tests in `TestWorkboardBF4Fixes`.)
 
+## Fix round 5
+- [x] BF5-1 6393cd9 — key-prefix tails in mask_secrets: collect simple patterns as spans, merge with opaque spans allowing gaps of [+/=_-], grow over adjacent alnum chars
+- [x] BF5-2 32b305c — regression tests for fix-round-4 (11 tests: BF4-1 tails, BF4-2 over-mask, BF4-3 slug/path/commit)
+- [x] BF5-3 — progress file updated with this section
+- Test command & results:
+  - Command: `python3 -m unittest sidecar/test_workboard.py sidecar/test_parity.py sidecar/test_inventory.py`
+  - Result: Ran 100 tests, OK (0 failures, 0 errors). (Added 6 BF5-1 tests + 11 BF4 regression tests.)
+
 ## Found, not fixed
 - None
