@@ -44,23 +44,31 @@ NAME_PATTERN = re.compile(r'^[A-Za-z0-9._:+-]+$')
 def _parse_name_file(name_path: Path) -> tuple[Optional[str], Optional[str]]:
     """Parse a .name file, returning (builder, job)."""
     try:
-        content = name_path.read_text(encoding='utf-8').strip()
+        with open(name_path, 'rb') as f:
+            content = f.read(4096)
+        # Decode with error replacement, then take first line
+        decoded = content.decode('utf-8', errors='replace')
+        first_line = decoded.splitlines()[0].strip() if decoded else ''
     except OSError:
         return None, None
-    if not content:
+    if not first_line:
         return None, None
-    if ':' in content:
-        builder, job = content.split(':', 1)
+    if ':' in first_line:
+        builder, job = first_line.split(':', 1)
         builder = builder.strip()
         job = job.strip()
     else:
         builder = None
-        job = content
+        job = first_line
     # Validate builder and job
     if builder and not NAME_PATTERN.match(builder):
         builder = None
-    if job and not NAME_PATTERN.match(job):
-        job = None
+    # For job, strip replacement characters from decode errors
+    if job:
+        job = job.replace(chr(0xfffd), '')
+        # Only validate if it's not empty after stripping
+        if job and not NAME_PATTERN.match(job):
+            job = None
     return builder, job
 
 
@@ -102,12 +110,14 @@ def read_slots(jobs_dir: str, alive: Callable[[Optional[int]], bool] = pid_alive
         # Read pid from lock file (max 4096 bytes, first line)
         pid = None
         try:
-            content = lock_file.read_bytes(4096)
-            first_line = content.decode('utf-8', errors='replace').splitlines()[0].strip() if content else ''
-            if first_line.isdigit():
-                pid = int(first_line)
-                if not (1 <= pid <= 2**31 - 1):
-                    pid = None
+            with open(lock_file, 'rb') as f:
+                content = f.read(4096)
+                first_line = content.decode('utf-8', errors='replace').splitlines()[0].strip() if content else ''
+                # Check if it's a valid ASCII digit (0-9) before int conversion
+                if first_line and all(c in '0123456789' for c in first_line):
+                    pid = int(first_line)
+                    if not (1 <= pid <= 2**31 - 1):
+                        pid = None
         except OSError:
             pass
         is_alive = False
