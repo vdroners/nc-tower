@@ -102,10 +102,9 @@ for ($i = 0; $i < 9; $i++) {
 	WorkboardCommandRateLimit::allow('dave', 3000);
 }
 $key = 'nc_tower_wb_cmd_' . hash('sha256', 'dave');
-$raceStore = $store[$key];
-$raceFetch = static function (string $k, bool &$ok) use ($raceStore): mixed {
-	$ok = true;
-	return $raceStore; // both requests observe the same 9 hits
+$raceFetch = static function (string $k, bool &$ok) use (&$store): mixed {
+	$ok = array_key_exists($k, $store);
+	return $ok ? $store[$k] : false; // live fetch: each call sees latest state
 };
 $interleaved = true;
 $storeFn = static function (string $k, array $value, int $ttl) use (&$store, &$interleaved): bool {
