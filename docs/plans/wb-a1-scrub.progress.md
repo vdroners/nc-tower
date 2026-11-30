@@ -5,7 +5,7 @@ STARTED 2026-11-30T01:12:00-08:00  CAP 80
 - [x] A1-3 — done — 180dd15 — turns≈1
 - [x] A1F-1 — done — df098ae — turns≈5
 - [x] A1F-2 — done — df098ae — turns≈5
-- [ ] A1F-3 — pending
+- [x] A1F-3 — done — 7cbef8c — turns≈1
 feat/wb-a1-scrub · Base: main b298b2b
 
 ## Found, not fixed
@@ -36,4 +36,4 @@ Fixed all gate findings from reviews/wb-a1-scrub.c1.md:
 Tests: `python3 -m unittest tools.workboard.tests.test_scrub` — 11 tests passed.
 Syntax check: `python3 -W error::SyntaxWarning -c "import sys; sys.path.insert(0,'tools/workboard'); import scrub"` — passes.
 
-STATUS: IN_PROGRESS
+STATUS: DONE
