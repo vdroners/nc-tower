@@ -169,25 +169,39 @@ export function assess(data) {
 	const warns = activeWarnings
 		|| recent.filter((row) => String(row.status || '').toLowerCase() === 'warn')
 	const formatMonitors = (rows) => {
-		const counts = {}
+		// The sidecar already dedupes to one row per monitor, so the headline
+		// counts unique monitors. Repeats belong in the detail as ×N next to the
+		// newest text — "102 ops warnings" for one stale base station is noise.
+		const byMonitor = new Map()
 		for (const row of rows) {
 			const key = row.monitor || row.name || '?'
-			counts[key] = (counts[key] || 0) + (Number(row.count) || 1)
+			const seen = byMonitor.get(key)
+			if (seen) {
+				seen.count += Number(row.count) || 1
+				if (row.detail) seen.detail = row.detail
+				continue
+			}
+			byMonitor.set(key, { count: Number(row.count) || 1, detail: row.detail || '' })
 		}
-		return Object.entries(counts)
-			.map(([name, count]) => (count > 1 ? `${name} ×${count}` : name))
-			.slice(0, 8)
-			.join(', ')
+		const entries = [...byMonitor.entries()].slice(0, 8)
+		return {
+			unique: byMonitor.size,
+			text: entries
+				.map(([name, info]) => {
+					const times = info.count > 1 ? ` ×${info.count}` : ''
+					const detail = info.detail ? ` — ${info.detail}` : ''
+					return `${name}${times}${detail}`
+				})
+				.join(', '),
+		}
 	}
 	if (critical.length) {
-		const n = critical.reduce((sum, row) => sum + (Number(row.count) || 1), 0)
-		add(CRIT, `${n} critical ops alert${n > 1 ? 's' : ''}`,
-			formatMonitors(critical), 'inbox')
+		const { unique, text } = formatMonitors(critical)
+		add(CRIT, `${unique} critical ops alert${unique > 1 ? 's' : ''}`, text, 'inbox')
 	}
 	if (warns.length) {
-		const n = warns.reduce((sum, row) => sum + (Number(row.count) || 1), 0)
-		add(WARN, `${n} ops warning${n > 1 ? 's' : ''}`,
-			formatMonitors(warns), 'inbox')
+		const { unique, text } = formatMonitors(warns)
+		add(WARN, `${unique} ops warning${unique > 1 ? 's' : ''}`, text, 'inbox')
 	}
 	const backup = data.inbox?.backup
 	if (backup && backup.stale) {
