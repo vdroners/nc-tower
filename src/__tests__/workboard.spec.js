@@ -6,6 +6,7 @@ import {
 	toRow,
 	buildSections,
 	headerInfo,
+	freetierInfo,
 	checklistRowState,
 	commitUrl,
 } from '../services/workboard.js'
@@ -547,6 +548,170 @@ describe('headerInfo', () => {
 		expect(info.problemCount).toBe(1)
 		expect(ids(buildSections(wrapped, NOW).problems)).toEqual(['w5-signed-checklist-amend-void'])
 	})
+
+	/**
+	 * One lane row. enabled defaults on. trial defaults off.
+	 *
+	 * @param {string} id
+	 * @param {string} status
+	 * @param {object} [extra]
+	 * @return {object}
+	 */
+	function lane(id, status, extra = {}) {
+		return {
+			id,
+			status,
+			enabled: true,
+			trial: false,
+			...extra,
+		}
+	}
+
+	it('reads a full freetier object into header chips', () => {
+		const lanes = []
+		for (let i = 0; i < 8; i++) {
+			lanes.push(lane(`b${i}`, i === 0 ? 'Building' : 'building'))
+		}
+		for (let i = 0; i < 3; i++) {
+			lanes.push(lane(`r${i}`, i === 0 ? ' Reviewing ' : 'reviewing'))
+		}
+		lanes.push(lane('idle-a', 'idle'))
+		lanes.push(lane('idle-b', 'idle'))
+		lanes.push(lane('flint', 'idle', { trial: true }))
+		lanes.push(lane('old', 'disabled', { trial: true, enabled: false }))
+		lanes.push(null)
+		lanes.push('nope')
+		const freetier = {
+			or_remaining: 808,
+			or_limit: 1000,
+			or_floor: 100,
+			paid_slots: 9,
+			paid_max: 9,
+			cooldowns: [
+				{ id: 'nvidia', remaining_s: 240 },
+				{ id: 'gemini', remaining_s: 1 },
+				{ id: 'openrouter', remaining_s: 0 },
+				{ id: 'zai', remaining_s: -5 },
+				{ id: 'blank' },
+				null,
+			],
+			lanes,
+		}
+		const board = withUsage(0.92, { freetier })
+		const snapshot = JSON.parse(JSON.stringify(board))
+		const info = headerInfo(board, GEN_MS)
+		expect(info.orRemaining).toBe(808)
+		expect(info.orLimit).toBe(1000)
+		expect(info.orText).toBe('OR 808/1000')
+		expect(info.cooldownCount).toBe(2)
+		expect(info.trialCount).toBe(1)
+		expect(info.laneBusy).toBe(11)
+		expect(info.laneTotal).toBe(14)
+		expect(info.freeLine).toBe('Free 11/14 busy · OR 808/1000')
+		expect(info.slotsText).toBe('2/3')
+		expect(freetierInfo(board)).toEqual({
+			orRemaining: 808,
+			orLimit: 1000,
+			orText: 'OR 808/1000',
+			cooldownCount: 2,
+			trialCount: 1,
+			laneBusy: 11,
+			laneTotal: 14,
+			freeLine: 'Free 11/14 busy · OR 808/1000',
+		})
+		expect(board).toEqual(snapshot)
+	})
+
+	it('leaves free-tier chips empty when freetier is missing', () => {
+		const info = headerInfo(withUsage(0.20), GEN_MS)
+		expect(info.orRemaining).toBeNull()
+		expect(info.orLimit).toBeNull()
+		expect(info.orText).toBe('OR —')
+		expect(info.cooldownCount).toBe(0)
+		expect(info.trialCount).toBe(0)
+		expect(info.laneBusy).toBe(0)
+		expect(info.laneTotal).toBe(0)
+		expect(info.freeLine).toBe('Free — · OR —')
+		expect(info.slotsText).toBe('2/3')
+		expect(() => headerInfo({ schema: 1, freetier: null }, NOW)).not.toThrow()
+		expect(() => headerInfo({ schema: 1, freetier: 'nope' }, NOW)).not.toThrow()
+		expect(() => headerInfo({ schema: 1, freetier: [] }, NOW)).not.toThrow()
+		expect(headerInfo({ schema: 1, freetier: null }, NOW).freeLine).toBe('Free — · OR —')
+	})
+
+	it('does not count a cooldown whose remaining_s is 0', () => {
+		const board = {
+			schema: 1,
+			generated_at: GEN,
+			freetier: {
+				or_remaining: 10,
+				or_limit: 1000,
+				cooldowns: [
+					{ id: 'nvidia', remaining_s: 0 },
+					{ id: 'gemini', remaining_s: 0 },
+					{ id: 'zai', remaining_s: -3 },
+					{ id: 'blank' },
+					{ id: 'ok', remaining_s: 5 },
+				],
+				lanes: [
+					lane('a', 'building'),
+					lane('b', 'cooldown', { trial: true }),
+					lane('c', 'disabled', { trial: true, enabled: false }),
+				],
+			},
+		}
+		const info = headerInfo(board, GEN_MS)
+		expect(info.cooldownCount).toBe(1)
+		expect(info.laneBusy).toBe(1)
+		expect(info.laneTotal).toBe(2)
+		expect(info.trialCount).toBe(1)
+		expect(info.orText).toBe('OR 10/1000')
+		expect(info.freeLine).toBe('Free 1/2 busy · OR 10/1000')
+	})
+
+	it('does not invent paid slots from freetier', () => {
+		const withSlots = {
+			schema: 1,
+			generated_at: GEN,
+			slots: { used: 0, max: 3 },
+			freetier: { paid_slots: 4, paid_max: 9, or_remaining: 808, or_limit: 1000 },
+		}
+		expect(headerInfo(withSlots, GEN_MS).slotsText).toBe('0/3')
+		expect(headerInfo(withSlots, GEN_MS).orText).toBe('OR 808/1000')
+		const noSlots = {
+			schema: 1,
+			generated_at: GEN,
+			freetier: { paid_slots: 1, paid_max: 3, or_remaining: 1, or_limit: 2, lanes: [] },
+		}
+		expect(headerInfo(noSlots, GEN_MS).slotsText).toBe('—')
+		expect(headerInfo(noSlots, GEN_MS).freeLine).toBe('Free 0/0 busy · OR 1/2')
+	})
+
+	it('uses a dash chip when only one OpenRouter number is present', () => {
+		const info = headerInfo({
+			schema: 1,
+			generated_at: GEN,
+			freetier: {
+				or_remaining: 808,
+				cooldowns: 'nope',
+				lanes: [{ id: 'a', enabled: true, status: 'reviewing' }],
+			},
+		}, GEN_MS)
+		expect(info.orRemaining).toBe(808)
+		expect(info.orLimit).toBeNull()
+		expect(info.orText).toBe('OR —')
+		expect(info.cooldownCount).toBe(0)
+		expect(info.laneBusy).toBe(1)
+		expect(info.laneTotal).toBe(1)
+		expect(info.freeLine).toBe('Free 1/1 busy · OR —')
+		const junk = headerInfo({
+			schema: 1,
+			freetier: { or_remaining: true, or_limit: false, lanes: { id: 'not-a-list' } },
+		}, NOW)
+		expect(junk.orRemaining).toBeNull()
+		expect(junk.orLimit).toBeNull()
+		expect(junk.freeLine).toBe('Free 0/0 busy · OR —')
+	})
 })
 
 describe('checklistRowState', () => {
@@ -656,6 +821,14 @@ describe('garbage boards', () => {
 			stale: true,
 			queueChips: [],
 			problemCount: 0,
+			orRemaining: null,
+			orLimit: null,
+			orText: 'OR —',
+			cooldownCount: 0,
+			trialCount: 0,
+			laneBusy: 0,
+			laneTotal: 0,
+			freeLine: 'Free — · OR —',
 		})
 		expect(() => headerInfo('nope', NOW)).not.toThrow()
 		expect(headerInfo(undefined).stale).toBe(true)
