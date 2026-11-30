@@ -136,9 +136,9 @@ class JobTests(unittest.TestCase):
         self.base_env["CLAWJOB_OPENCLAW"] = path
         return path
 
-    def run_job(self, name, extra, model="zai/glm-4.7-flash"):
+    def run_job(self, name, extra, model="zai/glm-4.7-flash", floor=0):
         cmd = [PY, CLAW, "--name", name, "--prompt", "Title: t\nWhy: y\nhello",
-               "--model", model, "--floor", "0", "--claude-notify", "--timeout", "30"]
+               "--model", model, "--floor", str(floor), "--claude-notify", "--timeout", "30"]
         cmd.extend(extra)
         return subprocess.run(cmd, env=self.base_env, capture_output=True, text=True)
 
@@ -356,6 +356,29 @@ class JobTests(unittest.TestCase):
         self.assertEqual("aborted_denied_execs", body["status"])
         self.assertEqual("harness", body["reason_category"])
         self.assertEqual("denied_execs", body["reason_detail"])
+
+    def test_quota_abort_writes_run_record(self):
+        # Pinned OpenRouter :free below the floor must leave a provider/quota record
+        # and must not start the agent.
+        self.base_env["CLAW_QUOTA_JSON"] = json.dumps({"remaining": 0})
+        self.fake_openclaw(
+            'n=$(cat "%s"); echo $((n+1)) > "%s"\n'
+            "echo should-not-run; exit 0" % (self.call_file, self.call_file))
+        proc = self.run_job(
+            "t-quota", [], model="openrouter/particle-ai/particle-1:free", floor=8)
+        self.assertEqual(1, proc.returncode, proc.stderr[-400:])
+        self.assertIn("free quota too low", proc.stderr)
+        self.assertEqual(0, self.calls())
+        rec = self.run_record()
+        self.assertEqual("throttled", rec["status"])
+        self.assertEqual({"category": "provider", "detail": "quota"}, rec["reason"])
+        self.assertEqual("openclaw", rec["builder"])
+        self.assertEqual("openrouter/particle-ai/particle-1:free", rec["model"])
+        self.assertTrue(rec.get("ended_at"))
+        body = self.job_json("t-quota")
+        self.assertEqual("throttled", body["status"])
+        self.assertEqual("provider", body["reason_category"])
+        self.assertEqual("quota", body["reason_detail"])
 
     def test_runrecord_failure_does_not_fail_the_job(self):
         self.base_env["RUNRECORD"] = os.path.join(self.home, "missing-runrecord.py")

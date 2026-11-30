@@ -171,6 +171,12 @@ def key():
 
 def quota():
     """OpenRouter free-model daily counter. Counts Particle (and other OR :free ids) only, not Z.ai/Gemini/NVIDIA."""
+    raw = os.environ.get("CLAW_QUOTA_JSON")
+    if raw is not None:
+        try:
+            return json.loads(raw)
+        except Exception as e:
+            return {"error": type(e).__name__}
     k = key()
     if not k: return None
     try:
@@ -713,6 +719,26 @@ def main():
     # Floor applies only when this run is pinned to an OpenRouter :free model (the 1000/day Particle pool).
     # Default chain may proceed when Particle is low so Z.ai/Gemini/NVIDIA can still serve.
     if (not chain) and uses_openrouter_pool(a.model) and q0 and "remaining" in q0 and q0["remaining"] < a.floor:
+        rec_model = a.model
+        rec_provider = a.model.split("/", 1)[0] if a.model else ""
+        os.makedirs(JOBS, exist_ok=True)
+        logf = os.path.join(JOBS, a.name + ".log")
+        try:
+            with open(logf, "a") as handle:
+                handle.write("free quota too low: remaining=%s floor=%s\n" % (q0.get("remaining"), a.floor))
+        except OSError:
+            pass
+        rr_id = begin_run(a.name, rec_model, rec_provider, "", logf, prompt, "")
+        end_run(rr_id, logf, "throttled", "provider", "quota")
+        res = {"job": a.name, "status": "throttled", "rc": 1, "model": a.model, "chain": chain,
+               "reason_category": "provider", "reason_detail": "quota", "reason": "quota",
+               "quota_before": q0, "log": logf,
+               "finished_at": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
+        json.dump(res, open(os.path.join(JOBS, a.name + ".json"), "w"), indent=1)
+        if a.claude_notify:
+            write_claude_notify(a.name, "throttled", "", "free quota too low")
+            append_done_log(a.name, "throttled", reason="quota")
+        print(json.dumps(res))
         sys.exit("free quota too low: %s" % q0)
     jobdir = os.path.join(WORK, a.name)
     if a.resume:
