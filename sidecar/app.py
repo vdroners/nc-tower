@@ -24,6 +24,8 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 from chassis_fan import ChassisFanController
 from workboard import load_workboard
+from workboard_command import handle_get as workboard_command_get
+from workboard_command import handle_post as workboard_command_post
 from inventory import (
     SmartTrendSampler,
     TempHistorySampler,
@@ -2601,6 +2603,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(200, ops_inbox_summary())
             elif path == "/ops/workboard":
                 self._send(200, ops_workboard())
+            elif (match := re.fullmatch(r"/ops/workboard/command/([^/]+)", path)):
+                self._result(workboard_command_get(unquote(match.group(1))))
             elif path == "/ops/timeline":
                 try:
                     hours = int((query.get("hours") or ["24"])[0])
@@ -2678,6 +2682,17 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/ops/inbox/archive-stale":
                 hours = float(body.get("max_age_hours") or 48)
                 self._result(ops_inbox_archive_stale(hours))
+                return
+            if path == "/ops/workboard/command":
+                result = workboard_command_post(body)
+                if result.get("ok"):
+                    # Ids only. Reason and note stay out of this line; the runner
+                    # writes the masked audit record.
+                    audit(
+                        "workboard-command accept uuid=%s verb=%s user=%s"
+                        % (result.get("uuid"), body.get("verb"), body.get("user"))
+                    )
+                self._result(result)
                 return
             if match := re.fullmatch(r"/jobs/([a-z-]+)", path):
                 self._result(job_start(match.group(1), body))
