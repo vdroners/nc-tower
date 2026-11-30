@@ -393,6 +393,51 @@ class TestGitIsAncestor(unittest.TestCase):
         self.assertFalse(check("abc12345"))
 
 
+class TestFixesRound2(unittest.TestCase):
+    """Tests for the fix round 2 traps."""
+
+    # Trap 1: a checked row whose hash is not the second field keeps its hash
+    def test_trap1_checked_row_keeps_hash(self):
+        cases = [
+            ("B-1 sidecar/workboard.py 82a942e", "82a942e"),
+            ("S1 — done — f5f77b7e7 — turns≈25", "f5f77b7e7"),
+            ("BF1-1 2010baf — note", "2010baf"),
+            ("S9 — done — tests and docs — 1a2b3c4", "1a2b3c4"),
+        ]
+        for row_text, expected in cases:
+            with self.subTest(row_text=row_text):
+                _, state, commit, _ = _split_row_text(row_text)
+                self.assertEqual(commit, expected)
+
+    # Trap 2: when separators present and field 2 is neither a state word nor
+    # a hash, a LATER full-token hash is kept (the first hex token anywhere).
+    def test_trap2_later_hash_kept(self):
+        id_token, state, commit, label = _split_row_text("S2 — sidecar note — 0123abc")
+        self.assertIsNone(state)  # field 2 not a state word
+        self.assertEqual(commit, "0123abc")
+
+        id_token, state, commit, label = _split_row_text("S3 — see abc1234, then 7654321")
+        self.assertEqual(commit, "7654321")
+        # punctuated hash is dropped from label
+        self.assertNotIn("abc1234,", label)
+
+    # Trap 3: state still comes from the SECOND field only
+    def test_trap3_state_from_second_field_only(self):
+        text = """- [ ] S2 — left: tests — done — abc1234"""
+        result = parse_progress(text)
+        self.assertEqual(result["rows"][0]["state"], "unknown")
+        self.assertEqual(result["rows"][0]["commit"], "abc1234")
+
+    # Trap 4: progress file branch parsing
+    def test_progress_file_branch(self):
+        with open(
+            "docs/plans/wb-a-p3-progress.progress.md", encoding="utf-8"
+        ) as f:
+            text = f.read()
+        result = parse_progress(text)
+        self.assertEqual(result["branch"], "feat/wb-a-p3-progress")
+
+
 class TestFixesRound1(unittest.TestCase):
     """Tests for the fix round 1 items."""
 
@@ -472,7 +517,7 @@ STATUS: DONE"""
         text = """- [ ] S2 — left: tests — done — abc1234"""
         result = parse_progress(text)
         self.assertEqual(result["rows"][0]["state"], "unknown")
-        self.assertIsNone(result["rows"][0]["commit"])
+        self.assertEqual(result["rows"][0]["commit"], "abc1234")
         # "- [x] S1" with no state word -> done (unchanged)
         text = """- [x] S1 — f5f77b7e7 — some note"""
         result = parse_progress(text)
