@@ -393,5 +393,130 @@ class TestGitIsAncestor(unittest.TestCase):
         self.assertFalse(check("abc12345"))
 
 
+class TestFixesRound1(unittest.TestCase):
+    """Tests for the fix round 1 items."""
+
+    # Fix 1: Metadata on both formats
+    def test_format_a_metadata_branch_builder(self):
+        text = """Branch: feat/wb-a-p3-progress · Base: main b298b2b
+Builder: OpenClaw nvidia
+STARTED 2026-11-16T22:50:00-08:00  CAP 280
+- [x] S1 — done — f5f77b7e7
+STATUS: DONE"""
+        result = parse_progress(text)
+        self.assertEqual(result["format"], "A")
+        self.assertEqual(result["branch"], "feat/wb-a-p3-progress")
+        self.assertEqual(result["base"], "b298b2b")
+        self.assertEqual(result["builder"], "OpenClaw nvidia")
+        self.assertEqual(result["started"], "2026-11-16T22:50:00-08:00")
+        self.assertEqual(result["cap"], 280)
+
+    def test_format_b_metadata_started_cap(self):
+        text = """STARTED 2026-11-16T22:50:00-08:00  CAP 100
+Branch: `fix/test` from `abc12345`
+Builder: Grok grok-4.7
+| # | Item | Status | Commit |
+|---|---|---|---|
+| 1 | test | done | abc12345 |
+STATUS: DONE"""
+        result = parse_progress(text)
+        self.assertEqual(result["format"], "B")
+        self.assertEqual(result["started"], "2026-11-16T22:50:00-08:00")
+        self.assertEqual(result["cap"], 100)
+        self.assertEqual(result["branch"], "fix/test")
+        self.assertEqual(result["base"], "abc12345")
+        self.assertEqual(result["builder"], "Grok grok-4.7")
+
+    # Fix 2: Full-token commits only
+    def test_full_token_commits_only(self):
+        # These should NOT match
+        self.assertIsNone(_extract_commit("abc1234,"))
+        self.assertIsNone(_extract_commit("abc1234."))
+        self.assertIsNone(_extract_commit("(abc1234)"))
+        self.assertIsNone(_extract_commit("fix-abc1234"))
+        self.assertIsNone(_extract_commit("deadbeef."))
+        # This SHOULD match
+        self.assertEqual(_extract_commit("abc1234"), "abc1234")
+        self.assertEqual(_extract_commit("done — abc1234 — turns"), "abc1234")
+
+    def test_full_token_in_row_parsing(self):
+        # Row with punctuated commit should not extract it
+        id_token, state, commit, label = _split_row_text("S1 — done — abc1234, — note")
+        self.assertIsNone(commit)
+        self.assertEqual(label, "note")
+        # Row with clean commit should extract
+        id_token, state, commit, label = _split_row_text("S1 — done — abc1234 — note")
+        self.assertEqual(commit, "abc1234")
+        self.assertEqual(label, "note")
+
+    # Fix 3: read_progress reads max_bytes bytes then decodes
+    def test_read_progress_max_bytes(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = os.path.join(tmpdir, "progress.md")
+            # 40 em dashes = 40 * 3 = 120 bytes (each em dash is 3 bytes in UTF-8)
+            em_dashes = "—" * 40
+            content = em_dashes + "\n- [x] S1 — done — f5f77b7e7\n"
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(content)
+            # max_bytes=100 should cut off before the row
+            result = read_progress(path, max_bytes=100)
+            # Should not find the row since it's after 120 bytes of em dashes
+            self.assertEqual(len(result["rows"]), 0)
+            # With larger max_bytes it should work
+            result = read_progress(path, max_bytes=200)
+            self.assertEqual(len(result["rows"]), 1)
+
+    # Fix 4: State only from second field
+    def test_state_only_from_second_field(self):
+        # "- [ ] S2 — left: tests — done — abc1234" -> state should be unknown (second field is "left: tests")
+        text = """- [ ] S2 — left: tests — done — abc1234"""
+        result = parse_progress(text)
+        self.assertEqual(result["rows"][0]["state"], "unknown")
+        self.assertIsNone(result["rows"][0]["commit"])
+        # "- [x] S1" with no state word -> done (unchanged)
+        text = """- [x] S1 — f5f77b7e7 — some note"""
+        result = parse_progress(text)
+        self.assertEqual(result["rows"][0]["state"], "done")
+
+    # Fix 5: Table separator rows with spaces are skipped
+    def test_format_b_table_separator_with_spaces(self):
+        text = """| # | Item | Status | Commit |
+| --- | --- | --- | --- |
+| 1 | test | done | abc12345 |
+| 2 | test | pending | |
+"""
+        result = parse_progress(text)
+        self.assertEqual(len(result["rows"]), 2)
+        self.assertEqual(result["rows"][0]["id"], "1")
+        self.assertEqual(result["rows"][1]["id"], "2")
+
+    # Fix 5: ## Found stop matches only that heading
+    def test_found_heading_stops_at_found_only(self):
+        text = """- [x] S1 — done — abc1234
+## Found, not fixed
+- [x] S2 — done — def5678
+## Foundation
+- [x] S3 — done — ghi9012"""
+        result = parse_progress(text)
+        # Should only parse S1, stop at ## Found, not fixed
+        self.assertEqual(len(result["rows"]), 1)
+        self.assertEqual(result["rows"][0]["id"], "S1")
+        # Also test just ## Found
+        text = """- [x] S1 — done — abc1234
+## Found
+- [x] S2 — done — def5678"""
+        result = parse_progress(text)
+        self.assertEqual(len(result["rows"]), 1)
+        self.assertEqual(result["rows"][0]["id"], "S1")
+        # Should NOT stop at ## Foundation
+        text = """- [x] S1 — done — abc1234
+## Foundation
+- [x] S2 — done — def5678"""
+        result = parse_progress(text)
+        self.assertEqual(len(result["rows"]), 2)
+        self.assertEqual(result["rows"][0]["id"], "S1")
+        self.assertEqual(result["rows"][1]["id"], "S2")
+
+
 if __name__ == "__main__":
     unittest.main()
