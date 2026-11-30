@@ -36,7 +36,7 @@ _DROP_WORD = re.compile(
 )
 # Short keys such as "sk-aaaa" are below scrub.py's 8-character mask, and a
 # hyphen before "sk-" defeats its word-boundary lookbehind ("job-sk-aaaa").
-_SK_LEAK = re.compile(r"sk-[A-Za-z0-9_-]{4,}", re.IGNORECASE)
+_SK_LEAK = re.compile(r"(?<![A-Za-z0-9])sk-[A-Za-z0-9_-]{4,}", re.IGNORECASE)
 _INT_TEXT = re.compile(r"-?\d+")
 _FLOAT_TEXT = re.compile(r"-?\d+(?:\.\d+)?")
 

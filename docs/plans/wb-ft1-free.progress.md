@@ -2,6 +2,7 @@
 STARTED 2026-11-30T11:50:00-08:00  CAP 80
 - [x] FT1-1 — done — c41fc3a — free-tier view-model and tests
 - [x] FT1-2 — done — 53e255f — repo progress record
+- [x] FT1-fix1 — done — TBD — sk- leak guard left boundary (freetier.py:39) + test
 ## Found, not fixed
 - none
 STATUS: DONE

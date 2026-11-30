@@ -585,6 +585,58 @@ class TestFreetier(unittest.TestCase):
         self.assertEqual(len(long_line), 140)
         self.assertTrue(long_line.endswith("\u2026"))
 
+    def test_sk_leak_left_boundary(self):
+        """_SK_LEAK must not match mid-word; task-1234 etc. survive, sk-aaaa still masked."""
+        # This test runs on the primary path where scrub.py is importable.
+        # Build a minimal freetier object with lane/job/catalog/digest strings
+        # that contain the problematic patterns.
+        out = build_freetier(
+            _cfg(
+                _lane("kimi"),
+                _lane("glm"),
+                _lane("step"),
+            ),
+            {
+                "jobs": [
+                    {"id": "task-1234", "state": "building", "run": {"lane": "kimi", "kind": "build"}},
+                    {"id": "wb-mask-1234", "state": "gating", "run": {"lane": "glm", "kind": "gate"}},
+                    {"id": "desk-clerk-1", "state": "hold_ready"},
+                    {"id": "sk-aaaa", "state": "building", "run": {"lane": "step", "kind": "build"}},
+                    {"id": "job-sk-aaaa", "state": "paid_wait"},
+                ]
+            },
+            {},
+            {},
+            {},
+            [],
+            {
+                "at": "2026-11-30 11:00:00",
+                "added": ["task-1234", "wb-mask-1234", "desk-clerk-1", "sk-aaaa", "job-sk-aaaa"],
+            },
+            {"at": "2026-11-30T12:00:00-08:00", "line": "see task-1234 and sk-aaaa in digest"},
+            now=NOW,
+        )
+        blob = json.dumps(out)
+        # Mid-word sk- must NOT be masked
+        self.assertIn("task-1234", blob)
+        self.assertIn("wb-mask-1234", blob)
+        self.assertIn("desk-clerk-1", blob)
+        # Short sk- keys must still be masked
+        self.assertNotIn("sk-aaaa", blob)
+        self.assertIn("[MASKED]", blob)
+        rows = _by_id(out)
+        self.assertEqual(rows["kimi"]["job"], "task-1234")
+        self.assertEqual(rows["glm"]["job"], "wb-mask-1234")
+        self.assertEqual(rows["step"]["job"], "[MASKED]")
+        self.assertEqual(out["escalations"], [{"id": "job-[MASKED]", "state": "paid_wait"}])
+        self.assertEqual(out["holds"], [{"id": "desk-clerk-1", "state": "hold_ready"}])
+        self.assertEqual(out["digest"]["line"], "see task-1234 and [MASKED] in digest")
+        self.assertIn("task-1234", out["catalog"]["new"])
+        self.assertIn("wb-mask-1234", out["catalog"]["new"])
+        self.assertIn("desk-clerk-1", out["catalog"]["new"])
+        self.assertNotIn("sk-aaaa", out["catalog"]["new"])
+        self.assertIn("[MASKED]", out["catalog"]["new"])
+
 
 if __name__ == "__main__":
     unittest.main()
