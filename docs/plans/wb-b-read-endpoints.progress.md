@@ -35,12 +35,12 @@ Branch: feat/wb-b-read-endpoints · Base: main 94f6746
   - Import check: `cd sidecar && python3 -c 'import workboard; print(workboard.load_workboard)'` — OK
 
 ## Fix round 3
-- [x] BF3-1 opaque-run masks decided on the matched run only
-- [x] BF3-2 nullable fields keep JSON null; reads use the resolved path
-- [x] BF3-3 tests + progress cleanup
+- [x] BF3-1 bd5c2f2 — opaque-run masks decided on the matched run only
+- [x] BF3-2 bd5c2f2 — nullable fields keep JSON null; reads use the resolved path
+- [x] BF3-3 bd5c2f2 — tests + progress cleanup
 - Test command & results:
   - Command: `python3 -m unittest sidecar/test_workboard.py sidecar/test_parity.py sidecar/test_inventory.py`
-  - Result: Ran 62 tests, OK (0 failures, 0 errors). (Added 6 new tests in `TestWorkboardBF3Fixes`.)
+  - Result: Ran 71 tests, OK (0 failures, 0 errors). (Added 15 new tests in `TestWorkboardBF3Fixes`.)
 
 ## Found, not fixed
 - None
