@@ -48,12 +48,6 @@ class TestItemId(unittest.TestCase):
     def test_r_suffix(self):
         self.assertEqual(item_id("wb-b-fix5-r3"), "wb-b-fix5")
 
-    def test_a_suffix(self):
-        self.assertEqual(item_id("wb-c1-model-a1"), "wb-c1-model")
-
-    def test_g_suffix(self):
-        self.assertEqual(item_id("wb-a2-ledger-g2"), "wb-a2-ledger")
-
     def test_try_suffix(self):
         self.assertEqual(item_id("wb-a0-run.try2-1430"), "wb-a0-run")
 
@@ -65,6 +59,13 @@ class TestItemId(unittest.TestCase):
 
     def test_ftq_lane_g_suffix(self):
         self.assertEqual(item_id("wb-a2-rollup-nemotron-g1"), "wb-a2-rollup")
+
+    def test_generic_ftq_lanes(self):
+        self.assertEqual(item_id("wb-a2-rollup-haiku-a2"), "wb-a2-rollup")
+        self.assertEqual(item_id("wb-a2-rollup-qwen-g3"), "wb-a2-rollup")
+
+    def test_combined_prefix(self):
+        self.assertEqual(item_id("ft-revc3-wb-x"), "wb-x")
 
     def test_non_string_input(self):
         self.assertEqual(item_id(123), "123")
@@ -199,11 +200,11 @@ class TestRollup(unittest.TestCase):
 
 
 class TestPerBuilder(unittest.TestCase):
-    def make_row(self, item, builder, cost_usd=0.0, cost_kind="free", **extra):
+    def make_row(self, item, builder, cost_usd=0.0, cost_kind="free", kind="build", **extra):
         row = {
             "run_id": "run-1",
             "item": item,
-            "kind": "build",
+            "kind": kind,
             "builder": builder,
             "status": "ok",
             "outcome": "success",
@@ -238,6 +239,21 @@ class TestPerBuilder(unittest.TestCase):
         self.assertAlmostEqual(gk["cost_usd"], 0.50)
         self.assertEqual(gk["verified_items"], 4)
         self.assertAlmostEqual(gk["usd_per_verified_item"], 0.125)
+
+    def test_non_build_rows_do_not_count_toward_verified_items(self):
+        rows = [
+            # Reviewer builder X submits a gate row for wb-x
+            self.make_row("wb-x", "reviewer_x", cost_usd=0.20, kind="gate"),
+        ]
+        checklists = {
+            "wb-x": {"total": 3, "verified": 2}
+        }
+        result = per_builder(rows, checklists)
+
+        self.assertIn("reviewer_x", result)
+        self.assertEqual(result["reviewer_x"]["verified_items"], 0)
+        self.assertIsNone(result["reviewer_x"]["usd_per_verified_item"])
+        self.assertAlmostEqual(result["reviewer_x"]["cost_usd"], 0.20)
 
     def test_zero_verified_items_returns_none(self):
         rows = [

@@ -20,17 +20,14 @@ _PREFIX_PATTERNS = [
     r"^ft-",
 ]
 
-# Suffix patterns to strip
-# ftq lane suffixes use known provider/model names as lane
-_FTQ_LANES = r"(?:zai|nvidia|gemini|kimi|nemotron)"
-# More specific patterns (ftq lane suffixes) must come before generic -aN/-gN patterns
+# Suffix patterns to strip (ftq lane suffixes must come before generic -aN/-gN)
 _SUFFIX_PATTERNS = [
     r"-zai$",
     r"-nvidia$",
     r"-gemini$",
     r"-r\d+$",
-    rf"-{_FTQ_LANES}-a\d+$",  # ftq lane suffix: -<lane>-aN
-    rf"-{_FTQ_LANES}-g\d+$",  # ftq lane suffix: -<lane>-gN
+    r"-[a-z0-9]+-a\d+$",
+    r"-[a-z0-9]+-g\d+$",
     r"-a\d+$",
     r"-g\d+$",
     r"\.try\d+-\d{4}$",
@@ -62,9 +59,18 @@ def item_id(name: str) -> str:
 
     result = name
 
-    # Strip prefixes (longest match first via ordered patterns)
-    for pattern in _COMPILED_PREFIXES:
-        result = pattern.sub("", result)
+    # Loop prefix stripping until no prefix matches (handles combined prefixes like ft-revc3-...)
+    max_loops = 10
+    for _ in range(max_loops):
+        changed = False
+        for pattern in _COMPILED_PREFIXES:
+            new_result = pattern.sub("", result)
+            if new_result != result:
+                result = new_result
+                changed = True
+                break
+        if not changed:
+            break
 
     # Strip suffixes
     for pattern in _COMPILED_SUFFIXES:
@@ -175,7 +181,7 @@ def per_builder(rows, checklists=None):
     """Compute per-builder cost and verified items.
 
     Args:
-        rows: iterable of dicts with keys item, builder, cost_usd, cost_kind
+        rows: iterable of dicts with keys item, builder, cost_usd, cost_kind, kind
         checklists: dict[item] -> {"total": int, "verified": int}
 
     Returns:
@@ -197,21 +203,28 @@ def per_builder(rows, checklists=None):
 
         builder = row.get("builder")
         item_name = row.get("item")
+        kind = row.get("kind")
         cusd = row.get("cost_usd")
 
         if not builder or not item_name:
             continue
 
         iid = item_id(item_name)
-        builder_items[builder].add(iid)
+        
+        # Only credit item to builder if kind == "build" (or kind is not specified / build row)
+        # Task rule: "items that builder built at least once"
+        if kind == "build":
+            builder_items[builder].add(iid)
 
         if isinstance(cusd, (int, float)):
             builder_cost[builder] += cusd
 
     result = {}
-    for builder, items in builder_items.items():
+    # All builders that have cost or built items
+    all_builders = set(builder_cost) | set(builder_items)
+    for builder in all_builders:
         total_verified = 0
-        for iid in items:
+        for iid in builder_items.get(builder, set()):
             cl = checklists.get(iid)
             if cl and isinstance(cl, dict):
                 verified = cl.get("verified")
@@ -228,11 +241,3 @@ def per_builder(rows, checklists=None):
         }
 
     return result
-
-
-if __name__ == "__main__":
-    # Quick manual test
-    print("item_id tests:")
-    print(f"  revc2-grok-wb-b-fix5 -> {item_id('revc2-grok-wb-b-fix5')}")
-    print(f"  wb-b-fix6-zai -> {item_id('wb-b-fix6-zai')}")
-    print(f"  ft-wb-a2-ledger-kimi-a2 -> {item_id('ft-wb-a2-ledger-kimi-a2')}")
