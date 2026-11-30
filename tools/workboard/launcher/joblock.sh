@@ -113,25 +113,16 @@ joblock_wait_handoff() {
   return 1
 }
 joblock_release() {
-  local lock=$1 owner=$2
-  [ -f "$lock" ] || return 0
-  # flock on .flock with fd 9, timeout 5s
+  local lock=$1 owner=$2 current=""
   (
     flock -w 5 9 || return 0
-    local current
-    current=$(head -1 "$lock" 2>/dev/null | tr -d '[:space:]')
-    case "$current" in
-      "$owner")
-        rm -f "$lock" "$lock.name" "$lock.dir"
-        ;;
-      "")
-        # empty file
-        return 0
-        ;;
-      *)
-        echo "joblock_release: $lock owned by $current; kept" >&2
-        ;;
-    esac
+    [ -f "$lock" ] || return 0
+    IFS=$' \t\n' read -r current _ < "$lock" 2>/dev/null || true
+    if [ "$current" = "$owner" ]; then
+      rm -f "$lock" "$lock.name" "$lock.dir"
+    else
+      echo "joblock_release: $lock owned by $current; kept" >&2
+    fi
   ) 9>>"$lock.flock"
   return 0
 }
