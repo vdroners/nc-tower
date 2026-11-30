@@ -960,5 +960,55 @@ class TestWorkboardBF6Fixes(unittest.TestCase):
         self.assertNotIn("option_index", ns[1])
 
 
+class TestPrefixLeadChars(unittest.TestCase):
+    """Regression tests for /, + and = immediately before key prefixes."""
+
+    PREFIXES = ("sk-", "xai-", "ghp_", "gho_", "AIza", "nvapi-")
+
+    def mask(self, value):
+        from workboard import mask_secrets
+
+        return mask_secrets(value, "collector")
+
+    def test_long_and_short_secrets_with_each_lead_and_embedding(self):
+        for lead, prefix in ((lead, prefix) for lead in ("/", "+", "=")
+                             for prefix in self.PREFIXES):
+            bodies = (
+                (prefix + "F" * 32 + "/" + "B" * 20, "B"),
+                (prefix + "abc/" + "C" * 20, "C"),
+            )
+            for body, tail in bodies:
+                for secret in (lead + body, "see " + lead + body + " now",
+                               "token=" + lead + body):
+                    with self.subTest(lead=lead, prefix=prefix, secret=secret):
+                        masked = self.mask(secret)
+                        self.assertIn("[MASKED]", masked)
+                        self.assertNotIn(tail, masked)
+
+    def test_reviewer_probes(self):
+        for secret, tail in (
+            ("token=/sk-/" + "Q" * 31, "Q"),
+            ("/xai-Z9/" + "R" * 12, "R"),
+            ("https://example.test/sk-abc/" + "B" * 8, "B"),
+        ):
+            with self.subTest(secret=secret):
+                masked = self.mask(secret)
+                self.assertIn("[MASKED]", masked)
+                self.assertNotIn(tail, masked)
+
+    def test_non_boundaries_and_words_stay_unchanged(self):
+        for lead, prefix in ((lead, prefix) for lead in ("_", "-", "a")
+                             for prefix in self.PREFIXES):
+            secret = lead + prefix + "a/" + "B" * 20
+            with self.subTest(lead=lead, prefix=prefix):
+                self.assertEqual(self.mask(secret), secret)
+
+        for word in ("task-sk-board", "risk-assessment", "desk-lamp",
+                     "disk-usage-report", "flask-server", "whisk-broom",
+                     "relaxai-bot", "anvapi-documentation"):
+            with self.subTest(word=word):
+                self.assertEqual(self.mask(word), word)
+
+
 if __name__ == "__main__":
     unittest.main()

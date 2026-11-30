@@ -557,25 +557,25 @@ URL_USERINFO_PATTERN = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)[^/\s@]+@")
 # Simple secret patterns (direct replacement)
 SECRET_PATTERNS_SIMPLE = [
     # sk-... (4+ chars after prefix)
-    re.compile(r"(?<![A-Za-z0-9+/=_-])sk-[A-Za-z0-9_-]{4,}"),
+    re.compile(r"(?<![A-Za-z0-9_-])sk-[A-Za-z0-9_-]{4,}"),
     # xai-... (4+ chars after prefix)
-    re.compile(r"(?<![A-Za-z0-9+/=_-])xai-[A-Za-z0-9_-]{4,}"),
+    re.compile(r"(?<![A-Za-z0-9_-])xai-[A-Za-z0-9_-]{4,}"),
     # ghp_... or gho_... (8+ chars after prefix)
-    re.compile(r"(?<![A-Za-z0-9+/=_-])gh[po]_[A-Za-z0-9_]{8,}"),
+    re.compile(r"(?<![A-Za-z0-9_-])gh[po]_[A-Za-z0-9_]{8,}"),
     # AIza... (20+ chars after prefix)
-    re.compile(r"(?<![A-Za-z0-9+/=_-])AIza[A-Za-z0-9_-]{20,}"),
+    re.compile(r"(?<![A-Za-z0-9_-])AIza[A-Za-z0-9_-]{20,}"),
     # nvapi-... (8+ chars after prefix)
-    re.compile(r"(?<![A-Za-z0-9+/=_-])nvapi-[A-Za-z0-9_-]{8,}"),
+    re.compile(r"(?<![A-Za-z0-9_-])nvapi-[A-Za-z0-9_-]{8,}"),
     # Bearer <token> (case-insensitive, token can have odd chars)
     re.compile(r"(?i)bearer\s+\S+"),
 ]
 
 SHORT_KEY_PREFIX_PATTERNS = [
-    re.compile(r"(?<![A-Za-z0-9+/=_-])sk-[A-Za-z0-9_-]{0,3}(?=[+/=_-])"),
-    re.compile(r"(?<![A-Za-z0-9+/=_-])xai-[A-Za-z0-9_-]{0,3}(?=[+/=_-])"),
-    re.compile(r"(?<![A-Za-z0-9+/=_-])gh[po]_[A-Za-z0-9_]{0,7}(?=[+/=_-])"),
-    re.compile(r"(?<![A-Za-z0-9+/=_-])AIza[A-Za-z0-9_-]{0,19}(?=[+/=_-])"),
-    re.compile(r"(?<![A-Za-z0-9+/=_-])nvapi-[A-Za-z0-9_-]{0,7}(?=[+/=_-])"),
+    re.compile(r"(?<![A-Za-z0-9_-])sk-[A-Za-z0-9_-]{0,3}(?=[+/=_-])"),
+    re.compile(r"(?<![A-Za-z0-9_-])xai-[A-Za-z0-9_-]{0,3}(?=[+/=_-])"),
+    re.compile(r"(?<![A-Za-z0-9_-])gh[po]_[A-Za-z0-9_]{0,7}(?=[+/=_-])"),
+    re.compile(r"(?<![A-Za-z0-9_-])AIza[A-Za-z0-9_-]{0,19}(?=[+/=_-])"),
+    re.compile(r"(?<![A-Za-z0-9_-])nvapi-[A-Za-z0-9_-]{0,7}(?=[+/=_-])"),
 ]
 
 # Opaque run patterns with replacement functions
