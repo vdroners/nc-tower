@@ -29,6 +29,7 @@ need "$HERE/test_clawjob_a0.py"
 need "$HERE/test_runrecord.py"
 need "$HERE/test-launch-fu-rc.sh"
 need "$HERE/test_chain_w3_records.sh"
+need "$HERE/test_rev_done.sh"
 need "$HERE/../runrecord.py"
 need "$HERE/../grokjob"
 need "$HERE/../ccjob"
@@ -56,6 +57,9 @@ bash "$HERE/test-launch-fu-rc.sh"
 
 echo "=== chain-w3 gate with and without VERDICT ==="
 bash "$HERE/test_chain_w3_records.sh"
+
+echo "=== rev-done review-status fixture ==="
+bash "$HERE/test_rev_done.sh"
 
 sha256sum \
   "$REAL_HOME/.local/bin/grokjob" \
