@@ -14,6 +14,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from eta import build_eta, stage_median, eta_text
 
 MINUTE = 60
+INF = float("inf")
+NAN = float("nan")
 
 
 class TestBuildEtaTooFewRows(unittest.TestCase):
@@ -71,6 +73,22 @@ class TestBuildEtaMedian(unittest.TestCase):
     def test_floor_of_one_minute(self):
         # median 1 min, 1 row: 0.8 -> 1, 1.3 -> 1
         self.assertEqual(build_eta([1000, 1000 + MINUTE], 1), (1, 1))
+
+    def test_nonfinite_times_ignored(self):
+        # inf/nan times are dropped by the epoch validator; a single usable
+        # time left over is not evidence.
+        self.assertIsNone(build_eta([1000, INF], 3))
+        self.assertIsNone(build_eta([1000, NAN], 3))
+        self.assertIsNone(build_eta([INF, NAN], 3))
+
+    def test_nonfinite_attempt_start_ignored(self):
+        times = [1700000000, 1700000000 + MINUTE]
+        self.assertEqual(build_eta(times, 1, INF), build_eta(times, 1))
+        self.assertEqual(build_eta(times, 1, None), build_eta(times, 1))
+
+    def test_remaining_rows_not_a_number(self):
+        times = [1000, 1000 + MINUTE]
+        self.assertIsNone(build_eta(times, "lots"))
 
 
 class TestBuildEtaAttemptStart(unittest.TestCase):
@@ -148,10 +166,34 @@ class TestStageMedian(unittest.TestCase):
             {"builder": "openclaw", "stage": "gate"},  # no times
             {"builder": "openclaw", "stage": "gate", "started_at": 100, "ended_at": 90},  # reversed
             {"builder": "openclaw", "stage": "gate", "started_at": "x", "ended_at": 200},
+            {"builder": "openclaw", "stage": "gate", "started_at": 100, "ended_at": INF},
+            {"builder": "openclaw", "stage": "gate", "started_at": NAN, "ended_at": 200},
+            {"builder": "openclaw", "stage": "gate", "started_at": 1700000000, "ended_at": 1700000600},
+            False,
             None,
             "nope",
         ]
-        self.assertIsNone(stage_median(rows, "openclaw", "gate", 1701000000))
+        self.assertEqual(stage_median(rows, "openclaw", "gate", 1701000000), 10)
+
+    def test_nonfinite_now_ignored(self):
+        rows = self.now_rows()
+        self.assertIsNone(stage_median(rows, "openclaw", "gate", INF))
+        self.assertIsNone(stage_median(rows, "openclaw", "gate", None))
+
+    def test_bad_days_ignored(self):
+        self.assertIsNone(
+            stage_median(self.now_rows(), "openclaw", "gate", 1701000000, days=None)
+        )
+
+    def test_row_ending_in_the_future_ignored(self):
+        row = {
+            "builder": "openclaw",
+            "stage": "gate",
+            "started_at": 1700000000,
+            "ended_at": 1700000900,
+        }
+        now = row["ended_at"] - 300  # row is still running / clock skew
+        self.assertIsNone(stage_median([row], "openclaw", "gate", now))
 
     def test_empty_history(self):
         self.assertIsNone(stage_median([], "openclaw", "gate", 1701000000))
@@ -200,6 +242,16 @@ class TestEtaTextQueued(unittest.TestCase):
 
     def test_missing_jobs_ahead_treated_as_next(self):
         self.assertEqual(eta_text(self.card(jobs_ahead=None), [], 1701000000), "next")
+
+    def test_backoff_does_not_hide_queue_position(self):
+        self.assertEqual(
+            eta_text(self.card(jobs_ahead=2, backoff=True), [], 1701000000), "after 2 jobs ahead"
+        )
+
+    def test_stalled_does_not_hide_queue_position(self):
+        self.assertEqual(
+            eta_text(self.card(jobs_ahead=1, stalled=True), [], 1701000000), "after 1 job ahead"
+        )
 
 
 class TestEtaTextHidden(unittest.TestCase):

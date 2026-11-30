@@ -19,6 +19,8 @@ queued jobs get a queue position instead.
 Run from repo root: python3 -m unittest tools/workboard/tests/test_eta.py
 """
 
+import math
+
 DAY_S = 86400
 
 # Spread around the median minutes per verified row.
@@ -30,10 +32,15 @@ EN_DASH = "\u2013"
 
 
 def _epoch(value):
-    """Return ``value`` when it is a usable epoch number, else None."""
+    """Return ``value`` when it is a usable finite epoch number, else None.
+
+    ``nan``/``inf`` are not usable: they survive ``json.loads`` (as ``NaN`` /
+    ``Infinity``) from a corrupt ledger row and would blow up the maths
+    downstream, so they are dropped here.
+    """
     if isinstance(value, bool):
         return None
-    if isinstance(value, (int, float)):
+    if isinstance(value, (int, float)) and math.isfinite(value):
         return value
     return None
 
@@ -61,8 +68,14 @@ def _median(values):
 
 
 def _round_minutes(value):
-    """Round to whole minutes, halves up."""
-    return int(value + 0.5)
+    """Round to whole minutes, halves up; ``None`` when not a finite number."""
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(number):
+        return None
+    return int(number + 0.5)
 
 
 def build_eta(verified_times, remaining_rows, attempt_started_at=None):
@@ -102,9 +115,11 @@ def build_eta(verified_times, remaining_rows, attempt_started_at=None):
     if median is None:
         return None
 
-    low = max(1, _round_minutes(remaining * median * _LOW_FACTOR))
-    high = max(1, _round_minutes(remaining * median * _HIGH_FACTOR))
-    return (low, high)
+    low = _round_minutes(remaining * median * _LOW_FACTOR)
+    high = _round_minutes(remaining * median * _HIGH_FACTOR)
+    if low is None or high is None:
+        return None
+    return (max(1, low), max(1, high))
 
 
 def stage_median(history, builder, stage, now, days=30):
@@ -118,6 +133,11 @@ def stage_median(history, builder, stage, now, days=30):
     """
     now = _epoch(now)
     if now is None:
+        return None
+
+    try:
+        window = int(days) * DAY_S
+    except (TypeError, ValueError):
         return None
 
     durations = []
@@ -134,14 +154,20 @@ def stage_median(history, builder, stage, now, days=30):
             continue
         if ended <= started:
             continue
-        if ended < now - days * DAY_S:
+        if ended > now:
+            # Not finished yet (clock skew or a corrupt row): no duration.
+            continue
+        if ended < now - window:
             continue
         durations.append((ended - started) / 60.0)
 
     median = _median(durations)
     if median is None:
         return None
-    return _round_minutes(median)
+    minutes = _round_minutes(median)
+    if minutes is None:
+        return None
+    return minutes
 
 
 def eta_text(card, history, now):
@@ -160,12 +186,7 @@ def eta_text(card, history, now):
     card = card or {}
     state = card.get("state")
 
-    # Rate-limit back-off and stalls hide the estimate entirely.
-    if card.get("backoff"):
-        return None
-    if card.get("stalled"):
-        return None
-
+    # Queue position is the answer for a queued card, back-off or not.
     if state == "queued":
         ahead = card.get("jobs_ahead")
         try:
@@ -175,6 +196,12 @@ def eta_text(card, history, now):
         if ahead <= 0:
             return "next"
         return "after %d job%s ahead" % (ahead, "" if ahead == 1 else "s")
+
+    # Rate-limit back-off and stalls hide the estimate entirely.
+    if card.get("backoff"):
+        return None
+    if card.get("stalled"):
+        return None
 
     if state != "building":
         return None
