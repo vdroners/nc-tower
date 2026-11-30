@@ -1,0 +1,372 @@
+import { readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import Vue from 'vue'
+import App from '../App.vue'
+import { fetchBoard } from '../services/workboard.js'
+import Work from '../views/Work.vue'
+
+vi.mock('../services/workboard.js', async () => {
+	const actual = await vi.importActual('../services/workboard.js')
+	return {
+		...actual,
+		fetchBoard: vi.fn(),
+	}
+})
+
+const mounted = []
+
+/**
+ * @param {number} px
+ */
+function setWidth(px) {
+	Object.defineProperty(window, 'innerWidth', {
+		configurable: true,
+		writable: true,
+		value: px,
+	})
+}
+
+/**
+ * @param {object} [extra]
+ * @return {object}
+ */
+function board(extra = {}) {
+	return {
+		schema: 1,
+		generated_at: new Date().toISOString(),
+		slots: { used: 2, max: 3 },
+		claude: {
+			five_hour: 0.20,
+			seven_day: 0.92,
+			resets: { seven_day: '2026-12-03T04:00:00-08:00' },
+			age_s: 12,
+		},
+		queues: [{ id: 'fu-queue', paused: false, current: 'w5-fu-4-relabel-docs', remaining: 12 }],
+		needs_sarge: [{
+			id: 'q1',
+			type: 'ask',
+			question: 'Rerun FU-1 or hold?',
+			options: ['hold', 'rerun'],
+			rec: 'rerun',
+			asked_at: '1:20 PM PT',
+		}],
+		items: [
+			{
+				id: 'doubled-name',
+				title: 'Fix the doubled name on card 166',
+				stage: 'failed',
+				builder_label: 'OpenClaw',
+				model: 'glm-4.7-flash',
+				branch: 'fix/doubled-name',
+				percent: 40,
+				percent_kind: 'est',
+				claimed_unverified: 2,
+				now: 'Waiting on the provider',
+				elapsed_s: 600,
+				verdict: 'failed: rate limits, no commits',
+				attempts: [{ kind: 'build', n: 1, status: 'failed', ended_at: '2026-11-30T10:00:00-08:00' }],
+				checklist: [
+					{ label: 'F1 shared helper', state: 'verified', commit: '2e28ceb6a' },
+					{ label: 'F2 bad hash', state: 'verified', commit: 'NOPE' },
+					{ label: 'F3 pending row', state: 'pending' },
+					{ label: 'F4 dropped row', state: 'dropped' },
+					{ label: 'F5 claimed row', state: 'claimed', commit: 'not-a-hash' },
+				],
+			},
+			{
+				id: 'signed-amend',
+				title: 'Let a signed preflight be amended',
+				stage: 'building',
+				builder_label: 'SuperGrok',
+				model: 'grok-4.7',
+				branch: 'fix/amend',
+				percent: 33,
+				percent_kind: 'verified',
+				claimed_unverified: 1,
+				now: 'Editing the checklist',
+				elapsed_s: 1620,
+			},
+			{
+				id: 'ncsim',
+				title: 'NC Sim multi-vehicle infra',
+				stage: 'building',
+				builder_label: 'SuperGrok',
+				model: 'grok-4.7',
+				branch: 'feat/ncsim',
+				percent: 50,
+				percent_kind: 'est',
+				claimed_unverified: 0,
+				now: 'Running tests',
+				elapsed_s: 120,
+			},
+			...[1, 2, 3, 4, 5, 6].map((n) => ({
+				id: `q${n}`,
+				title: `Queue row ${n}`,
+				stage: 'queued',
+				queue: String(n),
+				builder_label: 'OpenClaw',
+				model: 'glm-4.7-flash',
+				percent: 0,
+				percent_kind: 'est',
+			})),
+			{
+				id: 'shipped',
+				title: 'Shipped the scrubber',
+				stage: 'merged',
+				builder_label: 'SuperGrok',
+				model: 'grok-4.7',
+				ended_at: new Date().toISOString(),
+				percent: 95,
+				percent_kind: 'verified',
+			},
+		],
+		...extra,
+	}
+}
+
+/**
+ * @param {object} root component
+ * @return {object|null}
+ */
+function findNamed(root, name) {
+	if (root.$options && root.$options.name === name) {
+		return root
+	}
+	for (const child of root.$children || []) {
+		const found = findNamed(child, name)
+		if (found) {
+			return found
+		}
+	}
+	return null
+}
+
+/**
+ * @param {object} component
+ * @param {object} [props]
+ * @return {Promise<object>}
+ */
+async function mount(component, props) {
+	const el = document.createElement('div')
+	document.body.appendChild(el)
+	const vm = new Vue({
+		render: (h) => h(component, { props }),
+	}).$mount(el)
+	mounted.push(vm)
+	await vi.waitFor(() => {
+		const work = findNamed(vm, 'Work')
+		if (!work || work.loading) {
+			throw new Error('still loading')
+		}
+	})
+	return vm
+}
+
+/**
+ * @param {Element} root
+ * @return {string[]}
+ */
+function sectionTitles(root) {
+	return [...root.querySelectorAll('.nc-tower-section__title')].map((el) => el.textContent.trim())
+}
+
+describe('Work view', () => {
+	beforeEach(() => {
+		localStorage.clear()
+		setWidth(1200)
+		fetchBoard.mockReset()
+		fetchBoard.mockResolvedValue(board())
+	})
+
+	afterEach(() => {
+		vi.restoreAllMocks()
+		for (const vm of mounted) {
+			vm.$destroy()
+			if (vm.$el && vm.$el.remove) {
+				vm.$el.remove()
+			}
+		}
+		mounted.length = 0
+		document.body.replaceChildren()
+	})
+
+	it('renders the sections in order and the header from the view-model', async () => {
+		const vm = await mount(Work)
+		expect(sectionTitles(vm.$el)).toEqual([
+			'Needs Sarge',
+			'Problems',
+			'Active',
+			'Queued',
+			'Done today',
+		])
+		expect(vm.$el.textContent).toContain('Slots 2/3')
+		expect(vm.$el.textContent).toContain('resets Thu 4:00 AM PT')
+		expect(vm.$el.textContent).toContain('FU queue: 12 left · running w5-fu-4-relabel-docs')
+		expect(vm.$el.querySelector('.nc-tower-work-level--amber')).toBeTruthy()
+		expect(vm.$el.textContent).toContain('20%')
+		expect(vm.$el.textContent).toContain('92%')
+
+		const ask = vm.$el.querySelector('.nc-tower-work-ask__options li')
+		expect(ask.textContent).toContain('Rec:')
+		expect(ask.textContent).toContain('rerun')
+
+		const done = [...vm.$el.querySelectorAll('.nc-tower-section')].find((el) => {
+			return el.querySelector('.nc-tower-section__title').textContent.trim() === 'Done today'
+		})
+		expect(done.classList.contains('nc-tower-section--open')).toBe(false)
+
+		const work = findNamed(vm, 'Work')
+		expect(work.poller.tasks.get('board').intervalMs).toBe(30000)
+		const stop = vi.spyOn(work.poller, 'stop')
+		vm.$destroy()
+		expect(stop).toHaveBeenCalled()
+	})
+
+	it('shows a problem card title and stage, est and verified bars, and claimed text', async () => {
+		const vm = await mount(Work)
+		const card = [...vm.$el.querySelectorAll('.nc-tower-work-card')].find((el) => {
+			return el.textContent.includes('Fix the doubled name on card 166')
+		})
+		expect(card).toBeTruthy()
+		expect(card.textContent).toContain('Failed')
+		expect(card.querySelector('.stage-failed')).toBeTruthy()
+		expect(card.querySelector('.nc-tower-work-percent--est')).toBeTruthy()
+		expect(card.textContent).toMatch(/~40% est\./)
+		expect(card.textContent).toContain('2 claimed')
+		expect(card.querySelector('.nc-tower-work-claimed')).toBeTruthy()
+
+		const verified = [...vm.$el.querySelectorAll('.nc-tower-work-card')].find((el) => {
+			return el.textContent.includes('Let a signed preflight be amended')
+		})
+		expect(verified.querySelector('.nc-tower-work-percent--verified')).toBeTruthy()
+		expect(verified.textContent).toContain('33%')
+		expect(verified.textContent).not.toMatch(/~33% est\./)
+		expect(verified.textContent).toContain('1 claimed')
+		expect(verified.textContent).toContain('Now: Editing the checklist')
+	})
+
+	it('opens details with checklist states and a commit link only for a valid hash', async () => {
+		const vm = await mount(Work)
+		const card = [...vm.$el.querySelectorAll('.nc-tower-work-card')].find((el) => {
+			return el.textContent.includes('Fix the doubled name on card 166')
+		})
+		expect(card.textContent).not.toContain('F1 shared helper')
+		card.querySelector('.nc-tower-work-details').click()
+		await Vue.nextTick()
+
+		expect(card.textContent).toContain('F1 shared helper')
+		expect(card.textContent).toContain('Timeline')
+		expect(card.textContent).toContain('build')
+		const states = [...card.querySelectorAll('.nc-tower-work-check')].map((el) => el.getAttribute('data-state'))
+		expect(states).toEqual(['done', 'claimed', 'pending', 'dropped', 'claimed'])
+
+		const links = [...card.querySelectorAll('a')]
+		expect(links).toHaveLength(1)
+		expect(links[0].getAttribute('href')).toBe('https://github.com/vdroners/nc-tower/commit/2e28ceb6a')
+		expect(links[0].getAttribute('rel')).toBe('noopener noreferrer')
+		expect(links[0].getAttribute('target')).toBe('_blank')
+		expect(links[0].textContent).toBe('2e28ceb6a')
+		expect(card.textContent).toContain('NOPE')
+		expect(card.querySelector('a[href*="NOPE"]')).toBeNull()
+	})
+
+	it('shows the stale banner at 121 s and not at 119 s', async () => {
+		const now = Date.parse('2026-11-30T20:00:00Z')
+		vi.spyOn(Date, 'now').mockReturnValue(now)
+		fetchBoard.mockResolvedValue(board({
+			generated_at: new Date(now - 121 * 1000).toISOString(),
+		}))
+		const stale = await mount(Work)
+		expect(stale.$el.querySelector('.nc-tower-verdict')).toBeTruthy()
+		expect(stale.$el.textContent).toContain('stale')
+		expect(stale.$el.textContent).toContain('121 s old')
+
+		fetchBoard.mockResolvedValue(board({
+			generated_at: new Date(now - 119 * 1000).toISOString(),
+		}))
+		const fresh = await mount(Work)
+		expect(fresh.$el.querySelector('.nc-tower-verdict')).toBeNull()
+		expect(fresh.$el.textContent).not.toContain('stale')
+	})
+
+	it('shows an error when the fetch rejects', async () => {
+		fetchBoard.mockRejectedValue(new Error('board down'))
+		const vm = await mount(Work)
+		expect(vm.$el.textContent).toContain('board down')
+		expect(sectionTitles(vm.$el)).toEqual([])
+		expect(vm.$el.querySelector('.nc-tower-work-card')).toBeNull()
+	})
+
+	it('hides active cards with problems only and keeps the choice', async () => {
+		const vm = await mount(Work)
+		expect(vm.$el.textContent).toContain('NC Sim multi-vehicle infra')
+		vm.$el.querySelector('.nc-tower-work-filter input').click()
+		await Vue.nextTick()
+		expect(vm.$el.textContent).not.toContain('NC Sim multi-vehicle infra')
+		expect(vm.$el.textContent).toContain('Fix the doubled name on card 166')
+		expect(JSON.parse(localStorage.getItem('nc-tower-work-filters-v1'))).toMatchObject({
+			problemsOnly: true,
+		})
+
+		const again = await mount(Work)
+		expect(again.$el.querySelector('.nc-tower-work-filter input').checked).toBe(true)
+		expect(again.$el.textContent).not.toContain('NC Sim multi-vehicle infra')
+		expect(again.$el.textContent).toContain('Fix the doubled name on card 166')
+	})
+
+	it('filters by builder and remembers the select', async () => {
+		const vm = await mount(Work)
+		const select = vm.$el.querySelector('.nc-tower-work-builder')
+		select.value = 'OpenClaw · glm-4.7-flash'
+		select.dispatchEvent(new Event('change'))
+		await Vue.nextTick()
+		expect(vm.$el.textContent).toContain('Fix the doubled name on card 166')
+		expect(vm.$el.textContent).not.toContain('NC Sim multi-vehicle infra')
+		expect(vm.$el.textContent).not.toContain('Let a signed preflight be amended')
+		expect(JSON.parse(localStorage.getItem('nc-tower-work-filters-v1')).builder).toBe('OpenClaw · glm-4.7-flash')
+	})
+
+	it('collapses the queue after five rows until show all', async () => {
+		const vm = await mount(Work)
+		expect(vm.$el.textContent).toContain('Queue row 5')
+		expect(vm.$el.textContent).not.toContain('Queue row 6')
+		vm.$el.querySelector('.nc-tower-work-show-all').click()
+		await Vue.nextTick()
+		expect(vm.$el.textContent).toContain('Queue row 6')
+	})
+
+	it('uses the phone layout at 375 px', async () => {
+		setWidth(375)
+		const vm = await mount(Work)
+		expect(vm.$el.classList.contains('nc-tower-work--phone')).toBe(true)
+		expect(vm.$el.querySelector('table')).toBeNull()
+		expect(vm.$el.querySelector('.nc-tower-work-meter')).toBeNull()
+		const line = vm.$el.querySelector('.nc-tower-work-header--compact')
+		expect(line).toBeTruthy()
+		expect(line.textContent).toContain('Slots 2/3')
+		expect(line.textContent).toContain('Claude wk 92%')
+		expect(line.textContent).toContain('2 problems')
+		const details = vm.$el.querySelector('.nc-tower-work-details')
+		expect(details).toBeTruthy()
+		expect(getComputedStyle(details).minHeight).toBe('44px')
+	})
+
+	it('does not build markup from board text', () => {
+		const src = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '../views/Work.vue'), 'utf8')
+		expect(src).not.toMatch(/v-html/i)
+	})
+
+	it('badges the Work tab from the mounted page only', async () => {
+		const vm = await mount(App, { page: 'work' })
+		const labels = [...vm.$el.querySelectorAll('.nc-tower-nav__tab-label')].map((el) => el.textContent.trim())
+		expect(labels.indexOf('Work')).toBe(labels.indexOf('Ops') + 1)
+		const workTab = [...vm.$el.querySelectorAll('.nc-tower-nav__tab')].find((el) => el.textContent.includes('Work'))
+		expect(workTab.getAttribute('href')).toContain('nc_tower/work')
+		const badge = vm.$el.querySelector('.nc-tower-nav__badge')
+		expect(badge).toBeTruthy()
+		expect(badge.textContent.trim()).toBe('2')
+		expect(fetchBoard).toHaveBeenCalled()
+	})
+})

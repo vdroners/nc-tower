@@ -16,12 +16,15 @@
 					:aria-current="tab.id === page ? 'page' : null">
 					<NcTowerIcon :name="tab.icon" :size="16" class="nc-tower-nav__tab-icon" />
 					<span class="nc-tower-nav__tab-label">{{ tab.label }}</span>
+					<span v-if="tab.id === 'work' && page === 'work' && workProblems > 0"
+						class="nc-tower-nav__badge"
+						:aria-label="workProblems + ' problems'">{{ workProblems }}</span>
 				</a>
 			</div>
 		</nav>
 
 		<main id="nc-tower-main" class="nc-tower-main">
-			<component :is="view" />
+			<component :is="view" @problem-count="workProblems = $event" />
 		</main>
 	</div>
 </template>
@@ -36,18 +39,22 @@ import Ops from './views/Ops.vue'
 import System from './views/System.vue'
 import Tools from './views/Tools.vue'
 import Users from './views/Users.vue'
+import Work from './views/Work.vue'
 
-const VIEWS = { home: Home, apps: Apps, system: System, users: Users, ops: Ops, host: Host, tools: Tools }
+const VIEWS = { home: Home, apps: Apps, system: System, users: Users, ops: Ops, host: Host, tools: Tools, work: Work }
 
 /**
- * Seven server-rendered routes each mount this one bundle and pass their
+ * Eight server-rendered routes each mount this one bundle and pass their
  * identity through data-page. Nav items stay plain anchors: deep links and
  * hard refresh keep working with no router and no catch-all route, and the
  * bundle is cached across tabs.
+ *
+ * The Work problem badge is painted only while that page is mounted. Work.vue
+ * owns the poll and reports the count; other pages do not fetch the board.
  */
 export default {
 	name: 'App',
-	components: { Home, Apps, System, Users, Ops, Host, Tools, NcTowerIcon },
+	components: { Home, Apps, System, Users, Ops, Host, Tools, Work, NcTowerIcon },
 	props: {
 		page: {
 			type: String,
@@ -56,9 +63,11 @@ export default {
 	},
 	data() {
 		return {
+			workProblems: 0,
 			tabs: [
 				{ id: 'home', label: 'Home', route: '', icon: 'home' },
 				{ id: 'ops', label: 'Ops', route: 'ops', icon: 'activity' },
+				{ id: 'work', label: 'Work', route: 'work', icon: 'activity' },
 				{ id: 'host', label: 'Host', route: 'host', icon: 'server' },
 				{ id: 'apps', label: 'Apps', route: 'apps', icon: 'grid' },
 				{ id: 'system', label: 'System', route: 'system', icon: 'settings' },
@@ -149,6 +158,18 @@ export default {
 			color: var(--color-primary-element-text);
 			font-weight: 600;
 		}
+	}
+
+	&__badge {
+		background: var(--color-error);
+		color: #fff;
+		border-radius: 999px;
+		min-width: 18px;
+		padding: 0 5px;
+		font-size: 0.75em;
+		font-weight: 700;
+		line-height: 18px;
+		text-align: center;
 	}
 }
 
