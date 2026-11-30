@@ -6,7 +6,7 @@ Branch: feat/wb-ft2-sidec. Push: no. Schema stays 1.
 
 - [x] FT2-1 — `_sanitize_freetier` on `sanitize_workboard` — done — 4435a27
 - [x] FT2-2 — freetier cases in `sidecar/test_workboard.py` — done — bca62f4
-- [x] FT2-3 — this progress file — done
+- [x] FT2-3 — this progress file — done — cf85e28
 
 `load_workboard` already passes the raw board through `sanitize_workboard`, so a missing `freetier` object still loads and an optional `freetier` object is allowlisted there. Unknown keys are dropped. Wrong types are dropped. Lists cap at 500. Strings use the existing board secret mask.
 
@@ -18,7 +18,7 @@ No compose file, Dockerfile, `.env`, or `info.xml` was edited. Vue, collect.py, 
 |---|---|
 | `sidecar/workboard.py` | 4435a27 |
 | `sidecar/test_workboard.py` | bca62f4 |
-| `docs/plans/wb-ft2-sidec.progress.md` | FT2-3 |
+| `docs/plans/wb-ft2-sidec.progress.md` | cf85e28 |
 
 ## Tests
 
