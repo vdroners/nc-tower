@@ -2,7 +2,38 @@
 STARTED 2026-11-30T01:12:00-08:00  CAP 80
 - [x] A1-1 — done — 7ae66f9 — turns≈3
 - [x] A1-2 — done — 7ae66f9 — turns≈3
-- [x] A1-3 — done — 7ae66f9 — turns≈1
+- [x] A1-3 — done — 180dd15 — turns≈1
+- [x] A1F-1 — done — df098ae — turns≈5
+- [x] A1F-2 — done — df098ae — turns≈5
+- [ ] A1F-3 — pending
+feat/wb-a1-scrub · Base: main b298b2b
+
 ## Found, not fixed
 - tools/workboard/scrub.py:1 — SyntaxWarning: invalid escape sequence '\s' in module docstring (raw string needed)
-STATUS: DONE
+
+## Report
+
+### A1-1 & A1-2 (commit 7ae66f9)
+Added `tools/workboard/scrub.py` and `tools/workboard/tests/test_scrub.py`.
+Tests: `python3 -m unittest tools.workboard.tests.test_scrub` — 10 tests passed.
+
+### A1-3 (commit 180dd15)
+Updated progress file with commit hash and DONE status.
+No code changes.
+
+### Fix Round 1 (commit df098ae)
+Fixed all gate findings from reviews/wb-a1-scrub.c1.md:
+- Finding 1: URL userinfo regex fixed — hosts starting with 's' now masked, second URLs on same line handled, user-only userinfo masked.
+- Finding 2: 8a lookarounds no longer treat `-` and `_` as blockers; test updated.
+- Finding 3: Opaque runs overlap resolved — longest span wins, single `[MASKED]` replaces full span.
+- Finding 4: 8b skips repo-like paths (2+ `/` and no `+` or `=`); spec paths preserved.
+- Finding 5: User-only userinfo (`scheme://user@host`) now masked.
+- Finding 6: Test fixture for 8c updated to 34 chars with uppercase, digit, `-`, `_`.
+- Finding 7: Newlines collapsed before masking; split `sk-` and `Bearer` secrets fully masked.
+- Finding 8: Function annotation fixed to `text: str` -> `str | None`.
+- Finding 11: Module docstring made raw string to silence SyntaxWarning.
+
+Tests: `python3 -m unittest tools.workboard.tests.test_scrub` — 11 tests passed.
+Syntax check: `python3 -W error::SyntaxWarning -c "import sys; sys.path.insert(0,'tools/workboard'); import scrub"` — passes.
+
+STATUS: IN_PROGRESS
