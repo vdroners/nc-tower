@@ -207,13 +207,22 @@ class TestDoneRows(unittest.TestCase):
     
     def test_hash_tokens_fullrow_and_separators(self):
         """Hash tokens: full row text, whitespace/separator delimited, accept only 7-40 len hex tokens."""
-        text = """- [x] Note with fix-abc1234 and abc1234567 and (def5678901)"""
+        text = """- [x] Note with fix-abc1234, abc1234, ABCDEF0, abc1234567 and (def5678901)"""
         rows = grade_pass1.done_rows(text)
         self.assertEqual(len(rows), 1)
-        self.assertIn("abc1234567", rows[0]["hashes"])
-        self.assertIn("def5678901", rows[0]["hashes"])
-        self.assertNotIn("fix-abc1234", rows[0]["hashes"])
+        self.assertEqual(rows[0]["hashes"], ["abc1234567", "def5678901"])
     
+    def test_status_does_not_leak_to_next_table(self):
+        text = """| Task | Status |
+|---|---|
+| Task A | done |
+
+| Task | Hash |
+|---|---|
+| done | abc12345 |
+"""
+        self.assertEqual(len(grade_pass1.done_rows(text)), 1)
+
     def test_long_note_with_real_hash(self):
         """A row with a 200-char note followed by a real hash verifies."""
         long_note = "a" * 200
@@ -267,6 +276,14 @@ class TestMediumRefsAndNoCall(unittest.TestCase):
         
         result2 = grade_pass1.changed_files(str(self.repo.path), "main", "-badref")
         self.assertEqual(result2, [])
+        self.assertEqual(grade_pass1.changed_files(str(self.repo.path), "-base", "feature"), [])
+        self.assertEqual(grade_pass1.check_done_rows(str(self.repo.path), [], "-lead")["verified"], 0)
+        mock_run.assert_not_called()
+
+    @patch("grade_pass1.subprocess.run")
+    def test_double_dot_refs_are_rejected_without_git(self, mock_run):
+        self.assertEqual(grade_pass1.commits_not_on_main(str(self.repo.path), "feature..lead", "main"), [])
+        self.assertEqual(grade_pass1.changed_files(str(self.repo.path), "main", "feature..lead"), [])
         mock_run.assert_not_called()
 
 
@@ -288,6 +305,20 @@ class TestMissingOrUnreadableProgress(unittest.TestCase):
         )
         self.assertEqual(result["suggest"], "fail")
         self.assertIn("no progress file", result["reasons"])
+
+    def test_unreadable_progress_file(self):
+        with patch("grade_pass1.open", side_effect=OSError("unreadable")):
+            result = grade_pass1.grade(str(self.repo.path), "-invalid", "progress.md", ["*"])
+        self.assertEqual(result["suggest"], "fail")
+        self.assertIn("no progress file", result["reasons"])
+
+    def test_progress_read_is_bounded(self):
+        progress = self.repo.path / "progress.md"
+        progress.write_text("progress")
+        with patch("grade_pass1.open") as mock_open:
+            mock_open.return_value.__enter__.return_value.read.return_value = b"progress"
+            grade_pass1.grade(str(self.repo.path), "-invalid", str(progress), ["*"])
+        mock_open.return_value.__enter__.return_value.read.assert_called_once_with(262144)
 
 
 class TestGrade(unittest.TestCase):

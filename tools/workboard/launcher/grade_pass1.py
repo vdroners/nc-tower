@@ -38,9 +38,7 @@ def _run_git(worktree: str, args: List[str]) -> subprocess.CompletedProcess:
 
 def commits_not_on_main(worktree: str, branch: str, main: str = "main") -> List[str]:
     """Get short hashes of commits on branch but not on main, newest first."""
-    if branch.startswith("-") or main.startswith("-"):
-        return []
-    if not branch or not main:
+    if not _valid_ref(branch) or not _valid_ref(main):
         return []
     result = _run_git(worktree, ["rev-list", "--abbrev-commit", "--end-of-options", f"{main}..{branch}"])
     if result.returncode != 0:
@@ -68,7 +66,7 @@ def uncommitted(worktree: str) -> List[str]:
 
 def changed_files(worktree: str, base: str, branch: str) -> List[str]:
     """Get list of files changed between base and branch."""
-    if base.startswith("-") or branch.startswith("-"):
+    if not _valid_ref(base) or not _valid_ref(branch):
         return []
     result = _run_git(worktree, ["diff", "--name-only", "--end-of-options", f"{base}...{branch}"])
     if result.returncode != 0:
@@ -91,6 +89,21 @@ def scope_check(files: List[str], allowed: List[str]) -> Dict[str, Any]:
     return {"ok": len(outside) == 0, "outside": outside}
 
 
+def _valid_ref(ref: str) -> bool:
+    return bool(ref) and not ref.startswith("-") and ".." not in ref
+
+
+def _hash_tokens(text: str) -> List[str]:
+    """Return hashes bounded only by whitespace or accepted separators."""
+    hashes = []
+    for match in re.finditer(r'[0-9a-f]{7,40}', text):
+        before = text[match.start() - 1] if match.start() else ""
+        after = text[match.end()] if match.end() < len(text) else ""
+        if (not before or before.isspace() or before in ";|()[]{}") and (not after or after.isspace() or after in ";|()[]{}"):
+            hashes.append(match.group(0))
+    return hashes
+
+
 def done_rows(progress_text: str) -> List[Dict[str, Any]]:
     """Extract done rows from progress text: - [x] ... lines and markdown table rows with Status=done."""
     rows = []
@@ -103,42 +116,27 @@ def done_rows(progress_text: str) -> List[Dict[str, Any]]:
     for match in checkbox_pattern.finditer(relevant_text):
         full_row = match.group(0)
         label = match.group(1).strip()[:140]
-        # Match only tokens that are exactly fullmatched by [0-9a-f]{7,40} when split by non-alphanumeric or punctuation
-        # Specifically, check words/tokens bounded by whitespace or non-alphanumeric separators
-        # Let's split by non-alphanumeric / whitespace or use regex finding strictly delimited 7-40 hex chars
-        tokens = re.findall(r'(?i)(?:^|[^0-9a-fA-F])([0-9a-f]{7,40})(?:$|[^0-9a-fA-F])', full_row)
-        # Note: re.findall with capturing group returns the group. If there are overlapping boundaries or adjacent non-hex chars,
-        # let's be precise: iterate over all whitespace/separator delimited tokens:
-        raw_tokens = re.split(r'[\s,;|()[\]{}]+', full_row)
-        hashes = [t for t in raw_tokens if re.fullmatch(r'[0-9a-f]{7,40}', t, re.IGNORECASE)]
+        hashes = _hash_tokens(full_row)
         rows.append({"label": label, "hashes": hashes})
     
     # Pattern 2: Markdown table rows with Status cell = done
-    table_lines = [line.strip() for line in relevant_text.splitlines() if line.strip().startswith('|') and line.strip().endswith('|')]
-    if table_lines:
-        header_cells = None
-        status_col_idx = None
-        for line in table_lines:
-            cells = [c.strip() for c in line.split('|')[1:-1]]
-            if all(re.fullmatch(r':?-+:?', c) for c in cells if c):
-                continue
-            lower_cells = [c.lower() for c in cells]
-            if "status" in lower_cells:
-                header_cells = cells
-                status_col_idx = lower_cells.index("status")
-                continue
-            
-            if header_cells is not None and status_col_idx is not None:
-                if len(cells) > status_col_idx:
-                    status_val = cells[status_col_idx].lower()
-                    if status_val == "done":
-                        label_cells = [c for c in cells if c and c.lower() != "done"]
-                        label = (label_cells[0] if label_cells else "|".join(cells))[:140]
-                        raw_tokens = re.split(r'[\s,;|()[\]{}]+', line)
-                        hashes = [t for t in raw_tokens if re.fullmatch(r'[0-9a-f]{7,40}', t, re.IGNORECASE)]
-                        rows.append({"label": label, "hashes": hashes})
-            else:
-                pass
+    status_col_idx = None
+    for raw_line in relevant_text.splitlines():
+        line = raw_line.strip()
+        if not (line.startswith('|') and line.endswith('|')):
+            status_col_idx = None
+            continue
+        cells = [c.strip() for c in line.split('|')[1:-1]]
+        if all(re.fullmatch(r':?-+:?', c) for c in cells if c):
+            continue
+        lower_cells = [c.lower() for c in cells]
+        if "status" in lower_cells:
+            status_col_idx = lower_cells.index("status")
+            continue
+        if status_col_idx is not None and len(cells) > status_col_idx and cells[status_col_idx].lower() == "done":
+            label_cells = [c for c in cells if c and c.lower() != "done"]
+            label = (label_cells[0] if label_cells else "|".join(cells))[:140]
+            rows.append({"label": label, "hashes": _hash_tokens(line)})
 
     return rows
 
@@ -148,7 +146,7 @@ def check_done_rows(worktree: str, rows: List[Dict[str, Any]], ref: str) -> Dict
     verified = 0
     unverified_labels = []
     
-    if ref.startswith("-"):
+    if not _valid_ref(ref):
         return {"verified": 0, "unverified": [row.get("label", "unknown") for row in rows]}
     
     for row in rows:
