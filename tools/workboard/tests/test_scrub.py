@@ -93,8 +93,9 @@ class TestScrubLine(unittest.TestCase):
         )
         
         # 8c: 34-char base64url with uppercase, digit, - and _ -> masked
-        # Finding 6: fixture must contain uppercase, digit, - and _
-        b64url_mixed = "AbCdEfGhIjKlMnOpQrStUvWxYz0123-_"  # 34 chars, has upper + digit + - + _
+        # Counted: 26 letters + 6 digits + '-' + '_' = 34
+        b64url_mixed = "AbCdEfGhIjKlMnOpQrStUvWxYz012345-_"
+        self.assertEqual(len(b64url_mixed), 34)
         self.assertEqual(
             scrub.scrub_line(f"Value {b64url_mixed} end"),
             "Value [MASKED] end"
@@ -215,6 +216,91 @@ class TestScrubLine(unittest.TestCase):
         ]
         result = scrub.scrub_lines(input_lines)
         self.assertEqual(result, ["keep this", "also keep this", "final line"])
+
+    def test_overlapping_opaque_unions(self):
+        """Overlapping opaque spans merge into one [MASKED] union."""
+        merged = scrub.scrub_line(
+            "revc1-AbCdEfGhIjKlMnOpQrStUvWxYz0123456789/abcdefghijabcdefghij"
+        )
+        self.assertEqual(merged, "[MASKED]")
+        self.assertNotIn("/abcdef", merged)
+
+        self.assertEqual(
+            scrub.scrub_line("Data =" + "A" * 32 + "/" + "B" * 20 + " end"),
+            "Data [MASKED] end",
+        )
+        self.assertEqual(
+            scrub.scrub_line(
+                "Data Ab1" + "C" * 27 + "-" + "D" * 20 + "/" + "E" * 20 + " end"
+            ),
+            "Data [MASKED] end",
+        )
+        self.assertEqual(
+            scrub.scrub_line("pre-" + "a" * 32 + "-post"),
+            "pre-[MASKED]-post",
+        )
+
+        keep_cases = [
+            "apps/nc_gcs/src/components/PreflightChecklist.vue",
+            "src/components/preflightchecklistpanel/overview",
+            "revc1-composer-w5-signed-checklist-amend-void Run 2",
+            "2e28ceb6a",
+            "nvidia/nvidia/nemotron-3-ultra-550b-a55b",
+        ]
+        for case in keep_cases:
+            with self.subTest(case=case):
+                self.assertEqual(scrub.scrub_line(case), case)
+
+    def test_folded_url_userinfo(self):
+        """Folded userinfo and passwords containing '@' are fully masked."""
+        expected = "https://[MASKED]@files.example/x"
+        folded = [
+            "https://user:wonderland\n@files.example/x",
+            "https://user:wonder\nland@files.example/x",
+            "https://user:wonderland@\nfiles.example/x",
+        ]
+        for raw in folded:
+            with self.subTest(raw=raw):
+                result = scrub.scrub_line(raw)
+                self.assertEqual(result, expected)
+                self.assertNotIn("wonder", result)
+                self.assertNotIn("land", result)
+
+        at_pw = scrub.scrub_line("https://user:p@ss@host/x")
+        self.assertEqual(at_pw, "https://[MASKED]@host/x")
+        self.assertNotIn("ss@host", at_pw)
+
+        self.assertEqual(
+            scrub.scrub_line("https://u:p@s3.amazonaws.com/bucket"),
+            "https://[MASKED]@s3.amazonaws.com/bucket",
+        )
+        self.assertEqual(
+            scrub.scrub_line("https://u:p@one.example/a https://u:q@two.example/b"),
+            "https://[MASKED]@one.example/a https://[MASKED]@two.example/b",
+        )
+        self.assertEqual(
+            scrub.scrub_line("https://alice@files.example/a"),
+            "https://[MASKED]@files.example/a",
+        )
+        self.assertEqual(
+            scrub.scrub_line("see https://example.test/x now"),
+            "see https://example.test/x now",
+        )
+
+    def test_split_key_chunks(self):
+        """A key split over several lines is masked; an ordinary word stays."""
+        self.assertEqual(
+            scrub.scrub_line("Calling sk-FAKEFAKE\nFAKEFAKE\nFAKE1234 now"),
+            "Calling [MASKED] now",
+        )
+        self.assertEqual(
+            scrub.scrub_line("Bearer FAKEFAKE\nFAKE1234"),
+            "[MASKED]",
+        )
+        self.assertEqual(
+            scrub.scrub_line("Calling sk-FAKEFAKE please now"),
+            "Calling [MASKED] please now",
+        )
 
     def test_module_constants_exist(self):
         """DROP_WORDS constant exists with correct values."""
