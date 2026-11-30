@@ -27,7 +27,7 @@ progress="${HOME}/claude-jobs/${name}.progress.md"
 if [ -f "$rr_hook" ]; then
   bash "$rr_hook" warn --prompt "$pf" --stderr-only || true
 fi
-agent=/home/vdroners/.local/bin/cursor-agent
+agent=${CURSOR_BIN:-/home/vdroners/.local/bin/cursor-agent}
 wrapped=~/claude-jobs/.wrap-cursor-$name.txt
 {
   echo "If you make a git commit for this job, end the commit message with a Linux-style trailer naming Cursor and the model you used, for example:"
@@ -37,7 +37,13 @@ wrapped=~/claude-jobs/.wrap-cursor-$name.txt
   echo "--- task ---"
   cat "$pf"
 } > "$wrapped"
-tmux has-session -t cc 2>/dev/null || tmux new-session -d -s cc -n home
-tmux new-window -t cc -n "cur-$name" "echo \$\$ > $lock; echo cursor:$name > $lock.name; rr_id=\$(bash \"$rr_hook\" begin --builder cursor --item \"$name\" --kind build --model \"$model\" --provider cursor --dir \"$dir\" --log \"$log\" --prompt \"$pf\" --progress \"$progress\" --quiet-warn) || true; $rtk_on cd $dir && $agent -p \"\$(cat $wrapped)\" --model $model --output-format stream-json --trust --force --workspace $dir 2>&1 | tee $log; bash \"$rr_hook\" warn --prompt \"$pf\" --log \"$log\" --log-only || true; rr_out=\$(bash \"$rr_hook\" close --run-id \"\$rr_id\" --status auto --style plain --dir \"$dir\" --log \"$log\" --progress \"$progress\" --provider cursor --usage cursor) || true; rm -f $lock $lock.name $lock.dir $wrapped; $rtk_off echo DONE >> $log; echo \"\$(date '+%F %T') cursor $name $log\${rr_out}\" >> ~/claude-jobs/done.log; setsid -f $HOME/.local/bin/jobqueue finish cursor $name $log >/dev/null 2>&1; exec bash"
-joblock_wait_handoff "$lock" $$ || true
+# CURSOR_FOREGROUND=1 runs the job in this shell. Default 0 keeps the tmux cc window.
+inner="echo \$\$ > $lock; echo cursor:$name > $lock.name; rr_id=\$(bash \"$rr_hook\" begin --builder cursor --item \"$name\" --kind build --model \"$model\" --provider cursor --dir \"$dir\" --log \"$log\" --prompt \"$pf\" --progress \"$progress\" --quiet-warn) || true; $rtk_on cd $dir && $agent -p \"\$(cat $wrapped)\" --model $model --output-format stream-json --trust --force --workspace $dir 2>&1 | tee $log; bash \"$rr_hook\" warn --prompt \"$pf\" --log \"$log\" --log-only || true; rr_out=\$(bash \"$rr_hook\" close --run-id \"\$rr_id\" --status auto --style plain --dir \"$dir\" --log \"$log\" --progress \"$progress\" --provider cursor --usage cursor) || true; rm -f $lock $lock.name $lock.dir $wrapped; $rtk_off echo DONE >> $log; echo \"\$(date '+%F %T') cursor $name $log\${rr_out}\" >> ~/claude-jobs/done.log; setsid -f $HOME/.local/bin/jobqueue finish cursor $name $log >/dev/null 2>&1; exec bash"
+if [ "${CURSOR_FOREGROUND:-0}" = 1 ]; then
+  bash -c "${inner%; exec bash}" || true
+else
+  tmux has-session -t cc 2>/dev/null || tmux new-session -d -s cc -n home
+  tmux new-window -t cc -n "cur-$name" "$inner"
+  joblock_wait_handoff "$lock" $$ || true
+fi
 echo "started slot$slot tmux cc:cur-$name model=$model rtk=$rtk_note log=$log"
