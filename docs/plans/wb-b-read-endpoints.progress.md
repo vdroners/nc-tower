@@ -42,5 +42,13 @@ Branch: feat/wb-b-read-endpoints · Base: main 94f6746
   - Command: `python3 -m unittest sidecar/test_workboard.py sidecar/test_parity.py sidecar/test_inventory.py`
   - Result: Ran 71 tests, OK (0 failures, 0 errors). (Added 15 new tests in `TestWorkboardBF3Fixes`.)
 
+## Fix round 4
+- [x] BF4-1 ca3a43e — opaque-run tails: single span pass with merge+grow; Data =A*32/B*20 -> [MASKED]; Ab1C*27-D*20/E*20 -> [MASKED]; revc1-.../abcdefghij... -> no tail left
+- [x] BF4-2 ca3a43e — path over-mask: pattern (b) skips runs with 2+ '/' and no '+' and no '='; Editing src/components/PreflightChecklistPanel/Item2.vue unchanged; apps/nc_gcs/src/components/PreflightChecklist.vue unchanged; 40+ one '/' upper+digit still masked
+- [x] BF4-3 ca3a43e — progress file updated with this section
+- Test command & results:
+  - Command: `python3 -m unittest sidecar/test_workboard.py sidecar/test_parity.py sidecar/test_inventory.py`
+  - Result: Ran 83 tests, OK (0 failures, 0 errors). (Added 12 new tests in `TestWorkboardBF4Fixes`.)
+
 ## Found, not fixed
 - None
