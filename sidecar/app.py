@@ -23,6 +23,7 @@ from typing import Any
 from urllib.parse import parse_qs, unquote, urlparse
 
 from chassis_fan import ChassisFanController
+from workboard import load_workboard
 from inventory import (
     SmartTrendSampler,
     TempHistorySampler,
@@ -2319,6 +2320,10 @@ def _backup_summary() -> dict[str, Any]:
     }
 
 
+def ops_workboard() -> dict[str, Any]:
+    return load_workboard(OPS_ROOT / "state" / "workboard.json")
+
+
 def ops_inbox_summary() -> dict[str, Any]:
     inbox = OPS_ROOT / "inbox"
     state = OPS_ROOT / "state"
@@ -2594,6 +2599,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(200, stacks())
             elif path == "/ops/inbox-summary":
                 self._send(200, ops_inbox_summary())
+            elif path == "/ops/workboard":
+                self._send(200, ops_workboard())
             elif path == "/ops/timeline":
                 try:
                     hours = int((query.get("hours") or ["24"])[0])
