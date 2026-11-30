@@ -19,6 +19,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlparse
 
@@ -303,21 +304,302 @@ def _number(value: str) -> int | float | str | None:
         return value
 
 
-def _statvfs(path: str) -> dict[str, Any]:
+def _norm_mount(mount: str) -> str:
+    mount = mount.replace("\\040", " ").replace("\\011", "\t").replace("\\x20", " ").replace("\\x09", "\t")
+    mount = mount.strip()
+    if not mount:
+        return ""
+    if mount != "/":
+        mount = mount.rstrip("/")
+    return mount or "/"
+
+
+def _mount_contains(mount: str, path: str) -> bool:
+    mount_n = _norm_mount(mount)
+    path_n = _norm_mount(path)
+    if not mount_n or not path_n:
+        return False
+    if mount_n == "/":
+        return path_n.startswith("/")
+    return path_n == mount_n or path_n.startswith(mount_n + "/")
+
+
+def _longest_mount(path: str, mountpoints: list[str]) -> str | None:
+    best: str | None = None
+    best_len = -1
+    for mount in mountpoints:
+        mount_n = _norm_mount(mount)
+        if mount_n and _mount_contains(mount_n, path) and len(mount_n) > best_len:
+            best = mount_n
+            best_len = len(mount_n)
+    return best
+
+
+def _mountpoints_from_rows(rows: list[dict[str, Any]]) -> list[str]:
+    points: list[str] = []
+    seen: set[str] = set()
+    for row in rows:
+        mount = _norm_mount(str(row.get("mountpoint") or ""))
+        if mount and mount not in seen:
+            seen.add(mount)
+            points.append(mount)
+    return points
+
+
+def _read_host_mountpoints() -> list[str]:
+    # PID 1's table is the host's under pid:host. The container's own table
+    # lists a bind of an unmounted directory (such as /media/6TB) as a mount.
+    return _mountpoints_from_rows(_mount_rows())
+
+
+def _in_container() -> bool:
+    return Path("/.dockerenv").is_file() or Path("/run/.containerenv").is_file()
+
+
+def _is_media_path(path: str) -> bool:
+    parts = [part for part in _norm_mount(path).split("/") if part]
+    return "media" in parts or "mnt" in parts
+
+
+def _usage_fields(st: Any) -> dict[str, int | float]:
+    total = int(st.f_frsize) * int(st.f_blocks)
+    free = int(st.f_frsize) * int(st.f_bavail)
+    used = total - free
+    return {
+        "total_b": total,
+        "used_b": used,
+        "free_b": free,
+        "used_pct": round(used * 100 / total, 1) if total else 0.0,
+    }
+
+
+def _findmnt_target(path: str, *, host_namespace: bool) -> str | None:
+    """findmnt -T. In a container this must run in the host mount namespace.
+
+    Container-local findmnt reports the Docker bind of /media/6TB as TARGET
+    /media/6TB. The host's findmnt reports TARGET /, the filesystem that is
+    actually full.
+    """
+    if host_namespace:
+        nsenter = _nsenter_bin()
+        if not nsenter:
+            return None
+        argv = [
+            nsenter,
+            "--target",
+            "1",
+            "--mount",
+            "--",
+            "/usr/bin/findmnt",
+            "-T",
+            path,
+            "-n",
+            "-o",
+            "TARGET",
+        ]
+    else:
+        binary = _which("findmnt")
+        if not binary:
+            return None
+        argv = [binary, "-T", path, "-n", "-o", "TARGET"]
+    result = _run(argv, timeout=5)
+    if result.get("exit") != 0:
+        return None
+    lines = [line.strip() for line in (result.get("stdout") or "").splitlines() if line.strip()]
+    if not lines:
+        return None
+    # Stacked mounts (autofs under cifs) share a target. The last line is the top.
+    return _norm_mount(lines[-1])
+
+
+def _mount_by_device(path: str) -> str | None:
+    """Walk parents with os.path.ismount. Wrong inside a container: a bind of an
+    unmounted host directory has a different device from its parent there.
+    """
+    current = _norm_mount(os.path.abspath(path))
     try:
-        st = os.statvfs(path)
-        total = st.f_frsize * st.f_blocks
-        free = st.f_frsize * st.f_bavail
-        used = total - free
-        return {
-            "path": path,
-            "total_b": total,
-            "used_b": used,
-            "free_b": free,
-            "used_pct": round(used * 100 / total, 1) if total else 0.0,
-        }
-    except OSError as exc:
-        return {"path": path, "error": str(exc)}
+        if not os.path.exists(current):
+            return None
+    except OSError:
+        return None
+    while True:
+        if os.path.ismount(current):
+            return _norm_mount(current)
+        parent = _norm_mount(os.path.dirname(current))
+        if parent == current:
+            return None
+        current = parent
+
+
+def _resolve_real_mount(path: str, mountpoints: list[str] | None = None) -> str | None:
+    norm = _norm_mount(os.path.abspath(path))
+    if mountpoints is not None:
+        return _longest_mount(norm, mountpoints)
+    if _in_container():
+        via = _findmnt_target(norm, host_namespace=True)
+        if via:
+            return via
+    found = _longest_mount(norm, _read_host_mountpoints())
+    if found is not None:
+        return found
+    via = _findmnt_target(norm, host_namespace=_in_container())
+    if via:
+        return via
+    if not _in_container():
+        return _mount_by_device(norm)
+    return None
+
+
+def _path_on_host(path: str) -> bool:
+    try:
+        if os.path.exists(path):
+            return True
+    except OSError:
+        pass
+    if not path.startswith("/"):
+        return False
+    roots = ["/proc/1/root"]
+    host_root = str(HOST_PROC / "1" / "root")
+    if host_root not in roots:
+        roots.append(host_root)
+    for root in roots:
+        try:
+            if os.path.exists(root + path):
+                return True
+        except OSError:
+            continue
+    return False
+
+
+def _host_root_vfs() -> Any | None:
+    """statvfs of the host's `/`.
+
+    The sidecar's own `/` is the container overlay, which on this estate lives
+    on /media/4TB, so os.statvfs('/') never describes the host root NVMe.
+    """
+    try:
+        local_dev = os.stat("/").st_dev
+    except OSError:
+        local_dev = None
+    candidates = ["/proc/1/root"]
+    host_root = str(HOST_PROC / "1" / "root")
+    if host_root not in candidates:
+        candidates.append(host_root)
+    saw_same_device = False
+    for candidate in candidates:
+        try:
+            dev = os.stat(candidate).st_dev
+        except OSError:
+            continue
+        if local_dev is not None and dev == local_dev:
+            saw_same_device = True
+            continue
+        try:
+            return os.statvfs(candidate)
+        except OSError:
+            continue
+    if saw_same_device or not _in_container():
+        try:
+            return os.statvfs("/")
+        except OSError:
+            return None
+    parsed = _statvfs_via_nsenter("/")
+    if parsed is not None:
+        return parsed
+    try:
+        return os.statvfs("/")
+    except OSError:
+        return None
+
+
+def _statvfs_via_nsenter(path: str) -> Any | None:
+    nsenter = _nsenter_bin()
+    if not nsenter:
+        return None
+    result = _run(
+        [nsenter, "--target", "1", "--mount", "--", "/usr/bin/stat", "-f", "-c", "%S %b %a", path],
+        timeout=5,
+    )
+    if result.get("exit") != 0:
+        return None
+    parts = (result.get("stdout") or "").split()
+    if len(parts) < 3:
+        return None
+    try:
+        frsize, blocks, bavail = int(parts[0]), int(parts[1]), int(parts[2])
+    except ValueError:
+        return None
+    return SimpleNamespace(f_frsize=frsize, f_blocks=blocks, f_bavail=bavail)
+
+
+def _host_root_disk_row() -> dict[str, Any]:
+    st = _host_root_vfs()
+    if st is None:
+        return {"path": "/", "mounted": False, "real_mount": "/", "error": "unreadable"}
+    return {"path": "/", "mounted": True, "real_mount": "/", **_usage_fields(st)}
+
+
+def _statvfs(path: str, *, mountpoints: list[str] | None = None) -> dict[str, Any]:
+    """Usage for one configured path, labeled only when that path is a real mount.
+
+    An existing directory that is not a mount point (unmounted /media/6TB on
+    the host root) must not inherit the parent filesystem's used_pct. Callers
+    inside the container pass no mount table so resolution uses host findmnt.
+    """
+    norm = _norm_mount(os.path.abspath(path))
+    if not _path_on_host(norm):
+        try:
+            os.statvfs(norm)
+        except OSError as exc:
+            return {"path": path, "error": str(exc), "mounted": False}
+        return {"path": path, "error": "unreadable", "mounted": False}
+
+    real = _resolve_real_mount(norm, mountpoints)
+    real_norm = _norm_mount(real) if real else None
+    if real_norm is not None and real_norm == norm:
+        err = "unreadable"
+        if norm == "/":
+            st = _host_root_vfs()
+        else:
+            try:
+                st = os.statvfs(norm)
+                err = ""
+            except OSError as exc:
+                st = _statvfs_via_nsenter(norm)
+                err = str(exc)
+        if st is None:
+            return {"path": path, "error": err or "unreadable", "mounted": False, "real_mount": real_norm}
+        return {"path": path, "mounted": True, "real_mount": norm, **_usage_fields(st)}
+
+    row: dict[str, Any] = {
+        "path": path,
+        "mounted": False,
+        "real_mount": real_norm,
+        "used_pct": None,
+    }
+    if _is_media_path(norm):
+        row["missing_drive"] = True
+    return row
+
+
+def _disk_rows(paths: list[str] | None = None) -> list[dict[str, Any]]:
+    """One row per configured path, plus host `/` once when it was not configured."""
+    chosen = list(paths) if paths is not None else list(DISK_PATHS)
+    rows = [_statvfs(path) for path in chosen]
+    has_root = any(
+        row.get("path") == "/" and row.get("mounted") is True and row.get("used_pct") is not None
+        for row in rows
+    )
+    if has_root:
+        return rows
+    root = _host_root_disk_row()
+    if root.get("used_pct") is not None:
+        rows = [row for row in rows if row.get("path") != "/"]
+        rows.append(root)
+        return rows
+    if not any(row.get("path") == "/" for row in rows):
+        rows.append(root)
+    return rows
 
 
 def _cpu_times() -> tuple[int, int]:
@@ -456,7 +738,7 @@ def host_summary() -> dict[str, Any]:
         "swap_total": mem.get("SwapTotal"),
         "swap_free": mem.get("SwapFree"),
         "uptime_s": _number(uptime[0]) if uptime else None,
-        "disks": [_statvfs(path) for path in DISK_PATHS],
+        "disks": _disk_rows(),
         "cpu_pct": _cpu_pct(),
         "package_temp_c": _package_temperature(),
         "ifaces": _interfaces(),
