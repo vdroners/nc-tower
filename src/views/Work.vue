@@ -19,6 +19,25 @@
 			</div>
 			<p v-else class="nc-tower-work-header nc-tower-work-header--compact" :class="levelClass">{{ phoneHeader }}</p>
 
+			<div class="nc-tower-work-queue-controls">
+				<div v-for="queue in queues" :key="'controls-' + queue.id" class="nc-tower-work-queue" :data-queue="queue.id">
+					<template v-if="queueControlState(queue) === 'running'">
+						<span class="nc-tower-work-runner">Runner running</span>
+						<button v-if="queue.paused !== true"
+							type="button"
+							data-verb="fu_queue_pause"
+							:disabled="isPending('fu_queue_pause:' + queue.id)"
+							@click="openPause(queue)">Pause</button>
+					</template>
+					<button v-else
+						type="button"
+						data-verb="fu_queue_resume"
+						:disabled="isPending('fu_queue_resume:' + queue.id)"
+						@click="openResume(queue)">Start runner</button>
+					<p v-for="line in outcomesFor(queue.id, 'queue')" :key="line.scopeId" class="nc-tower-work-outcome">{{ line.text }}</p>
+				</div>
+			</div>
+
 			<StatusBanner v-if="header.stale"
 				level="crit"
 				:count="1"
@@ -56,9 +75,43 @@
 							</li>
 						</ol>
 						<p v-if="ask.askedAt" class="nc-tower-muted">{{ ask.askedAt }}</p>
+						<div class="nc-tower-work-actions">
+							<button type="button"
+								data-verb="answer_needs_sarge"
+								:disabled="isPending('answer:' + ask.id)"
+								@click="openAnswer(ask)">Answer</button>
+						</div>
+						<p v-for="line in outcomesFor(ask.id, 'ask')" :key="line.scopeId" class="nc-tower-work-outcome">{{ line.text }}</p>
 					</article>
 				</template>
 				<template v-else>
+					<div v-if="section.name === 'queued'" class="nc-tower-work-orders">
+						<div v-for="queue in queuesWithRows" :key="'order-' + queue.id" class="nc-tower-work-order" :data-queue="queue.id">
+							<ol>
+								<li v-for="entry in orderRows(queue)"
+									:key="queue.id + '-' + entry.id"
+									class="nc-tower-work-order__row"
+									:data-id="entry.id"
+									:data-started="rowStarted(entry) ? 'true' : 'false'"
+									:draggable="rowStarted(entry) ? 'false' : 'true'"
+									@dragstart="onDragStart(queue, entry, $event)"
+									@dragover.prevent
+									@drop.prevent="onDrop(queue, entry)">
+									<span>{{ entry.title || entry.id }}</span>
+									<button type="button"
+										:disabled="rowStarted(entry) || waitingIndex(queue, entry.id) <= 0"
+										@click="onStep(queue, entry.id, -1)">Up</button>
+									<button type="button"
+										:disabled="rowStarted(entry) || waitingIndex(queue, entry.id) < 0 || waitingIndex(queue, entry.id) >= draftIds(queue).length - 1"
+										@click="onStep(queue, entry.id, 1)">Down</button>
+								</li>
+							</ol>
+							<button type="button"
+								data-verb="reorder_queue"
+								:disabled="isPending('reorder:' + queue.id)"
+								@click="openReorder(queue)">Save order</button>
+						</div>
+					</div>
 					<div class="nc-tower-work-list">
 						<article v-for="row in rowsFor(section.name)" :key="row.id" class="nc-tower-work-card">
 							<div class="nc-tower-work-card__head">
@@ -83,6 +136,20 @@
 							<p class="nc-tower-work-elapsed">{{ row.elapsedText }}</p>
 							<p v-if="row.verdict" class="nc-tower-work-verdict">{{ row.verdict }}</p>
 							<p v-if="row.queueText" class="nc-tower-work-queue">{{ row.queueText }}</p>
+							<div class="nc-tower-work-actions">
+								<button v-for="action in actionsFor(row, section.name)"
+									:key="action.scopeId"
+									type="button"
+									:data-verb="action.verb"
+									:disabled="isPending(action.scopeId)"
+									@click="onAction(action, row)">{{ action.label }}</button>
+								<button v-if="showUndo(row.id)"
+									type="button"
+									class="nc-tower-work-undo"
+									:disabled="isPending('undo:' + row.id)"
+									@click="undoAck(row.id)">Undo</button>
+							</div>
+							<p v-for="line in outcomesFor(row.id, 'item')" :key="line.scopeId" class="nc-tower-work-outcome">{{ line.text }}</p>
 							<button type="button"
 								class="nc-tower-work-details"
 								:aria-expanded="isOpen(row.id) ? 'true' : 'false'"
@@ -122,6 +189,15 @@
 				</template>
 			</Section>
 		</template>
+		<WorkControlDialog v-if="dialog"
+			:key="dialog.scopeId"
+			v-bind="dialog"
+			:open="true"
+			:phone="phone"
+			:pending="isPending(dialog.scopeId)"
+			@cancel="closeDialog"
+			@confirm="submitDialog"
+			@field="onDialogField" />
 	</div>
 </template>
 
@@ -133,7 +209,29 @@ import Section from '../components/Section.vue'
 import SeverityDot from '../components/SeverityDot.vue'
 import StatusBanner from '../components/StatusBanner.vue'
 import UsageBar from '../components/UsageBar.vue'
+import WorkControlDialog from '../components/WorkControlDialog.vue'
 import Poller from '../services/poll.js'
+import {
+	BUILDER_OPTIONS,
+	GRADE_SCALE,
+	builderIdOf,
+	canStopStage,
+	deployPhrase,
+	deployVersion,
+	formatOutcome,
+	moveWaitingId,
+	newIdempotencyKey,
+	orderLines,
+	pauseMessage,
+	pollCommand,
+	queueControlState,
+	requestCommand,
+	resumeMessage,
+	rowSecurity,
+	rowStarted,
+	stepWaitingId,
+	targetUsageText,
+} from '../services/workboardCommands.js'
 import {
 	buildSections,
 	checklistRowState,
@@ -186,8 +284,9 @@ function writeFilters(value) {
 }
 
 /**
- * Read-only Work board. Polls the schema-1 view-model every 30 seconds.
- * Answer buttons and the other controls belong to a later slice.
+ * Work board. Polls the schema-1 view-model every 30 seconds.
+ * Controls only request a command. The runner re-checks before it runs one.
+ * Dialog drafts and pending flags are keyed by item id (trap 8).
  */
 export default {
 	name: 'Work',
@@ -199,6 +298,7 @@ export default {
 		SeverityDot,
 		StatusBanner,
 		UsageBar,
+		WorkControlDialog,
 	},
 	data() {
 		return {
@@ -209,6 +309,12 @@ export default {
 			showAllQueued: false,
 			openDetails: {},
 			filters: readFilters(),
+			dialog: null,
+			outcomes: {},
+			pending: {},
+			orderDrafts: {},
+			dragId: '',
+			dragQueue: '',
 		}
 	},
 	computed: {
@@ -270,6 +376,16 @@ export default {
 		},
 		queuedMore() {
 			return this.filtered('queued').length > 5 && !this.showAllQueued
+		},
+		queues() {
+			const board = this.sourceBoard
+			if (!board || !Array.isArray(board.queues)) {
+				return []
+			}
+			return board.queues.filter((queue) => queue && typeof queue.id === 'string' && queue.id)
+		},
+		queuesWithRows() {
+			return this.queues.filter((queue) => Array.isArray(queue.rows))
 		},
 		sectionList() {
 			return [
@@ -525,6 +641,559 @@ export default {
 			const hash = check && typeof check.commit === 'string' ? check.commit : ''
 			return commitUrl(hash, this.repoFor(row))
 		},
+		queueControlState,
+		rowStarted,
+		/**
+		 * @param {string} scopeId
+		 * @return {boolean}
+		 */
+		isPending(scopeId) {
+			return this.pending[scopeId] === true
+		},
+		/**
+		 * @param {string} id item, ask, or queue id
+		 * @return {Array<object>}
+		 */
+		outcomesFor(id, bucket) {
+			const lines = []
+			for (const key of Object.keys(this.outcomes)) {
+				const line = this.outcomes[key]
+				if (line && line.itemId === id && line.bucket === bucket) {
+					lines.push(line)
+				}
+			}
+			return lines
+		},
+		/**
+		 * @param {string} id
+		 * @return {object|null}
+		 */
+		rawItem(id) {
+			const board = this.sourceBoard
+			const items = board && Array.isArray(board.items) ? board.items : []
+			return items.find((item) => item && item.id === id) || null
+		},
+		/**
+		 * @param {object} row card
+		 * @param {string} sectionName
+		 * @return {Array<object>}
+		 */
+		actionsFor(row, sectionName) {
+			const item = this.rawItem(row.id) || {}
+			const stage = typeof item.stage === 'string' ? item.stage : ''
+			const actions = []
+			if (sectionName === 'problems') {
+				actions.push({ verb: 'ack_problem', label: 'Acknowledge', scopeId: `ack:${row.id}` })
+			}
+			if (canStopStage(stage)) {
+				actions.push({ verb: 'stop_job', label: 'Stop', scopeId: `stop:${row.id}` })
+			}
+			if (sectionName !== 'queued') {
+				actions.push({ verb: 'mark_grade', label: 'Mark grade', scopeId: `grade:${row.id}` })
+				actions.push({ verb: 'requeue_findings', label: 'Requeue', scopeId: `requeue:${row.id}` })
+			}
+			if (stage === 'queued' || stage === 'held') {
+				actions.push({ verb: 'move_builder', label: 'Move builder', scopeId: `move:${row.id}` })
+			}
+			if (deployVersion(item)) {
+				actions.push({ verb: 'approve_deploy', label: 'Approve deploy', scopeId: `deploy:${row.id}` })
+			}
+			return actions
+		},
+		/**
+		 * @param {string} id
+		 * @return {boolean}
+		 */
+		showUndo(id) {
+			const line = this.outcomes[`ack:${id}`]
+			return Boolean(line && (line.state === 'requested' || line.state === 'done'))
+		},
+		/**
+		 * @param {object} queue
+		 * @return {Array<string>}
+		 */
+		baselineIds(queue) {
+			if (!queue || !Array.isArray(queue.rows)) {
+				return []
+			}
+			return queue.rows.filter((row) => row && row.id && !rowStarted(row)).map((row) => row.id)
+		},
+		/**
+		 * Draft order for this queue only. A refresh that changes the waiting
+		 * set drops the draft instead of applying it to a different row set.
+		 *
+		 * @param {object} queue
+		 * @return {Array<string>}
+		 */
+		draftIds(queue) {
+			const base = this.baselineIds(queue)
+			const draft = this.orderDrafts[queue.id]
+			if (!Array.isArray(draft)) {
+				return base
+			}
+			if (draft.length !== base.length || draft.some((id) => !base.includes(id))) {
+				return base
+			}
+			return draft
+		},
+		/**
+		 * @param {object} queue
+		 * @param {string} id
+		 * @return {number}
+		 */
+		waitingIndex(queue, id) {
+			return this.draftIds(queue).indexOf(id)
+		},
+		/**
+		 * @param {object} queue
+		 * @return {Array<object>}
+		 */
+		orderRows(queue) {
+			const rows = Array.isArray(queue.rows) ? queue.rows.filter((row) => row && row.id) : []
+			const started = rows.filter((row) => rowStarted(row))
+			const byId = {}
+			for (const row of rows) {
+				if (!rowStarted(row)) {
+					byId[row.id] = row
+				}
+			}
+			const waiting = []
+			for (const id of this.draftIds(queue)) {
+				if (byId[id]) {
+					waiting.push(byId[id])
+				}
+			}
+			return started.concat(waiting)
+		},
+		/**
+		 * @param {object} action
+		 * @param {object} row
+		 */
+		onAction(action, row) {
+			if (!action || this.isPending(action.scopeId)) {
+				return
+			}
+			if (action.verb === 'ack_problem') {
+				this.sendDirect({
+					verb: 'ack_problem',
+					scopeId: action.scopeId,
+					itemId: row.id,
+					bucket: 'item',
+					args: { item: row.id },
+					confirmText: '',
+					idempotencyKey: newIdempotencyKey(),
+				})
+				return
+			}
+			this.openForRow(action.verb, row)
+		},
+		/**
+		 * @param {string} id
+		 */
+		undoAck(id) {
+			this.sendDirect({
+				verb: 'ack_problem',
+				scopeId: `undo:${id}`,
+				itemId: id,
+				bucket: 'item',
+				args: { item: id },
+				note: 'undo',
+				confirmText: 'undo',
+				idempotencyKey: newIdempotencyKey(),
+			})
+		},
+		/**
+		 * @param {object} queue
+		 */
+		openPause(queue) {
+			const message = pauseMessage(queue)
+			this.openDialog({
+				kind: 'pause',
+				verb: 'fu_queue_pause',
+				scopeId: `fu_queue_pause:${queue.id}`,
+				itemId: queue.id,
+				title: 'Pause FU queue',
+				message,
+				confirmLabel: 'Pause',
+				bucket: 'queue',
+			})
+		},
+		/**
+		 * @param {object} queue
+		 */
+		openResume(queue) {
+			const message = resumeMessage(queue)
+			this.openDialog({
+				kind: 'resume',
+				verb: 'fu_queue_resume',
+				scopeId: `fu_queue_resume:${queue.id}`,
+				itemId: queue.id,
+				title: 'Start runner',
+				message,
+				confirmLabel: 'Start runner',
+				bucket: 'queue',
+			})
+		},
+		/**
+		 * @param {object} queue
+		 */
+		openReorder(queue) {
+			if (this.isPending(`reorder:${queue.id}`)) {
+				return
+			}
+			const oldIds = this.baselineIds(queue)
+			const newIds = this.draftIds(queue).slice()
+			this.openDialog({
+				kind: 'reorder',
+				verb: 'reorder_queue',
+				scopeId: `reorder:${queue.id}`,
+				itemId: queue.id,
+				title: 'Save order',
+				message: 'Save this order?',
+				confirmLabel: 'Save order',
+				lines: orderLines(oldIds, newIds),
+				oldText: oldIds.join(', '),
+				newText: newIds.join(', '),
+				order: newIds,
+				bucket: 'queue',
+			})
+		},
+		/**
+		 * @param {object} ask
+		 */
+		openAnswer(ask) {
+			this.openDialog({
+				kind: 'answer',
+				verb: 'answer_needs_sarge',
+				scopeId: `answer:${ask.id}`,
+				itemId: ask.id,
+				title: 'Answer Needs Sarge',
+				message: ask.question || '',
+				confirmLabel: 'Send answer',
+				answer: '',
+				bucket: 'ask',
+			})
+		},
+		/**
+		 * @param {string} verb
+		 * @param {object} row
+		 */
+		openForRow(verb, row) {
+			const item = this.rawItem(row.id) || {}
+			const security = rowSecurity(item)
+			let builderId = builderIdOf(item)
+			if (security && builderId === 'openclaw') {
+				builderId = 'grok'
+			}
+			const builders = BUILDER_OPTIONS.map((option) => ({
+				id: option.id,
+				label: option.label,
+				disabled: security && option.id === 'openclaw',
+			}))
+			if (verb === 'stop_job') {
+				const verified = row.percentKind === 'verified' && row.percent != null
+				this.openDialog({
+					kind: 'stop',
+					verb,
+					scopeId: `stop:${row.id}`,
+					itemId: row.id,
+					title: 'Stop job',
+					message: '',
+					confirmLabel: 'Stop',
+					jobTitle: row.title,
+					builder: row.builderLine,
+					elapsed: row.elapsedText,
+					progress: verified ? `${Math.round(row.percent)}%` : 'none',
+					reason: '',
+					bucket: 'item',
+				})
+				return
+			}
+			if (verb === 'mark_grade') {
+				this.openDialog({
+					kind: 'grade',
+					verb,
+					scopeId: `grade:${row.id}`,
+					itemId: row.id,
+					title: 'Mark grade',
+					message: row.title,
+					confirmLabel: 'Save grade',
+					grade: '',
+					note: '',
+					grades: GRADE_SCALE.slice(),
+					bucket: 'item',
+				})
+				return
+			}
+			if (verb === 'requeue_findings') {
+				this.openDialog({
+					kind: 'requeue',
+					verb,
+					scopeId: `requeue:${row.id}`,
+					itemId: row.id,
+					title: 'Requeue with findings',
+					message: row.title,
+					confirmLabel: 'Requeue',
+					builderId,
+					builders,
+					bucket: 'item',
+				})
+				return
+			}
+			if (verb === 'move_builder') {
+				this.openDialog({
+					kind: 'move',
+					verb,
+					scopeId: `move:${row.id}`,
+					itemId: row.id,
+					title: 'Move builder',
+					message: row.title,
+					confirmLabel: 'Move',
+					builderId,
+					builders,
+					usageText: targetUsageText(this.sourceBoard, builderId),
+					bucket: 'item',
+				})
+				return
+			}
+			if (verb === 'approve_deploy') {
+				const version = deployVersion(item)
+				this.openDialog({
+					kind: 'deploy',
+					verb,
+					scopeId: `deploy:${row.id}`,
+					itemId: row.id,
+					title: 'Approve deploy',
+					message: row.title,
+					confirmLabel: 'Approve deploy',
+					version,
+					phrase: deployPhrase(version),
+					typed: '',
+					bucket: 'item',
+				})
+			}
+		},
+		/**
+		 * Replace the open dialog. A new scope gets an empty draft and a new key.
+		 *
+		 * @param {object} fields
+		 */
+		openDialog(fields) {
+			if (this.isPending(fields.scopeId)) {
+				return
+			}
+			this.dialog = {
+				error: '',
+				reason: '',
+				grade: '',
+				note: '',
+				answer: '',
+				typed: '',
+				builderId: '',
+				builders: [],
+				usageText: '',
+				lines: [],
+				oldText: '',
+				newText: '',
+				order: [],
+				phrase: '',
+				version: '',
+				jobTitle: '',
+				builder: '',
+				elapsed: '',
+				progress: '',
+				message: '',
+				confirmLabel: 'Confirm',
+				...fields,
+				idempotencyKey: newIdempotencyKey(),
+			}
+		},
+		closeDialog() {
+			if (this.dialog && this.isPending(this.dialog.scopeId)) {
+				return
+			}
+			this.dialog = null
+		},
+		/**
+		 * @param {{field: string, value: string}} payload
+		 */
+		onDialogField(payload) {
+			if (!this.dialog || !payload || !payload.field) {
+				return
+			}
+			this.$set(this.dialog, payload.field, payload.value)
+			if (payload.field === 'builderId') {
+				this.$set(this.dialog, 'usageText', targetUsageText(this.sourceBoard, payload.value))
+			}
+		},
+		/**
+		 * @param {object} queue
+		 * @param {string} id
+		 * @param {number} delta
+		 */
+		onStep(queue, id, delta) {
+			const row = (queue.rows || []).find((item) => item && item.id === id)
+			if (!row || rowStarted(row)) {
+				return
+			}
+			this.$set(this.orderDrafts, queue.id, stepWaitingId(this.draftIds(queue), id, delta))
+		},
+		/**
+		 * @param {object} queue
+		 * @param {object} row
+		 * @param {Event} event
+		 */
+		onDragStart(queue, row, event) {
+			if (rowStarted(row)) {
+				if (event) {
+					event.preventDefault()
+				}
+				return
+			}
+			this.dragId = row.id
+			this.dragQueue = queue.id
+		},
+		/**
+		 * @param {object} queue
+		 * @param {object} row
+		 */
+		onDrop(queue, row) {
+			const fromId = this.dragId
+			const fromQueue = this.dragQueue
+			this.dragId = ''
+			this.dragQueue = ''
+			if (!fromId || fromQueue !== queue.id || rowStarted(row)) {
+				return
+			}
+			this.$set(this.orderDrafts, queue.id, moveWaitingId(this.draftIds(queue), fromId, row.id))
+		},
+		/**
+		 * @param {object} dialog
+		 * @return {object}
+		 */
+		buildArgs(dialog) {
+			if (dialog.verb === 'mark_grade') {
+				return { item: dialog.itemId, grade: dialog.grade }
+			}
+			if (dialog.verb === 'requeue_findings') {
+				return { item: dialog.itemId, builder: dialog.builderId }
+			}
+			if (dialog.verb === 'move_builder') {
+				return { row: dialog.itemId, builder: dialog.builderId }
+			}
+			if (dialog.verb === 'approve_deploy') {
+				return { item: dialog.itemId, version: dialog.version }
+			}
+			if (dialog.verb === 'answer_needs_sarge') {
+				return { id: dialog.itemId }
+			}
+			if (dialog.verb === 'reorder_queue') {
+				return { queue: dialog.itemId, order: dialog.order.slice() }
+			}
+			if (dialog.verb === 'stop_job') {
+				return { item: dialog.itemId }
+			}
+			if (dialog.verb === 'fu_queue_pause' || dialog.verb === 'fu_queue_resume') {
+				return { queue: dialog.itemId }
+			}
+			return {}
+		},
+		/**
+		 * @param {string} scopeId
+		 * @param {string} itemId
+		 * @param {{state: string, text: string}} formatted
+		 */
+		record(scopeId, itemId, formatted, bucket) {
+			this.$set(this.outcomes, scopeId, {
+				scopeId,
+				itemId,
+				bucket: bucket || 'item',
+				state: formatted.state,
+				text: formatted.text,
+			})
+		},
+		/**
+		 * @param {object} spec
+		 * @return {Promise<void>}
+		 */
+		async sendDirect(spec) {
+			if (this.isPending(spec.scopeId)) {
+				return
+			}
+			this.$set(this.pending, spec.scopeId, true)
+			try {
+				const sent = await requestCommand(spec)
+				if (!sent.id) {
+					this.record(spec.scopeId, spec.itemId, formatOutcome(sent, spec.verb), spec.bucket)
+					return
+				}
+				this.record(spec.scopeId, spec.itemId, { state: 'requested', text: 'requested' }, spec.bucket)
+				const status = await pollCommand(sent.id)
+				this.record(spec.scopeId, spec.itemId, formatOutcome(status, spec.verb), spec.bucket)
+			} finally {
+				if (!this._isDestroyed) {
+					this.$delete(this.pending, spec.scopeId)
+				}
+			}
+		},
+		/**
+		 * @return {Promise<void>}
+		 */
+		async submitDialog() {
+			const dialog = this.dialog
+			if (!dialog || this.isPending(dialog.scopeId)) {
+				return
+			}
+			const scopeId = dialog.scopeId
+			const itemId = dialog.itemId
+			const verb = dialog.verb
+			const bucket = dialog.bucket || 'item'
+			this.$set(this.pending, scopeId, true)
+			let confirmText = typeof dialog.message === 'string' ? dialog.message : ''
+			let reason
+			let note
+			if (verb === 'stop_job') {
+				reason = dialog.reason.trim()
+				confirmText = reason
+			} else if (verb === 'answer_needs_sarge') {
+				note = dialog.answer
+				confirmText = dialog.answer
+			} else if (verb === 'mark_grade' && typeof dialog.note === 'string' && dialog.note.trim()) {
+				note = dialog.note.trim()
+			} else if (verb === 'approve_deploy') {
+				confirmText = dialog.typed
+			}
+			try {
+				const sent = await requestCommand({
+					verb,
+					args: this.buildArgs(dialog),
+					confirmText,
+					reason,
+					note,
+					idempotencyKey: dialog.idempotencyKey,
+				})
+				if (!sent.id) {
+					const formatted = formatOutcome(sent, verb)
+					this.record(scopeId, itemId, formatted, bucket)
+					if (this.dialog && this.dialog.scopeId === scopeId) {
+						this.$set(this.dialog, 'error', formatted.text)
+					}
+					return
+				}
+				this.record(scopeId, itemId, { state: 'requested', text: 'requested' }, bucket)
+				if (this.dialog && this.dialog.scopeId === scopeId) {
+					this.dialog = null
+				}
+				const status = await pollCommand(sent.id)
+				if (!this._isDestroyed) {
+					this.record(scopeId, itemId, formatOutcome(status, verb), bucket)
+				}
+			} finally {
+				if (!this._isDestroyed) {
+					this.$delete(this.pending, scopeId)
+				}
+			}
+		},
 	},
 }
 </script>
@@ -666,6 +1335,39 @@ export default {
 .nc-tower-work-branch,
 .nc-tower-work-builder-line {
 	margin: 2px 0;
+	overflow-wrap: anywhere;
+}
+
+.nc-tower-work-actions,
+.nc-tower-work-queue-controls,
+.nc-tower-work-order {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 8px;
+	margin: 6px 0;
+}
+
+.nc-tower-work-actions button,
+.nc-tower-work-queue button,
+.nc-tower-work-order button,
+.nc-tower-work-undo {
+	min-height: 44px;
+	min-width: 44px;
+	padding: 8px 12px;
+	font: inherit;
+}
+
+.nc-tower-work-order__row {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 8px;
+	min-height: 44px;
+}
+
+.nc-tower-work-outcome {
+	margin: 4px 0;
 	overflow-wrap: anywhere;
 }
 
