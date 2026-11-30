@@ -41,6 +41,11 @@
    same flock and clone. Backoff starts at CLAW_BACKOFF_BASE (60s), doubles, caps at CLAW_BACKOFF_CAP (900s),
    honours Retry-After but never above the cap, and stops after CLAW_BACKOFF_TOTAL (4500s). Each retry is a fresh
    session; commits already in the clone stay. The job --timeout is still per attempt. A 1305 inside a path or a hash is not a rate limit.
+   "incomplete or malformed tool call" is bad_tool_call unless that phrase sits only in a path, a long hash, or quoted test text.
+ * --fail-fast (Sarge 3:27 PM PT): pinned zai/, gemini/ and nvidia/ stop on the first rate_limited, provider_timeout or
+   bad_tool_call. No back-off, no retry, no requeue. Rate limit and timeout exit 3 (throttled); a bad tool call exits 4
+   (failed). Log line: FAIL-FAST: <reason> on <model> after <s> s. --fail-fast with --requeue-ok is an error.
+   Other models ignore the flag and keep their existing retry rules.
  * --requeue-ok (launch-fu passes it): when that budget is spent, or the OpenRouter/chain rule below stops, status is
    requeued, reason rate_limited or provider_timeout, exit 5. One done.log line (status=requeued reason=... attempts=...).
    The claude-jobs notify, the import and --post-import-cmd are not run. Without --requeue-ok the same stop stays
@@ -63,7 +68,7 @@ HOME = os.path.expanduser("~")
 JOBS = os.path.join(HOME, "claw-jobs"); WORK = os.path.join(HOME, "claw-work", "jobs")
 OPENCLAW = os.environ.get("CLAWJOB_OPENCLAW") or os.path.join(HOME, ".nvm/versions/node/v24.22.2/bin/openclaw")
 DEFAULT_MODEL = "openrouter/particle-ai/particle-1:free"
-GITLEAKS = os.path.join(HOME, "claw/tools/bin/gitleaks")
+GITLEAKS = os.environ.get("CLAWJOB_GITLEAKS") or os.path.join(HOME, "claw/tools/bin/gitleaks")
 TALK_ROOM = "jf7zijqp"; TALK_POST = "/media/4TB/openclaw-alfred/scripts/talk-post.sh"
 
 # Coder fallback chain (Sarge 28 Nov 2026 12:44 PM PT). Not OpenRouter :free, but standing free tiers.
@@ -250,20 +255,258 @@ def _line_provider_timeout(ln):
     """True when the CLI or provider reports a request/response timeout (not the job watchdog word 'timeout' alone)."""
     return re.search(r"(?i)(ETIMEDOUT|timed out waiting for model|gateway timeout|(?:request|response) timed out|(?:request|response) timeout)", ln) is not None
 
+def _looks_like_test_text(ln):
+    """Quoted fixtures in tests must not become a provider failure (same idea as the 1305 path guard)."""
+    return re.search(r"(?i)(\bassert\b|\bpytest\b|\bdef\s+test_|\bself\.assert)", ln) is not None
+
+def _strip_quoted(ln):
+    ln = re.sub(r"'[^']*'", " ", ln)
+    return re.sub(r'"[^"]*"', " ", ln)
+
+def _line_bad_tool(ln):
+    """True for the provider phrase 'incomplete or malformed tool call'.
+    A hit that only survives inside a path, a long hash, or quoted test text does not match.
+    The live marker is that phrase inside a JSON string, so quotes are stripped only on test lines."""
+    vis = _without_paths_and_hashes(ln)
+    if _looks_like_test_text(ln):
+        vis = _strip_quoted(vis)
+    return re.search(r"(?i)incomplete or malformed tool call", vis) is not None
+
 def classify_attempt(text):
-    """Classify one finished agent attempt. Returns 'rate_limited', 'provider_timeout', or None.
-    rate_limited: 429, Too Many Requests, rate-limit (including 'Rate-limit recovery stopped'),
-    Z.ai 1305 as a word-bounded error code, or overloaded/503/529 on an error line.
-    A 1305 that only appears inside a path or a hash does not match."""
+    """Classify one finished agent attempt.
+    Returns 'rate_limited', 'provider_timeout', 'bad_tool_call', or None.
+    rate_limited wins over the others. bad_tool_call wins over provider_timeout.
+    A 1305 or the tool-call phrase that only appears inside a path, a hash, or quoted test text does not match."""
     if not text:
         return None
     found_timeout = False
+    found_bad = False
     for ln in text.splitlines():
         if _line_rate_limited(ln):
             return "rate_limited"
+        if not found_bad and _line_bad_tool(ln):
+            found_bad = True
         if not found_timeout and _line_provider_timeout(ln):
             found_timeout = True
+    if found_bad:
+        return "bad_tool_call"
     return "provider_timeout" if found_timeout else None
+
+def text_empty_reply(text):
+    """True when the attempt has no final text, or the agent JSON says disposition empty.
+    The launcher's own stdout/stderr separator is not model text."""
+    if text is None:
+        return False
+    body = str(text).replace("\n--stderr--\n", "\n")
+    if not body.strip():
+        return True
+    return re.search(r'"disposition"\s*:\s*"empty"', body) is not None
+
+def direct_fail_fast_model(model):
+    """Fail-fast applies to pinned direct providers only (zai, gemini, nvidia)."""
+    return bool(model) and (model.startswith("zai/") or model.startswith("gemini/") or model.startswith("nvidia/"))
+
+def map_finish_reason(status, reason, text, made):
+    """Map a finish onto (category, detail). `made` is new commits, or None when there is no repo.
+    The legacy classifier words stay available to callers; this returns the run-record enum."""
+    if status == "blocked-secret-scan":
+        return ("stopped", "by_guard")
+    if reason == "bad_tool_call":
+        return ("provider", "bad_tool_call")
+    if reason == "rate_limited":
+        return ("provider", "rate_limit")
+    if reason == "provider_timeout" or status == "timeout":
+        return ("provider", "timeout")
+    if status == "aborted_denied_execs":
+        return ("harness", "denied_execs")
+    if status == "import_failed":
+        return ("harness", "worktree")
+    if status != "ok" and text_empty_reply(text):
+        return ("provider", "empty_reply")
+    if status == "ok" and made == 0:
+        return ("code", "no_commits")
+    return None
+
+def _as_int(val):
+    if isinstance(val, bool) or not isinstance(val, (int, float)):
+        return None
+    return int(val)
+
+def _usage_block(block):
+    """Numeric token block from agentMeta.usage or lastCallUsage. None when the totals are absent."""
+    if not isinstance(block, dict):
+        return None
+    inn = _as_int(block.get("input"))
+    out = _as_int(block.get("output"))
+    if inn is None and out is None:
+        return None
+    cost = None
+    raw = block.get("cost")
+    if isinstance(raw, dict) and not isinstance(raw.get("total"), bool) and isinstance(raw.get("total"), (int, float)):
+        cost = float(raw["total"])
+    return {"in": inn or 0, "out": out or 0,
+            "cache_read": _as_int(block.get("cacheRead")) or 0,
+            "cache_write": _as_int(block.get("cacheWrite")) or 0,
+            "reasoning": _as_int(block.get("reasoningTokens")) or 0,
+            "cost": cost}
+
+def extract_attempt_usage(text):
+    """Per-attempt totals from the agent JSON. Prefers agentMeta.usage (every call of that
+    invocation). Falls back to lastCallUsage and marks partial. Returns
+    (provider, counts, partial, turns) or None. Does not read message text."""
+    if not text or ("lastCallUsage" not in text and '"usage"' not in text):
+        return None
+    dec = json.JSONDecoder()
+    i = 0
+    n = len(text)
+    while i < n:
+        j = text.find("{", i)
+        if j < 0:
+            break
+        try:
+            obj, end = dec.raw_decode(text, j)
+        except json.JSONDecodeError:
+            i = j + 1
+            continue
+        i = j + max(end, 1)
+        if not isinstance(obj, dict):
+            continue
+        res = obj.get("result")
+        meta = res.get("meta") if isinstance(res, dict) else None
+        agent = meta.get("agentMeta") if isinstance(meta, dict) else None
+        if not isinstance(agent, dict):
+            continue
+        provider = agent.get("provider") if isinstance(agent.get("provider"), str) else ""
+        turns = _as_int(agent.get("assistantTurns"))
+        full = _usage_block(agent.get("usage"))
+        if full:
+            return provider, full, False, turns if turns is not None else 1
+        last = _usage_block(agent.get("lastCallUsage"))
+        if last:
+            return provider, last, True, turns if turns is not None else 1
+    return None
+
+def absorb_usage(bucket, text, fallback):
+    """Add one attempt into bucket[provider]. A last-call-only attempt sets partial."""
+    got = extract_attempt_usage(text)
+    if not got:
+        return
+    provider, counts, partial, turns = got
+    provider = (provider or fallback or "unknown").split("/", 1)[0]
+    slot = bucket.setdefault(provider, {"in": 0, "out": 0, "cache_read": 0, "cache_write": 0,
+                                         "reasoning": 0, "calls": 0, "partial": False,
+                                         "cost": 0.0, "have_cost": False, "turns": 0})
+    for key in ("in", "out", "cache_read", "cache_write", "reasoning"):
+        slot[key] += counts[key]
+    slot["calls"] += turns if turns else 1
+    slot["turns"] += turns or 0
+    if partial:
+        slot["partial"] = True
+    if counts["cost"] is not None:
+        slot["have_cost"] = True
+        slot["cost"] += counts["cost"]
+
+def usage_payload(bucket):
+    """(tokens dict, turns, cost or None) for the run record."""
+    tokens = {}
+    turns = 0
+    cost = None
+    for provider, slot in bucket.items():
+        body = {key: slot[key] for key in ("in", "out", "cache_read", "cache_write", "reasoning", "calls")}
+        if slot["partial"]:
+            body["partial"] = True
+        tokens[provider] = body
+        turns += slot["turns"]
+    for slot in bucket.values():
+        if slot["have_cost"]:
+            cost = (cost or 0) + slot["cost"]
+    return tokens, turns, cost
+
+def git_line(repo, *args):
+    if not repo or not os.path.isdir(os.path.join(repo, ".git")):
+        return ""
+    proc = subprocess.run(["git", "-C", repo] + list(args), capture_output=True, text=True)
+    return proc.stdout.strip() if proc.returncode == 0 else ""
+
+def commits_since(repo, base):
+    if not repo or not base:
+        return 0
+    proc = subprocess.run(["git", "-C", repo, "rev-list", "--count", base + "..HEAD"], capture_output=True, text=True)
+    if proc.returncode != 0:
+        return 0
+    try:
+        return int((proc.stdout or "0").strip() or "0")
+    except ValueError:
+        return 0
+
+def rr_warn(logf, what):
+    """One warning. A run-record failure must not fail the job."""
+    line = "runrecord: %s failed" % what
+    try:
+        sys.stderr.write(line + "\n")
+    except Exception:
+        pass
+    if logf:
+        try:
+            with open(logf, "a") as handle:
+                handle.write(line + "\n")
+        except OSError:
+            pass
+
+def runrecord_bin():
+    return os.environ.get("RUNRECORD") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "runrecord.py")
+
+def rr_call(args, logf):
+    what = args[0] if args else "end"
+    try:
+        proc = subprocess.run([sys.executable, runrecord_bin()] + list(args), capture_output=True, text=True)
+    except Exception:
+        rr_warn(logf, what)
+        return ""
+    if proc.returncode != 0:
+        rr_warn(logf, what)
+        return ""
+    return (proc.stdout or "").strip()
+
+def prompt_field(text, key):
+    for ln in (text or "").splitlines():
+        if ln.startswith(key + ":"):
+            return ln.split(":", 1)[1].strip()[:300]
+    return ""
+
+def begin_run(name, model, provider, jobdir, logf, prompt, repo):
+    args = ["start", "--builder", "openclaw", "--item", name, "--kind", "build",
+            "--model", model or "", "--provider", provider or "", "--attempt", "1",
+            "--worktree", jobdir, "--log", logf]
+    branch = git_line(repo, "rev-parse", "--abbrev-ref", "HEAD")
+    base = git_line(repo, "rev-parse", "HEAD")
+    if branch:
+        args += ["--branch", branch]
+    if base:
+        args += ["--base", base]
+    title = prompt_field(prompt, "Title")
+    why = prompt_field(prompt, "Why")
+    if title:
+        args += ["--title", title]
+    if why:
+        args += ["--why", why]
+    return rr_call(args, logf)
+
+def end_run(run_id, logf, status, category=None, detail=None, turns=None, cost=None, tokens=None, commits=None):
+    if not run_id:
+        return
+    args = ["end", run_id, "--status", status or "failed"]
+    if category and detail:
+        args += ["--reason-category", category, "--reason-detail", detail]
+    if turns:
+        args += ["--turns", str(int(turns))]
+    if cost is not None:
+        args += ["--cost-usd", str(cost)]
+    if tokens:
+        args += ["--tokens-json", json.dumps(tokens)]
+    if commits is not None:
+        args += ["--commits-on-branch", str(int(commits))]
+    rr_call(args, logf)
 
 def _env_int(name, default):
     try:
@@ -425,10 +668,13 @@ def main():
     ap.add_argument("--post-import-cmd", metavar="CMD")
     ap.add_argument("--resume", action="store_true")
     ap.add_argument("--requeue-ok", action="store_true")
+    ap.add_argument("--fail-fast", action="store_true")
     ap.add_argument("--max-denied", type=int, default=3, metavar="N")
     ap.add_argument("--seed-deps", action="append", default=[], metavar="SRC:DEST_REL")
     ap.add_argument("--classify-text", metavar="FILE", help=argparse.SUPPRESS)
     a0, _ = ap.parse_known_args()
+    if a0.fail_fast and a0.requeue_ok:
+        ap.error("--fail-fast and --requeue-ok cannot be combined")
     if a0.classify_text:
         try:
             text = open(a0.classify_text, errors="replace").read()
@@ -499,24 +745,33 @@ def main():
         assert SAFETY_LINE_DEFAULT in pre; pre = pre.replace(SAFETY_LINE_DEFAULT, SAFETY_LINE_APPROVED)
     open(msgf, "w").write(pre + prompt + "\n")
     MAX_DENIED = a.max_denied
+    logf = os.path.join(JOBS, a.name + ".log")
+    rec_model = "chain" if chain else a.model
+    rec_provider = "chain" if chain else (a.model.split("/", 1)[0] if a.model else "")
+    rr_id = begin_run(a.name, rec_model, rec_provider, jobdir, logf, prompt, jobdir + "/repo" if a.repo else "")
     allow = load_allow(a.gitleaks_allow) if a.gitleaks_allow else None
     ok, finds = scan_secrets(jobdir, allow)
     if not ok:
         if not a.resume: shutil.rmtree(jobdir, ignore_errors=True)
         res = {"job": a.name, "status": "blocked-secret-scan", "rc": 4, "model": a.model, "chain": chain, "findings": finds,
                "note": "nothing was sent to any model; remove the secret from the prompt/repo/input and rerun",
+               "reason_category": "stopped", "reason_detail": "by_guard", "reason": "by_guard",
                "finished_at": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
         json.dump(res, open(os.path.join(JOBS, a.name + ".json"), "w"), indent=1)
         open(os.path.join(JOBS, "notify", a.name + ".md"), "w").write("# claw job %s: BLOCKED by secret scan\n\n%s\n\nNothing was sent to any model.\n" % (a.name, "\n".join("- " + f for f in finds)))
         if a.claude_notify: write_claude_notify(a.name, "blocked-secret-scan", a.import_worktree, "nothing was sent to any model"); append_done_log(a.name, "blocked-secret-scan")
+        end_run(rr_id, logf, "blocked-secret-scan", "stopped", "by_guard", commits=0)
         print(json.dumps(res)); sys.exit(4)
 
     if a.seed_deps and not a.resume:
-        if not a.repo: sys.exit("--seed-deps needs --repo")
+        if not a.repo:
+            end_run(rr_id, logf, "failed", "harness", "launcher")
+            sys.exit("--seed-deps needs --repo")
         ok_s, msg_s = seed_deps(a.seed_deps, jobdir + "/repo")
         if not ok_s:
             shutil.rmtree(jobdir, ignore_errors=True)
             if a.claude_notify: write_claude_notify(a.name, "failed", a.import_worktree, msg_s); append_done_log(a.name, "failed")
+            end_run(rr_id, logf, "failed", "harness", "launcher")
             sys.exit(msg_s)
     logf = os.path.join(JOBS, a.name + ".log"); t0 = time.time(); out = ""; rc = None; status = "ok"
     if SUPPRESSED: open(logf, "a").write("gitleaks: %d finding(s) suppressed by exact allowlist %s (path:rule:line:sha256 pinned):\n%s\n" % (len(SUPPRESSED), a.gitleaks_allow, "\n".join("  " + x for x in SUPPRESSED)))
@@ -530,6 +785,8 @@ def main():
     or_pool = (not chain) and uses_openrouter_pool(a.model)
     budget = max(0, _env_int("CLAW_BACKOFF_TOTAL", 4500))
     waited = 0; reason = None; attempt = 0; bo_n = 0
+    usage_bucket = {}; fail_fast_hit = False
+    base_sha = git_line(jobdir + "/repo", "rev-parse", "HEAD") if a.repo else ""
     def make_acmd(attempt_n, fresh):
         suffix = ("-rl%d%s" % (attempt_n, time.strftime("%H%M%S"))) if fresh else session0
         cmd = [OPENCLAW, "agent", "--agent", "coder", "--session-key", "agent:coder:" + a.name + suffix,
@@ -540,9 +797,19 @@ def main():
     while True:
         attempt += 1
         rc, status, denied, o, e = run_agent(make_acmd(attempt, use_backoff and attempt > 1), jobdir, a.timeout, t0, outf, errf)
-        out = scrub(o + "\n--stderr--\n" + e)
+        joined = o + "\n--stderr--\n" + e
+        absorb_usage(usage_bucket, joined, rec_provider)
+        out = scrub(joined)
         if status in ("timeout", "aborted_denied_execs") or rc == 0: break
         klass = classify_attempt(out)
+        if klass == "bad_tool_call":
+            reason = klass
+        if a.fail_fast and use_backoff and direct_fail_fast_model(a.model) and klass in ("rate_limited", "provider_timeout", "bad_tool_call"):
+            reason = klass
+            fail_fast_hit = True
+            status = "failed" if klass == "bad_tool_call" else "throttled"
+            open(logf, "a").write("FAIL-FAST: %s on %s after %d s\n" % (klass, a.model, int(time.time() - t0)))
+            break
         sg = sig429(out)
         if chain:
             if sg:
@@ -573,9 +840,11 @@ def main():
     if status == "aborted_denied_execs": open(logf, "a").write("ABORTED: %d denied execs (non-cbox exec loops); stopped the run\n" % denied)
     if rc != 0 and status == "ok": status = "failed"
     commits = clone_commit_count(jobdir) if a.repo else 0
+    made = commits_since(jobdir + "/repo", base_sha) if a.repo else None
     requeue = status == "throttled" and a.requeue_ok and reason in ("rate_limited", "provider_timeout")
     if requeue:
         status = "requeued"
+    mapped = map_finish_reason(status, reason, out, made)
     open(logf, "a").write(out)
     if requeue:
         open(logf, "a").write("REQUEUED: %s after %d attempts, %d s backoff; clone kept with %d commits\n" % (reason, attempt, waited, commits))
@@ -593,10 +862,16 @@ def main():
         res["attempts"] = attempt
         res["waited_s"] = waited
         res["commits-in-clone"] = commits
+    if mapped:
+        res["reason_category"] = mapped[0]
+        res["reason_detail"] = mapped[1]
+        if "reason" not in res:
+            res["reason"] = mapped[1]
     json.dump(res, open(os.path.join(JOBS, a.name + ".json"), "w"), indent=1)
     note = "# claw job %s: %s\n\n- model: %s%s\n- time: %ss\n- OpenRouter/Particle requests used: %s (direct free providers are not in this pool)\n- job dir: %s\n- log: %s\n\n```\n%s\n```\n\nNeeds human review; nothing was pushed or merged.\n" % (
         a.name, status, a.model, " (coder chain; --model omitted so fallbacks apply)" if chain else " (pinned)", dur, used, jobdir, logf, diff)
     nf = os.path.join(JOBS, "notify", a.name + ".md"); open(nf, "w").write(note)
+    cstatus = status
     if requeue:
         # Not a terminal finish: no claude-jobs notify, no import, no post-import. One done.log line only.
         if a.claude_notify:
@@ -615,11 +890,21 @@ def main():
                     cnote += " | postbuild: " + (pr.stdout.strip()[-300:] or "no output") + " (full log reviews/%s.postbuild.log)" % a.name
                 except Exception as ex:
                     cnote += " | postbuild failed to run: %s" % type(ex).__name__
+        if cstatus == "import_failed":
+            mapped = map_finish_reason(cstatus, reason, out, made) or mapped
         write_claude_notify(a.name, cstatus, wt, cnote)
-        append_done_log(a.name, cstatus)
+        if fail_fast_hit:
+            append_done_log(a.name, cstatus, reason=reason)
+        else:
+            append_done_log(a.name, cstatus)
+    tokens, turns, cost = usage_payload(usage_bucket)
+    end_run(rr_id, logf, cstatus, mapped[0] if mapped else None, mapped[1] if mapped else None,
+            turns=turns, cost=cost, tokens=tokens or None, commits=0 if made is None else made)
     if a.notify == "talk" and not requeue:
         subprocess.run(["bash", TALK_POST, "[clawjob] %s %s (%s, %ss, %s req). Review: %s" % (a.name, status, a.model.split('/')[-1], dur, used, nf), TALK_ROOM])
     print(json.dumps(res))
+    if fail_fast_hit and reason == "bad_tool_call":
+        sys.exit(4)
     sys.exit(0 if status == "ok" else (5 if status == "requeued" else 3 if status == "throttled" else 4 if status == "blocked-secret-scan" else 1))
 
 if __name__ == "__main__":
