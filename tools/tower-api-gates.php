@@ -169,6 +169,7 @@ foreach ([
 	gate('G28', "route $route", str_contains($routes, $route));
 }
 gate('G28', 'job kinds include docker-cleanup', str_contains($routes, 'docker-cleanup'));
+gate('G40', "route tower#workboard", str_contains($routes, 'tower#workboard'));
 gate('G28', 'sidecar chassis fan module present', is_file("$remote/sidecar/chassis_fan.py"));
 gate('G28', 'sidecar parity module present', is_file("$remote/sidecar/parity.py"));
 gate('G28', 'sidecar chassis-fan POST', str_contains($sidecar, '/host/chassis-fan'));
