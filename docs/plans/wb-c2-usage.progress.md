@@ -123,6 +123,27 @@ baseline for this job is unknown, so no before/after comparison is claimed.
   shapes; the first is the fixture, the second is unexercised against the
   real collector.
 
+## Fix round — vitest file URL (ft-wb-c2-usage-grok)
+
+`npx vitest run src/__tests__/workUsagePanel.spec.js` collected the suite and
+then died on the first line that reads the SFC:
+
+```
+TypeError: The URL must be of scheme file
+  at readFileSync(new URL('../components/WorkUsagePanel.vue', import.meta.url))
+```
+
+Vite rewrites `new URL(relative, import.meta.url)` into a dev-server URL.
+`readFileSync` accepts only a `file:` URL, so the suite never ran. The spec
+now resolves the component with `fileURLToPath(import.meta.url)` and
+`path.join`, the same way `workView.spec.js` reads `Work.vue`.
+
+Command: `npx vitest run src/__tests__/workUsagePanel.spec.js`
+
+Result: 8 passed (vitest 5.1.2). Full roll-up, partial saved total, health
+strip, missing usage, junk rows, board-level roll-up, and the no-button
+guard.
+
 ## Status
 
 STATUS: DONE

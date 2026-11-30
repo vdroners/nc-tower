@@ -14,11 +14,19 @@
  * must stay "—" rather than becoming zero.
  */
 import { readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import { ledgerInfo, providerRows, sliceRows, usagePanel } from '../services/workUsage.js'
 import { board } from './workUsageFixtures.js'
 
-const PANEL = readFileSync(new URL('../components/WorkUsagePanel.vue', import.meta.url), 'utf8')
+// Vite rewrites `new URL(relative, import.meta.url)` into a dev-server URL.
+// readFileSync then throws "The URL must be of scheme file" and the suite
+// never collects. Resolve the real path the way workView.spec.js does.
+const PANEL = readFileSync(
+	join(dirname(fileURLToPath(import.meta.url)), '../components/WorkUsagePanel.vue'),
+	'utf8',
+)
 
 describe('usagePanel', () => {
 	it('rolls up a full board: health strip, ledger, and $ to merge per slice', () => {
