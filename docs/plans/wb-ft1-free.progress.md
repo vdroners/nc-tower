@@ -1,7 +1,7 @@
 # wb-ft1-free progress
-STARTED 2026-11-30T12:10:00-08:00  CAP 80
+STARTED 2026-11-30T11:50:00-08:00  CAP 80
 - [x] FT1-1 — done — c41fc3a — free-tier view-model and tests
-- [x] FT1-2 — done — this file — repo progress record
+- [x] FT1-2 — done — 53e255f — repo progress record
 ## Found, not fixed
 - none
 STATUS: DONE
