@@ -152,7 +152,8 @@ describe('assess — ops inbox and backups', () => {
 			},
 		})
 		expect(result.level).toBe(WARN)
-		expect(find(result, '2 ops warning')).toBeTruthy()
+		// One deduped row = one unique monitor in the headline.
+		expect(find(result, '1 ops warning')).toBeTruthy()
 		expect(find(result, 'container-watchdog')).toBeTruthy()
 		expect(find(result, 'base-station')).toBeFalsy()
 	})
@@ -168,7 +169,7 @@ describe('assess — ops inbox and backups', () => {
 			},
 		})
 		expect(result.level).toBe(WARN)
-		expect(find(result, '2 ops warning')).toBeTruthy()
+		expect(find(result, '2 ops warnings')).toBeTruthy()
 	})
 
 	it('counts unique monitors in the title, repeats and detail in the subtitle', () => {
