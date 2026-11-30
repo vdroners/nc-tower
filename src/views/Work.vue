@@ -38,6 +38,8 @@
 				</div>
 			</div>
 
+			<WorkUsagePanel :board="sourceBoard" />
+
 			<StatusBanner v-if="header.stale"
 				level="crit"
 				:count="1"
@@ -210,6 +212,7 @@ import SeverityDot from '../components/SeverityDot.vue'
 import StatusBanner from '../components/StatusBanner.vue'
 import UsageBar from '../components/UsageBar.vue'
 import WorkControlDialog from '../components/WorkControlDialog.vue'
+import WorkUsagePanel from '../components/WorkUsagePanel.vue'
 import Poller from '../services/poll.js'
 import {
 	BUILDER_OPTIONS,
@@ -299,6 +302,7 @@ export default {
 		StatusBanner,
 		UsageBar,
 		WorkControlDialog,
+		WorkUsagePanel,
 	},
 	data() {
 		return {
