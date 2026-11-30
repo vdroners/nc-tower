@@ -4,5 +4,5 @@ Description=Process one pass of the workboard command queue
 [Service]
 Type=oneshot
 User=vdroners
-ExecStart=/usr/bin/python3 /media/4TB/nc-tower/tools/workboard/runner.py
-WorkingDirectory=/media/4TB/nc-tower
+ExecStartPre=/bin/bash -c 'INSTALL_HOME=${INSTALL_HOME:-/home/vdroners} INSTALL_REPO=${INSTALL_REPO:-/media/4TB/nc-tower} exec /usr/bin/python3 ${INSTALL_REPO}/tools/workboard/runner.py'
+WorkingDirectory=${INSTALL_HOME}

@@ -2,7 +2,7 @@
 Description=Watch the workboard command queue for a pending request
 
 [Path]
-PathExistsGlob=/media/4TB/ops/workboard/commands/pending/*.json
+PathExistsGlob=${INSTALL_HOME}/claude-jobs/runs/pending/*.json
 Unit=workboard-runner.service
 
 [Install]
