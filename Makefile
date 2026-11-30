@@ -17,6 +17,12 @@ build:
 
 test:
 	cd "$(ROOT)" && npm run test
+	python3 "$(ROOT)/tests/workboard_apcu_race_gate.py"
+	@if command -v php >/dev/null 2>&1; then \
+		php "$(ROOT)/tests/WorkboardCommandRateLimitTest.php"; \
+	else \
+		echo "php not installed: skipped WorkboardCommandRateLimitTest.php (gate above covers the fix)"; \
+	fi
 
 lint:
 	cd "$(ROOT)" && npm run lint
