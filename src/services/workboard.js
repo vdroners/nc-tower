@@ -909,8 +909,133 @@ export function buildSections(board, nowMs) {
 }
 
 /**
- * Header strip: slots, Claude weekly level, data age, queue chips, problem count.
- * stale when generated_at is missing or older than 120 s.
+ * Finite number for a quota or a cooldown. A boolean is not a number.
+ *
+ * @param {*} value
+ * @return {number|null}
+ */
+function finiteQuota(value) {
+	if (typeof value === 'boolean' || value == null || value === '') {
+		return null
+	}
+	const n = typeof value === 'number' ? value : Number(value)
+	return Number.isFinite(n) ? n : null
+}
+
+/**
+ * Chips when the board has no freetier object. Counts stay 0. The text
+ * chips stay empty so a missing block is not shown as a measured 0/0.
+ *
+ * @return {object}
+ */
+function emptyFreetierChips() {
+	return {
+		orRemaining: null,
+		orLimit: null,
+		orText: 'OR —',
+		cooldownCount: 0,
+		trialCount: 0,
+		laneBusy: 0,
+		laneTotal: 0,
+		freeLine: 'Free — · OR —',
+	}
+}
+
+/**
+ * ftq treats a missing enabled key as on. An explicit false or null is off.
+ *
+ * @param {object} lane
+ * @return {boolean}
+ */
+function laneEnabled(lane) {
+	if (!Object.prototype.hasOwnProperty.call(lane, 'enabled')) {
+		return true
+	}
+	return lane.enabled === true
+}
+
+/**
+ * @param {number|null} remaining
+ * @param {number|null} limit
+ * @return {string}
+ */
+function orChip(remaining, limit) {
+	if (remaining == null || limit == null) {
+		return 'OR —'
+	}
+	return `OR ${remaining}/${limit}`
+}
+
+/**
+ * Header chips for the optional schema-1 freetier object.
+ *
+ * Paid slot text stays on board.slots. This never reads paid_slots or paid_max.
+ * A cooldown counts only while remaining_s is greater than 0.
+ * laneTotal is enabled lanes. laneBusy is lanes whose status is building
+ * or reviewing. trialCount is enabled lanes with trial true.
+ *
+ * @param {object|null|undefined} board raw body, or the {ok, data} wrapper
+ * @return {object}
+ */
+export function freetierInfo(board) {
+	const src = asBoard(board)
+	const ft = src && src.freetier
+	if (!ft || typeof ft !== 'object' || Array.isArray(ft)) {
+		return emptyFreetierChips()
+	}
+	const orRemaining = finiteQuota(ft.or_remaining)
+	const orLimit = finiteQuota(ft.or_limit)
+	const text = orChip(orRemaining, orLimit)
+
+	let cooldownCount = 0
+	if (Array.isArray(ft.cooldowns)) {
+		for (const row of ft.cooldowns) {
+			if (!row || typeof row !== 'object' || Array.isArray(row)) {
+				continue
+			}
+			const remaining = finiteQuota(row.remaining_s)
+			if (remaining != null && remaining > 0) {
+				cooldownCount += 1
+			}
+		}
+	}
+
+	let trialCount = 0
+	let laneBusy = 0
+	let laneTotal = 0
+	if (Array.isArray(ft.lanes)) {
+		for (const lane of ft.lanes) {
+			if (!lane || typeof lane !== 'object' || Array.isArray(lane)) {
+				continue
+			}
+			if (laneEnabled(lane)) {
+				laneTotal += 1
+				if (lane.trial === true) {
+					trialCount += 1
+				}
+			}
+			const status = typeof lane.status === 'string' ? lane.status.trim().toLowerCase() : ''
+			if (status === 'building' || status === 'reviewing') {
+				laneBusy += 1
+			}
+		}
+	}
+
+	return {
+		orRemaining,
+		orLimit,
+		orText: text,
+		cooldownCount,
+		trialCount,
+		laneBusy,
+		laneTotal,
+		freeLine: `Free ${laneBusy}/${laneTotal} busy · ${text}`,
+	}
+}
+
+/**
+ * Header strip: slots, Claude weekly level, data age, queue chips, problem count,
+ * and free-tier chips. stale when generated_at is missing or older than 120 s.
  *
  * @param {object|null} board
  * @param {number} [nowMs]
@@ -919,6 +1044,7 @@ export function buildSections(board, nowMs) {
 export function headerInfo(board, nowMs) {
 	const now = finiteNow(nowMs)
 	const src = asBoard(board)
+	const free = freetierInfo(src)
 	if (!src) {
 		return {
 			slotsText: '—',
@@ -933,6 +1059,7 @@ export function headerInfo(board, nowMs) {
 			stale: true,
 			queueChips: [],
 			problemCount: 0,
+			...free,
 		}
 	}
 	const age = generatedAgeS(src, now)
@@ -943,6 +1070,7 @@ export function headerInfo(board, nowMs) {
 		stale: age == null || age > STALE_AFTER_S,
 		queueChips: queueChips(src.queues),
 		problemCount: problemCount(src),
+		...free,
 	}
 }
 
@@ -1001,6 +1129,7 @@ export default {
 	toRow,
 	buildSections,
 	headerInfo,
+	freetierInfo,
 	checklistRowState,
 	commitUrl,
 }
