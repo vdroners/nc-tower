@@ -308,6 +308,64 @@ class TestScrubLine(unittest.TestCase):
             "generic-api-key", "secret", "password", "token", "apikey", "authorization"
         ))
 
+    def test_fix_round3_short_prefix_and_tails(self):
+        """Fix round 3: short-prefix folded keys and key-prefix tails.
+        
+        A key prefix (sk-, xai-, gh[po]_, AIza, nvapi-) at a word boundary
+        starts a secret no matter how short the first chunk is. The prefix
+        plus all directly joined key-class chars are masked. Then each
+        following space-separated chunk (4+ key-class chars with digit/upper)
+        is absorbed.
+        """
+        # 1. Short prefix folded across newline
+        self.assertEqual(
+            scrub.scrub_line("Calling sk-ABC\nDEFGHIJKLMNOP now"),
+            "Calling [MASKED] now"
+        )
+        self.assertEqual(
+            scrub.scrub_line("x sk-AB\nCDEFGHIJKLMNOPQRS y"),
+            "x [MASKED] y"
+        )
+        
+        # 2. Key prefix joined to more secret text by / or +
+        self.assertEqual(
+            scrub.scrub_line("sk-FAKE/" + "B" * 20),
+            "[MASKED]"
+        )
+        self.assertEqual(
+            scrub.scrub_line("sk-FAKE+QWERTYUIOPASDFGHJKLZ"),
+            "[MASKED]"
+        )
+        
+        # 3. Other prefixes with tails
+        self.assertEqual(
+            scrub.scrub_line("AIza" + "A" * 20 + "/" + "B" * 20),
+            "[MASKED]"
+        )
+        self.assertEqual(
+            scrub.scrub_line("ghp_FAKEFAKE/" + "C" * 16),
+            "[MASKED]"
+        )
+        self.assertEqual(
+            scrub.scrub_line("xai-FAKE\nFAKEFAKE1234"),
+            "[MASKED]"
+        )
+        self.assertEqual(
+            scrub.scrub_line("nvapi-AB\nCDEFGHIJKL12"),
+            "[MASKED]"
+        )
+
+    def test_fix_round3_word_boundary(self):
+        """Fix round 3: prefixes inside words (kebab-case) are not keys."""
+        self.assertEqual(
+            scrub.scrub_line("task-sk-board and risk-assessment"),
+            "task-sk-board and risk-assessment"
+        )
+        self.assertEqual(
+            scrub.scrub_line("Calling sk-FAKEFAKE please now"),
+            "Calling [MASKED] please now"
+        )
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -38,15 +38,15 @@ DROP_WORDS = ("generic-api-key", "secret", "password", "token", "apikey", "autho
 # Compiled regex patterns for masking, in order
 _PATTERNS = [
     # 1. OpenAI-style keys
-    (re.compile(r'sk-[A-Za-z0-9_-]{8,}'), '[MASKED]'),
+    (re.compile(r'(?<![A-Za-z0-9_-])sk-[A-Za-z0-9_-]{8,}'), '[MASKED]'),
     # 2. xAI keys
-    (re.compile(r'xai-[A-Za-z0-9_-]{8,}'), '[MASKED]'),
+    (re.compile(r'(?<![A-Za-z0-9_-])xai-[A-Za-z0-9_-]{8,}'), '[MASKED]'),
     # 3. GitHub tokens (ghp_ or gho_)
-    (re.compile(r'gh[po]_[A-Za-z0-9_]{8,}'), '[MASKED]'),
+    (re.compile(r'(?<![A-Za-z0-9_-])gh[po]_[A-Za-z0-9_]{8,}'), '[MASKED]'),
     # 4. Google API keys
-    (re.compile(r'AIza[A-Za-z0-9_-]{20,}'), '[MASKED]'),
+    (re.compile(r'(?<![A-Za-z0-9_-])AIza[A-Za-z0-9_-]{20,}'), '[MASKED]'),
     # 5. NVIDIA API keys
-    (re.compile(r'nvapi-[A-Za-z0-9_-]{8,}'), '[MASKED]'),
+    (re.compile(r'(?<![A-Za-z0-9_-])nvapi-[A-Za-z0-9_-]{8,}'), '[MASKED]'),
     # 6. Bearer tokens (case-insensitive). Extra folded chunks are absorbed
     # by _mask_split_keys before this pattern runs.
     (re.compile(r'Bearer\s+\S+', re.IGNORECASE), '[MASKED]'),
@@ -63,18 +63,30 @@ _PATTERNS = [
     ), r'\1[MASKED]@\2'),
 ]
 
-# Key prefixes that may be split by collapsed newlines. The prefix's own run
-# is masked together with each following single-space chunk that is >= 4
-# chars of the key class and contains a digit or an uppercase letter.
-# Ordinary words (please, now) do not qualify and stay outside the mask.
-# A prefix with no qualifying chunk is left for the main patterns.
+# Key prefixes that may be split by collapsed newlines.
+# A prefix at a word boundary (start or after non-alphanumeric) starts a secret.
+# The prefix plus ALL directly joined key-class characters are masked unconditionally.
+# Then each following single-space-separated chunk is absorbed when it is
+# 4+ key-class chars AND contains a digit or an uppercase letter.
+# Key class includes alphanumerics and + / = - _ (common in secrets).
+_KEY_CLASS = r'[A-Za-z0-9+/=_-]'
+
+# Each entry: (prefix_pattern_with_2_groups, chunk_pattern)
+# prefix_pattern group 1 = base prefix (e.g. 'sk-'), group 2 = direct key chars (may be empty)
+# chunk_pattern matches a space-separated chunk (4+ key-class chars)
 _SPLIT_ABSORB = (
-    (re.compile(r'sk-[A-Za-z0-9_-]{4,}'), re.compile(r'[A-Za-z0-9_-]{4,}')),
-    (re.compile(r'xai-[A-Za-z0-9_-]{4,}'), re.compile(r'[A-Za-z0-9_-]{4,}')),
-    (re.compile(r'gh[po]_[A-Za-z0-9_]{4,}'), re.compile(r'[A-Za-z0-9_]{4,}')),
-    (re.compile(r'AIza[A-Za-z0-9_-]{10,}'), re.compile(r'[A-Za-z0-9_-]{4,}')),
-    (re.compile(r'nvapi-[A-Za-z0-9_-]{4,}'), re.compile(r'[A-Za-z0-9_-]{4,}')),
-    (re.compile(r'Bearer\s+\S+', re.IGNORECASE), re.compile(r'[A-Za-z0-9_-]{4,}')),
+    # sk- prefix
+    (re.compile(rf'(?<![A-Za-z0-9_-])(sk-)({_KEY_CLASS}*)'), re.compile(rf'{_KEY_CLASS}{{4,}}')),
+    # xai- prefix
+    (re.compile(rf'(?<![A-Za-z0-9_-])(xai-)({_KEY_CLASS}*)'), re.compile(rf'{_KEY_CLASS}{{4,}}')),
+    # ghp_ or gho_ prefix
+    (re.compile(rf'(?<![A-Za-z0-9_-])(gh[po]_)({_KEY_CLASS}*)'), re.compile(rf'{_KEY_CLASS}{{4,}}')),
+    # AIza prefix
+    (re.compile(rf'(?<![A-Za-z0-9_-])(AIza)({_KEY_CLASS}*)'), re.compile(rf'{_KEY_CLASS}{{4,}}')),
+    # nvapi- prefix
+    (re.compile(rf'(?<![A-Za-z0-9_-])(nvapi-)({_KEY_CLASS}*)'), re.compile(rf'{_KEY_CLASS}{{4,}}')),
+    # Bearer prefix: group 1 = 'Bearer ', group 2 = first token (always present)
+    (re.compile(r'(Bearer\s+)(\S+)', re.IGNORECASE), re.compile(rf'{_KEY_CLASS}{{4,}}')),
 )
 
 # Patterns for finding long opaque runs (item 8) - capture groups for span extraction
@@ -127,20 +139,26 @@ def _chunk_has_upper_or_digit(chunk: str) -> bool:
 
 
 def _absorb_split_key(text: str, prefix: re.Pattern[str], chunk: re.Pattern[str]) -> str:
-    """Mask a key prefix plus qualifying single-space continuation chunks.
+    """Mask a key prefix plus directly joined chars and qualifying space chunks.
 
-    Continuation chunks must be a full match of `chunk` (>= 4 of the key
-    class) and must contain a digit or an uppercase letter. Masking happens
-    only when at least one such chunk is absorbed, so a bare short prefix
-    is left for the main patterns.
+    The prefix pattern must have 2 capture groups:
+      group 1 = base prefix (e.g. 'sk-')
+      group 2 = directly joined key-class chars (may be empty)
+    If group 2 matched anything, the prefix+direct chars are masked.
+    Then each following space-separated chunk matching `chunk` (4+ key-class
+    chars) that contains a digit or uppercase is also absorbed.
+    If either direct chars or at least one qualifying space chunk is found,
+    the entire span is replaced with [MASKED].
     """
     parts: list[str] = []
     pos = 0
     for match in prefix.finditer(text):
         if match.start() < pos:
             continue
+        # match.group(1) = base prefix, match.group(2) = direct key chars
+        has_direct_chars = bool(match.group(2))
         end = match.end()
-        absorbed = False
+        absorbed = has_direct_chars
         while end < len(text) and text[end] == ' ':
             chunk_match = chunk.match(text, end + 1)
             if chunk_match is None or not _chunk_has_upper_or_digit(chunk_match.group(0)):
