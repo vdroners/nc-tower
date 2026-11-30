@@ -501,6 +501,166 @@ def _sanitize_ledger(obj: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def _sanitize_freetier_str_list(v: Any, field_name: str) -> list[str] | object:
+    """Allowlisted list[str]. Drop a non-list. Cap at 500. Mask each string."""
+    if not isinstance(v, list):
+        return _DROP
+    out: list[str] = []
+    for item in v[:500]:
+        s = _sanitize_str(item, field_name)
+        if s is not None:
+            out.append(s)
+    return out
+
+
+def _sanitize_freetier_cooldown(obj: dict[str, Any]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    # id: str
+    if "id" in obj:
+        v = _sanitize_str(obj["id"], "id")
+        if v is not None:
+            out["id"] = v
+    # remaining_s: nullable int
+    if "remaining_s" in obj:
+        v = _sanitize_nullable_int(obj["remaining_s"])
+        if v is not _DROP:
+            out["remaining_s"] = v
+    return out
+
+
+def _sanitize_freetier_lane(obj: dict[str, Any]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    # id, model, provider, family: str
+    for key in ("id", "model", "provider", "family"):
+        if key in obj:
+            v = _sanitize_str(obj[key], key)
+            if v is not None:
+                out[key] = v
+    # trial, enabled: nullable bool
+    for key in ("trial", "enabled"):
+        if key in obj:
+            v = _sanitize_nullable_bool(obj[key])
+            if v is not _DROP:
+                out[key] = v
+    # status, job, kind: nullable str
+    for key in ("status", "job", "kind"):
+        if key in obj:
+            v = _sanitize_nullable_str(obj[key], key)
+            if v is not _DROP:
+                out[key] = v
+    # day_used, day_cap, built, failed, gate_pass, gate_fix: nullable int
+    for key in ("day_used", "day_cap", "built", "failed", "gate_pass", "gate_fix"):
+        if key in obj:
+            v = _sanitize_nullable_int(obj[key])
+            if v is not _DROP:
+                out[key] = v
+    return out
+
+
+def _sanitize_freetier_catalog(obj: dict[str, Any]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    # age_s: nullable int
+    if "age_s" in obj:
+        v = _sanitize_nullable_int(obj["age_s"])
+        if v is not _DROP:
+            out["age_s"] = v
+    # new, dead, disabled, proposed: list[str]
+    for key in ("new", "dead", "disabled", "proposed"):
+        if key in obj:
+            v = _sanitize_freetier_str_list(obj[key], key)
+            if v is not _DROP:
+                out[key] = v
+    return out
+
+
+def _sanitize_freetier_ref(obj: dict[str, Any]) -> dict[str, Any]:
+    """escalations and holds: {id: str, state: nullable str}."""
+    out: dict[str, Any] = {}
+    if "id" in obj:
+        v = _sanitize_str(obj["id"], "id")
+        if v is not None:
+            out["id"] = v
+    if "state" in obj:
+        v = _sanitize_nullable_str(obj["state"], "state")
+        if v is not _DROP:
+            out["state"] = v
+    return out
+
+
+def _sanitize_freetier_digest(obj: dict[str, Any]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    # at, line: str
+    for key in ("at", "line"):
+        if key in obj:
+            v = _sanitize_str(obj[key], key)
+            if v is not None:
+                out[key] = v
+    return out
+
+
+def _sanitize_freetier(obj: dict[str, Any]) -> dict[str, Any]:
+    """Allowlist for the optional schema-1 freetier object.
+
+    Every field is optional. Unknown keys are dropped. Wrong types are
+    dropped. Lists are capped at 500. Strings use the board secret mask.
+    """
+    out: dict[str, Any] = {}
+    # generated_at: str
+    if "generated_at" in obj:
+        v = _sanitize_str(obj["generated_at"], "generated_at")
+        if v is not None:
+            out["generated_at"] = v
+    # or_remaining, or_limit, or_floor, paid_slots, paid_max: nullable int
+    for key in ("or_remaining", "or_limit", "or_floor", "paid_slots", "paid_max"):
+        if key in obj:
+            v = _sanitize_nullable_int(obj[key])
+            if v is not _DROP:
+                out[key] = v
+    # paused: nullable bool
+    if "paused" in obj:
+        v = _sanitize_nullable_bool(obj["paused"])
+        if v is not _DROP:
+            out["paused"] = v
+    # cooldowns: list of {id, remaining_s}
+    if "cooldowns" in obj and isinstance(obj["cooldowns"], list):
+        out["cooldowns"] = [
+            _sanitize_freetier_cooldown(c)
+            for c in obj["cooldowns"][:500]
+            if isinstance(c, dict)
+        ]
+    # lanes: list of lane objects
+    if "lanes" in obj and isinstance(obj["lanes"], list):
+        out["lanes"] = [
+            _sanitize_freetier_lane(lane)
+            for lane in obj["lanes"][:500]
+            if isinstance(lane, dict)
+        ]
+    # catalog: obj
+    if "catalog" in obj and isinstance(obj["catalog"], dict):
+        out["catalog"] = _sanitize_freetier_catalog(obj["catalog"])
+    # escalations, holds: list of {id, state}
+    if "escalations" in obj and isinstance(obj["escalations"], list):
+        out["escalations"] = [
+            _sanitize_freetier_ref(item)
+            for item in obj["escalations"][:500]
+            if isinstance(item, dict)
+        ]
+    if "holds" in obj and isinstance(obj["holds"], list):
+        out["holds"] = [
+            _sanitize_freetier_ref(item)
+            for item in obj["holds"][:500]
+            if isinstance(item, dict)
+        ]
+    # digest: {at, line} or null; other types dropped
+    if "digest" in obj:
+        digest = obj["digest"]
+        if digest is None:
+            out["digest"] = None
+        elif isinstance(digest, dict):
+            out["digest"] = _sanitize_freetier_digest(digest)
+    return out
+
+
 def sanitize_workboard(raw: dict[str, Any]) -> dict[str, Any]:
     cleaned: dict[str, Any] = {}
 
@@ -547,6 +707,10 @@ def sanitize_workboard(raw: dict[str, Any]) -> dict[str, Any]:
     # ledger: obj
     if "ledger" in raw and isinstance(raw["ledger"], dict):
         cleaned["ledger"] = _sanitize_ledger(raw["ledger"])
+
+    # freetier: optional obj. Schema stays 1. Unknown keys are dropped.
+    if "freetier" in raw and isinstance(raw["freetier"], dict):
+        cleaned["freetier"] = _sanitize_freetier(raw["freetier"])
 
     return cleaned
 
