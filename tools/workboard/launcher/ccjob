@@ -1,0 +1,61 @@
+#!/bin/bash
+# ccjob <name> <prompt-file> [dir] : headless Claude Code in tmux, logged, usage-guarded
+# Guards: up to 3 parallel jobs via slot locks (~/claude-jobs/.lock, .lock.s2, .lock.s3; joblock.sh; shared with cursorjob/grokjob),
+# --max-turns cap (CC_MAX_TURNS, default 60), model default opus xhigh (CC_MODEL=sonnet|fable, CC_EFFORT to override; fable draws usage credits),
+# usage appended to ~/claude-jobs/usage.csv
+# In-job guard (ccguard.py): SIGINT the job at five_hour >= 98% (CC_GUARD_LIMIT; Sarge 2026-11-19) or any overage / non-allowed status.
+# On exit the job runs ~/.local/bin/jobqueue finish (notify/<job>.md + launch the next queued job).
+# Binary: standalone Claude Code 2.1.316 (not the Cursor extension copy).
+set -e
+name=$1; pf=$2; dir=${3:-/media/4TB/nc-gcs}
+[ -n "$name" ] && [ -f "$pf" ] || { echo "usage: ccjob <name> <prompt-file> [dir]"; exit 1; }
+# Slot locks (Sarge OK 2026-11-15 09:16 PT): up to JOB_MAX_SLOTS (default 3) parallel jobs across
+# ccjob/grokjob/cursorjob; slot 1 = ~/claude-jobs/.lock, 2 = .lock.s2, 3 = .lock.s3 (+ .name, .dir).
+# BLOCKED if all slots busy, same worktree/dir as a live job, or same job name. See ~/.local/bin/joblock.sh.
+. ~/.local/bin/joblock.sh
+pwt=$(grep -o '/media/4TB/nc-gcs/\.claude/worktrees/[A-Za-z0-9._-]*' "$pf" | while read -r d; do [ -d "$d" ] && { echo "$d"; break; }; done) || true
+lock=$(joblock_acquire $$ "claude:$name" "$dir" $pwt) || { echo "$lock"; exit 2; }
+slot=$(joblock_slot_no "$lock")
+# Cut 2 (Sarge 2026-11-23 6:27 PM PT): NO_WEBHOOK=1 marks a chained job; jobqueue finish then skips the webhook on a normal finish (notify file still written; guard/overage/error still post).
+mkdir -p ~/claude-jobs/notify/.nowebhook; if [ "${NO_WEBHOOK:-0}" = 1 ]; then touch ~/claude-jobs/notify/.nowebhook/"$name"; else rm -f ~/claude-jobs/notify/.nowebhook/"$name"; fi
+model=${CC_MODEL:-opus}; effort=${CC_EFFORT:-xhigh}; turns=${CC_MAX_TURNS:-60}
+log=~/claude-jobs/$(date +%Y%m%d-%H%M)-$name.log
+# Code index (Sarge OK 2026-11-14 10:38): Serena MCP (lookup-only, via ~/.local/bin/serena-mcp)
+# + repo map (~/.local/bin/repomap -> /media/4TB/nc-gcs/.claude/plans/REPO_MAP.tags). CC_INDEX=0 disables both.
+# Index project: CC_INDEX_PROJECT, else first existing .claude/worktrees/<x> path named in the prompt, else $dir.
+# --strict-mcp-config stays, so Serena is the only MCP server loaded.
+# Index A/B (Sarge OK 2026-11-14 11:33): CC_INDEX_KIND=serena|codegraph forces the MCP server;
+# unset = alternate via ~/.local/bin/index-ab-pick (counter ~/claude-jobs/.index_ab, log index_ab.log).
+# codegraph = ~/.local/bin/codegraph-mcp (index <proj>/.codegraph, git-excluded). Repo map runs for both.
+mcp_flags=""; iproj=""
+if [ "${CC_INDEX:-1}" != 0 ]; then
+  iproj=${CC_INDEX_PROJECT:-$(grep -o '/media/4TB/nc-gcs/\.claude/worktrees/[A-Za-z0-9._-]*' "$pf" | while read -r d; do [ -d "$d" ] && { echo "$d"; break; }; done)}
+  [ -n "$iproj" ] || iproj=$dir
+  timeout 60 ~/.local/bin/repomap "$iproj" >/dev/null 2>&1 || true
+  mcpf=~/claude-jobs/.mcp-$name.json
+  ikind=$(INDEX_KIND=${CC_INDEX_KIND:-} ~/.local/bin/index-ab-pick cc "$name")
+  if [ "$ikind" = codegraph ]; then
+    timeout 300 ~/.local/bin/codegraph-index "$iproj" >/dev/null 2>&1 || true
+    printf '{"mcpServers":{"codegraph":{"type":"stdio","command":"/home/vdroners/.local/bin/codegraph-mcp","args":["%s"],"alwaysLoad":true}}}\n' "$iproj" > "$mcpf"
+    mcp_flags="--mcp-config $mcpf --allowedTools mcp__codegraph__codegraph_explore,mcp__codegraph__codegraph_search,mcp__codegraph__codegraph_callers,mcp__codegraph__codegraph_node"
+  else
+    printf '{"mcpServers":{"serena":{"type":"stdio","command":"/home/vdroners/.local/bin/serena-mcp","args":["%s","claude-code"],"alwaysLoad":true}}}\n' "$iproj" > "$mcpf"
+    mcp_flags="--mcp-config $mcpf --allowedTools mcp__serena__find_symbol,mcp__serena__find_referencing_symbols,mcp__serena__get_symbols_overview,mcp__serena__find_declaration,mcp__serena__find_implementations"
+  fi
+fi
+# RTK output trimming (Sarge OK 2026-11-14 11:31): per-job --settings file adds RTK's Claude Code
+# PreToolUse(Bash) hook via ~/.local/bin/rtk-job-hook (no change to ~/.claude or repo settings).
+# Test runners (pytest/vitest/phpunit...) are excluded in ~/.config/rtk/config.toml. CC_RTK=0 disables.
+rtk_flags=""; rtk_note=off
+if [ "${CC_RTK:-1}" != 0 ] && [ -x ~/.local/bin/rtk ] && [ -x ~/.local/bin/rtk-job-hook ] && [ -f ~/claude-jobs/.settings-rtk.json ]; then
+  rtk_flags="--settings $HOME/claude-jobs/.settings-rtk.json"; rtk_note=on
+fi
+claude_bin=/home/vdroners/.nvm/versions/node/v24.18.0/lib/node_modules/@anthropic-ai/claude-code/node_modules/@anthropic-ai/claude-code-linux-x64/claude
+tmux has-session -t cc 2>/dev/null || tmux new-session -d -s cc -n home
+echo "===== ccjob code index: kind=${ikind:-off} project=${iproj:-off} =====" > "$log"
+# Claude-only reviews (Alfred, Nov 27 2026 1:25 AM PT): review jobs (rev*) may write their report under ~/claude-jobs/reviews
+# (acceptEdits only covers the cwd; without this the report Write is denied in headless mode).
+add_flags=""; case "$name" in rev*) add_flags="--add-dir $HOME/claude-jobs/reviews";; esac
+tmux new-window -t cc -n "$name" "echo \$\$ > $lock; echo claude:$name > $lock.name; python3 ~/.local/bin/ccguard.py $log \$\$ >/dev/null 2>&1 & cd $dir && $claude_bin -p \"\$(cat $pf)\" --model $model --effort $effort --max-turns $turns --permission-mode acceptEdits --tools Bash,Read,Edit,Write --strict-mcp-config $mcp_flags $rtk_flags $add_flags --disable-slash-commands --output-format stream-json --verbose 2>&1 | tee -a $log; python3 ~/.local/bin/ccusage.py $log $name $model >> ~/claude-jobs/usage.csv; rm -f $lock $lock.name $lock.dir; echo DONE >> $log; echo \"\$(date '+%F %T') cc $name $log\" >> ~/claude-jobs/done.log; setsid -f $HOME/.local/bin/jobqueue finish cc $name $log >/dev/null 2>&1; exec bash"
+joblock_wait_handoff "$lock" $$ || true
+echo "started slot$slot tmux cc:$name model=$model max-turns=$turns log=$log index=${iproj:-off} index_kind=${ikind:-off} rtk=$rtk_note"

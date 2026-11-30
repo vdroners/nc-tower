@@ -1,0 +1,37 @@
+#!/bin/bash
+# cursorjob <name> <prompt-file> [dir] : headless Cursor agent in tmux on this server, logged
+# Slot locks: up to 3 parallel jobs (~/claude-jobs/.lock, .lock.s2, .lock.s3) shared with ccjob/grokjob.
+# --trust --force so headless edits and tests do not stall on allowlist prompts.
+set -e
+name=$1; pf=$2; dir=${3:-/media/4TB/nc-gcs}
+[ -n "$name" ] && [ -f "$pf" ] || { echo "usage: cursorjob <name> <prompt-file> [dir]"; exit 1; }
+# Slot locks (Sarge OK 2026-11-15 09:16 PT): see ccjob / ~/.local/bin/joblock.sh.
+. ~/.local/bin/joblock.sh
+pwt=$(grep -o '/media/4TB/nc-gcs/\.claude/worktrees/[A-Za-z0-9._-]*' "$pf" | while read -r d; do [ -d "$d" ] && { echo "$d"; break; }; done) || true
+lock=$(joblock_acquire $$ "cursor:$name" "$dir" $pwt) || { echo "$lock"; exit 2; }
+slot=$(joblock_slot_no "$lock")
+# Cut 2 (Sarge 2026-11-23 6:27 PM PT): NO_WEBHOOK=1 marks a chained job; jobqueue finish then skips the webhook on a normal finish (notify file still written; guard/overage/error still post).
+mkdir -p ~/claude-jobs/notify/.nowebhook; if [ "${NO_WEBHOOK:-0}" = 1 ]; then touch ~/claude-jobs/notify/.nowebhook/"$name"; else rm -f ~/claude-jobs/notify/.nowebhook/"$name"; fi
+model=${CURSOR_MODEL:-auto}
+# RTK output trimming (Sarge OK 2026-11-14 11:31): ~/.cursor/hooks.json carries RTK's Cursor
+# preToolUse(Shell) hook via ~/.local/bin/rtk-job-hook cursor, which is a no-op unless this job
+# marks itself (RTK_JOB_HOOK=cursor + ~/claude-jobs/.rtk-job). CURSOR_RTK=0 disables.
+rtk_on=""; rtk_off=""; rtk_note=off
+if [ "${CURSOR_RTK:-1}" != 0 ] && [ -x ~/.local/bin/rtk ] && [ -x ~/.local/bin/rtk-job-hook ]; then
+  rtk_on="~/.local/bin/joblock.sh rtk-add \$\$ cursor; export RTK_JOB_HOOK=cursor;"; rtk_off="~/.local/bin/joblock.sh rtk-del \$\$ cursor;"; rtk_note=on
+fi
+log=~/claude-jobs/$(date +%Y%m%d-%H%M)-cursor-$name.log
+agent=/home/vdroners/.local/bin/cursor-agent
+wrapped=~/claude-jobs/.wrap-cursor-$name.txt
+{
+  echo "If you make a git commit for this job, end the commit message with a Linux-style trailer naming Cursor and the model you used, for example:"
+  echo "Co-authored-by: Cursor (model: $model, context: unknown)"
+  echo "The trailer is the last line, preceded by exactly one blank line. Author of record remains Sarge. Do not use a Claude-only trailer when Cursor wrote the change."
+  echo
+  echo "--- task ---"
+  cat "$pf"
+} > "$wrapped"
+tmux has-session -t cc 2>/dev/null || tmux new-session -d -s cc -n home
+tmux new-window -t cc -n "cur-$name" "echo \$\$ > $lock; echo cursor:$name > $lock.name; $rtk_on cd $dir && $agent -p \"\$(cat $wrapped)\" --model $model --output-format stream-json --trust --force --workspace $dir 2>&1 | tee $log; rm -f $lock $lock.name $lock.dir $wrapped; $rtk_off echo DONE >> $log; echo \"\$(date '+%F %T') cursor $name $log\" >> ~/claude-jobs/done.log; setsid -f $HOME/.local/bin/jobqueue finish cursor $name $log >/dev/null 2>&1; exec bash"
+joblock_wait_handoff "$lock" $$ || true
+echo "started slot$slot tmux cc:cur-$name model=$model rtk=$rtk_note log=$log"

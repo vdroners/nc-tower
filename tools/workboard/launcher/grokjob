@@ -1,0 +1,479 @@
+#!/bin/bash
+# grokjob <name> <prompt-file> [dir] : headless Grok Build CLI in tmux, logged
+# Slot locks (Sarge OK 2026-11-15 09:16 PT): up to JOB_MAX_SLOTS (default 3) parallel jobs shared
+# with ccjob/cursorjob; slot 1 = ~/claude-jobs/.lock, 2 = .lock.s2, 3 = .lock.s3 (+ .name, .dir).
+# The launcher picks the slot (~/.local/bin/joblock.sh) and hands it to --_run as JOB_LOCK.
+# Shared grok state (serena/codegraph enable flags in ~/.grok/config.toml, ~/.grok/hooks/rtk-job.json)
+# is only switched off when no other grok: job is still running.
+# After each work item the agent must test, path-add, and commit locally
+# (Grok trailer), and keep ~/claude-jobs/<name>.progress.md up to date, so a
+# max-turns stop never leaves a finished item uncommitted.
+# Default is NEVER push. Push only when the job prompt file contains the
+# exact line "Push allowed: YES"; then only this job's branch
+# (`git push origin HEAD`), never force-push.
+# Detects "max turns reached", records status= on the done.log line, and
+# auto-continues (GROK_AUTOCONTINUE, default 1) up to GROK_CHAIN_MAX (3)
+# relaunches in the same tmux window/lock. done.log is written once, when
+# the chain ends. --always-approve so headless edits and tests are not
+# refused (exit 0 no-op). --trust so AGENTS.md/CLAUDE.md in the job dir are
+# auto-loaded (startup project-instructions require folder trust). --rules
+# is not passed for those files (it would duplicate them). It is used only
+# for a fallback rules file outside the job dir, which grok will not
+# discover from --cwd; --rules takes rule text, not a path. The run path
+# exports GROK_CLAUDE_MCPS_ENABLED=0 so MCP servers from
+# ~/.claude.json (e.g. playwright) are not loaded; Serena still comes from
+# ~/.grok/config.toml and is toggled by GROK_INDEX.
+#
+# Env:
+#   GROK_MAX_TURNS     default 300
+#   GROK_MODEL         default grok-4.7
+#   GROK_AUTOCONTINUE  default 1
+#   GROK_CHAIN_MAX     default 3   (max auto-continue relaunches)
+#   GROK_BIN           default /home/vdroners/.grok/bin/grok
+#   GROK_FOREGROUND    default 0   (1 = run in this shell, no tmux)
+#   GROK_INDEX         default 1   (0 = no code index: skip repo map, disable the
+#                                   serena MCP server in ~/.grok/config.toml)
+#   GROK_INDEX_PROJECT optional override for the index project (SERENA_PROJECT
+#                                   and repomap). Else first existing
+#                                   /media/4TB/nc-gcs/.claude/worktrees/<x> path
+#                                   named in the prompt file, else $dir.
+#   GROK_INDEX_KIND    serena|codegraph forces the index MCP server; unset = alternate
+#                                   via ~/.local/bin/index-ab-pick (counter
+#                                   ~/claude-jobs/.index_ab shared with ccjob; log
+#                                   ~/claude-jobs/index_ab.log). Sarge OK 2026-11-14 11:33.
+#                                   The chosen server is enabled, the other disabled.
+#   GROK_CLAUDE_MCPS_ENABLED is forced to 0 in --_run (do not inherit playwright
+#                                   etc. from ~/.claude.json)
+# Code index (Sarge OK 2026-11-14 10:38): before the run, regenerate the repo map
+# (~/.local/bin/repomap <project> -> /media/4TB/nc-gcs/.claude/plans/REPO_MAP.tags) and
+# `grok mcp enable serena` (lookup-only Serena via ~/.local/bin/serena-mcp; project =
+# SERENA_PROJECT=<index project>, else git toplevel of the server's cwd). Index
+# project: GROK_INDEX_PROJECT, else first existing .claude/worktrees/<x> path
+# named in the prompt (same as ccjob), else $dir. Grok has no per-run
+# --mcp-config flag, so the server is a user-scope entry toggled per job.
+set -e
+
+self="$(readlink -f "$0" 2>/dev/null || realpath "$0" 2>/dev/null || echo "$0")"
+jobs_dir="${HOME}/claude-jobs"
+lock="${jobs_dir}/.lock"
+. "${HOME}/.local/bin/joblock.sh"
+# grok mcp enable/disable rewrites ~/.grok/config.toml: serialize between parallel jobs.
+grok_mcp() { ( flock -w 30 7 || true; timeout 20 "$grok_bin" mcp "$@" >/dev/null 2>&1 ) 7>>"${jobs_dir}/.grok-mcp.flock" || true; }
+# Other live grok jobs (excluding this job's slot).
+other_grok_jobs() { joblock_count_prefix "grok:" "$lock"; }
+grok_default="/home/vdroners/.grok/bin/grok"
+
+progress_unfinished() {
+  local f=$1
+  # Missing or empty: the agent never recorded a finished list.
+  [ -s "$f" ] || return 0
+  # Structured markers only. Do not scan prose or quoted UI copy
+  # (e.g. "Flight #N has not started (preflight).") for loose tokens.
+  # Unchecked markdown task boxes.
+  if grep -qE '^\s*[-*]\s*\[\s*\]' "$f"; then
+    return 0
+  fi
+  # A Status table cell: | pending | / | not started | / | in progress |.
+  if grep -qiE '\|[[:space:]]*(pending|unfinished|todo|in[_ -]?progress|not[_ -]?started|blocked|remaining|wip|partial)[[:space:]]*\|' "$f"; then
+    return 0
+  fi
+  # A STATUS: pending|in_progress|partial|blocked line (and close synonyms).
+  if grep -qiE '(^|[[:space:]])status[[:space:]]*[:=][[:space:]]*(pending|unfinished|todo|in[_ -]?progress|not[_ -]?started|blocked|remaining|wip|partial)([[:space:].,;]|$)' "$f"; then
+    return 0
+  fi
+  # Only treat as finished when the file clearly marks completion.
+  # A stub/header-only file must not skip auto-continue.
+  if grep -qiE 'all (items |work )?((are|is) )?(complete|done|finished)|status[[:space:]]*[:=|-][[:space:]]*(ok|complete|done|finished|committed)' "$f"; then
+    return 1
+  fi
+  if grep -qE '^\s*[-*]\s*\[[xX]\]' "$f"; then
+    return 1
+  fi
+  if grep -qiE '(^|[[:space:]|*`-])(done|complete|completed|committed|finished)([[:space:]|*`-]|$)' "$f"; then
+    return 1
+  fi
+  return 0
+}
+
+classify_status() {
+  local rc=$1 runlog=$2
+  if grep -qE '^Error: max turns reached$|^\{"type":"max_turns_reached"\}|"stopReason":"max_turn_requests"' "$runlog"; then
+    echo maxturns
+  elif grep -qE 'Error: max turns reached' "$runlog"; then
+    echo maxturns
+  elif [ "$rc" -ne 0 ]; then
+    echo error
+  else
+    echo ok
+  fi
+}
+
+extract_session_id() {
+  local runlog=$1
+  grep -o '"sessionId":"[^"]*"' "$runlog" 2>/dev/null | tail -1 | sed 's/.*"\([^"]*\)"$/\1/'
+}
+
+# Exact-line gate: the prompt file must contain a line that is exactly
+# "Push allowed: YES" (no markdown, no trailing space). Anything else,
+# including "Push allowed: NO", means do not push.
+push_allowed() {
+  local f=$1
+  [ -f "$f" ] && grep -qxF 'Push allowed: YES' "$f"
+}
+
+write_wrapped_prompt() {
+  local dest=$1 orig=$2 model=$3 progress=$4
+  local item_done_clause after_item_clause wrapup_clause
+  # GROK_REVIEW=1 (audit fix 20261128, chain-w3 gate reviews): READ-ONLY wrapper. No commit / progress-file rules; only the named report file may be written.
+  if [ "${GROK_REVIEW:-0}" = 1 ]; then
+    {
+      cat <<'REVEOF'
+READ-ONLY REVIEW JOB (hard rules; mandatory):
+- You are a reviewer, not a builder. Do NOT edit, create, move or delete any file in the repo or any worktree, and do NOT run git commit, add, stash, reset, checkout, merge, rebase or push, npm/yarn install, docker restart/compose, or anything that deploys.
+- The ONLY file you may write is the single review report path named in the task below. Never write a progress file. Never commit.
+- Use grep/read/git log/git diff and the targeted test commands the task names. Never print secrets.
+- When done, also print the complete report as your final message.
+
+--- task ---
+REVEOF
+      cat "$orig"
+    } > "$dest"
+    return 0
+  fi
+  if push_allowed "$orig"; then
+    item_done_clause="finished, tested, committed, and pushed (this job's branch only; never force-push)"
+    after_item_clause='run that item'\''s tests; if they are green, `git add` only the files you changed BY PATH (never `git add -A`, never `git add .`); commit with the Grok trailer below; then `git push origin HEAD` (this job'\''s branch only; never `git push --force` or `git push --force-with-lease`; never push any other branch, including main).'
+    wrapup_clause="Commit and push anything that is already green (this job's branch only with \`git push origin HEAD\`; never force-push), update the progress file, and exit cleanly so the job can be continued."
+  else
+    item_done_clause="finished, tested, and committed locally"
+    after_item_clause='run that item'\''s tests; if they are green, `git add` only the files you changed BY PATH (never `git add -A`, never `git add .`); commit with the Grok trailer below. NEVER push (no `git push`, no `git push --force`, no `git push --force-with-lease`). Commit locally only. Alfred pushes after review.'
+    wrapup_clause="Commit locally anything that is already green, do not push, update the progress file, and exit cleanly so the job can be continued."
+  fi
+  {
+    cat <<EOF
+HARD RULES (mandatory; do not skip):
+- Work through the requested items in order. Do not start the next item until the current one is ${item_done_clause}.
+- After EACH finished item: ${after_item_clause}
+- Never commit events.jsonl, sim.env, sim.env backups (sim.env*), lua-disabled-*/, or the deleted preflight_v1.20.9.lua.
+- Do not edit Dockerfiles, docker-compose files, .env / .env.* / .env.example, or info.xml unless the current item explicitly requires it.
+- Keep a running progress file at ${progress}. Create it at the start with every item listed as pending. After each item, update it with the item name, status (done / in_progress / pending), and the commit hash if committed.
+- When you sense you are near the turn budget, stop starting new items. ${wrapup_clause}
+
+If you make a git commit for this job, end the commit message with a Linux-style trailer naming Grok and the model you used, for example:
+
+Co-authored-by: Grok (model: ${model}, context: 256k)
+
+The trailer is the last line, preceded by exactly one blank line. Author of record remains Sarge. Do not use a Claude-only trailer when Grok wrote the change.
+
+--- task ---
+EOF
+    cat "$orig"
+  } > "$dest"
+}
+
+# Resolve the code-index project the same way ccjob does.
+index_project() {
+  local prompt=$1 fallback=$2
+  local p
+  if [ -n "${GROK_INDEX_PROJECT:-}" ]; then
+    printf '%s\n' "$GROK_INDEX_PROJECT"
+    return
+  fi
+  if [ -f "$prompt" ]; then
+    p=$(grep -o '/media/4TB/nc-gcs/\.claude/worktrees/[A-Za-z0-9._-]*' "$prompt" | while read -r d; do
+      [ -d "$d" ] && { echo "$d"; break; }
+    done)
+    if [ -n "$p" ]; then
+      printf '%s\n' "$p"
+      return
+    fi
+  fi
+  printf '%s\n' "$fallback"
+}
+
+# ---------- internal runner (inside tmux, or GROK_FOREGROUND=1) ----------
+if [ "${1:-}" = "--_run" ]; then
+  set +e
+  name=$2
+  dir=$3
+  log=$4
+  wrapped=$5
+  progress=$6
+
+  mkdir -p "$jobs_dir"
+  lock="${JOB_LOCK:-${jobs_dir}/.lock}"
+  echo $$ > "$lock"
+  echo "grok:${name}" > "${lock}.name"
+
+  grok_bin="${GROK_BIN:-$grok_default}"
+  turns="${GROK_MAX_TURNS:-300}"
+  model="${GROK_MODEL:-grok-4.7}"
+  autocontinue="${GROK_AUTOCONTINUE:-1}"
+  chain_max="${GROK_CHAIN_MAX:-3}"
+
+  # Per-run only (does not write ~/.claude.json or ~/.grok/config.toml).
+  # Confirmed real in grok 1.0.77: compat.claude.mcps / docs say Claude MCP
+  # sources are scanned by default unless this env or [compat.claude] mcps=false.
+  export GROK_CLAUDE_MCPS_ENABLED=0
+
+  # RTK output trimming (Sarge OK 2026-11-14 11:31): grok has no per-run hook flag, so a
+  # user-scope hook file ~/.grok/hooks/rtk-job.json is written for this run only and removed
+  # in finish(). It calls ~/.local/bin/rtk-job-hook grok (RTK's Claude-format PreToolUse
+  # rewrite; a no-op outside builder jobs). Test runners are excluded in
+  # ~/.config/rtk/config.toml. GROK_RTK=0 disables.
+  rtk_hook="${HOME}/.grok/hooks/rtk-job.json"
+  rtk_flag="${jobs_dir}/.rtk-job"
+  if [ "${GROK_RTK:-1}" != 0 ] && [ -x "${HOME}/.local/bin/rtk" ] && [ -x "${HOME}/.local/bin/rtk-job-hook" ]; then
+    mkdir -p "${HOME}/.grok/hooks"
+    printf '%s\n' '{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"/home/vdroners/.local/bin/rtk-job-hook grok","timeout":10}]}]}}' > "${rtk_hook}.tmp" && mv "${rtk_hook}.tmp" "$rtk_hook"
+    joblock_rtk_add $$ grok
+    export RTK_JOB_HOOK=grok
+    echo "===== grokjob rtk: on (hook ${rtk_hook}) =====" >> "$log"
+  else
+    rm -f "$rtk_hook"
+    echo "===== grokjob rtk: off (GROK_RTK=0) =====" >> "$log"
+  fi
+
+  if [ "${GROK_INDEX:-1}" != 0 ]; then
+    iproj=$(index_project "$wrapped" "$dir")
+    [ -n "$iproj" ] || iproj=$dir
+    ikind=${GROK_INDEX_KIND_RESOLVED:-}
+    [ -n "$ikind" ] || ikind=$(INDEX_KIND=${GROK_INDEX_KIND:-} "${HOME}/.local/bin/index-ab-pick" grok "$name")
+    export SERENA_PROJECT="$iproj" SERENA_CONTEXT=grok CODEGRAPH_PROJECT="$iproj"
+    timeout 60 "${HOME}/.local/bin/repomap" "$iproj" >/dev/null 2>&1 || true
+    # Another grok job running: only enable ours, never disable the server it may be using.
+    others=$(other_grok_jobs)
+    if [ "$ikind" = codegraph ]; then
+      timeout 300 "${HOME}/.local/bin/codegraph-index" "$iproj" >/dev/null 2>&1 || true
+      [ "$others" -gt 0 ] || grok_mcp disable serena
+      grok_mcp enable codegraph
+    else
+      ikind=serena
+      [ "$others" -gt 0 ] || grok_mcp disable codegraph
+      grok_mcp enable serena
+    fi
+    [ "$others" -gt 0 ] && echo "===== grokjob note: ${others} other grok job(s) running; other index server left as is =====" >> "$log"
+    echo "===== grokjob code index: kind=${ikind} repo map + ${ikind} MCP on (project ${iproj}) =====" >> "$log"
+  else
+    if [ "$(other_grok_jobs)" -gt 0 ]; then
+      echo "===== grokjob code index: off (GROK_INDEX=0) but another grok job is running, so its index server stays enabled =====" >> "$log"
+    else
+      grok_mcp disable serena
+      grok_mcp disable codegraph
+      echo "===== grokjob code index: off (GROK_INDEX=0) =====" >> "$log"
+    fi
+  fi
+
+  # ${dir}/AGENTS.md and ${dir}/CLAUDE.md are auto-loaded under --trust
+  # (grok 1.0.77: startup loading of project instructions requires folder
+  # trust; Grok also reads CLAUDE.md). Do not pass them via --rules.
+  # A fallback file outside the job dir is not discovered from --cwd, so
+  # that one is passed as --rules TEXT (not a path). Stay well under ARG_MAX.
+  rules=""
+  rules_file=""
+  dir_abs=$(readlink -f "$dir" 2>/dev/null || realpath "$dir" 2>/dev/null || echo "$dir")
+  for cand in /media/4TB/nc-gcs/AGENTS.md /media/4TB/nc-gcs/CLAUDE.md; do
+    [ -f "$cand" ] || continue
+    cand_abs=$(readlink -f "$cand" 2>/dev/null || realpath "$cand" 2>/dev/null || echo "$cand")
+    cand_parent=$(dirname "$cand_abs")
+    # Skip if the file is in the job dir, or the job dir is under the file's
+    # directory: repo-root AGENTS.md/CLAUDE.md are auto-loaded for subdirs.
+    case "$cand_abs" in
+      "$dir_abs"|"$dir_abs"/*) continue ;;
+    esac
+    case "$dir_abs" in
+      "$cand_parent"|"$cand_parent"/*) continue ;;
+    esac
+    rules_file=$cand_abs
+    break
+  done
+  if [ -n "$rules_file" ]; then
+    rules_bytes=$(wc -c < "$rules_file" | tr -d '[:space:]')
+    if [ -n "$rules_bytes" ] && [ "$rules_bytes" -gt 262144 ]; then
+      echo "===== grokjob warning: --rules skipped, ${rules_file} is ${rules_bytes} bytes (cap 262144) =====" >> "$log"
+    else
+      # Preserve trailing newlines that command substitution would strip.
+      rules=$(cat -- "$rules_file"; printf x)
+      rules=${rules%x}
+    fi
+  fi
+
+  chain=0
+  session_id=""
+  status=error
+  final_status=error
+
+  finish() {
+    local st=$1
+    echo DONE >> "$log"
+    echo "$(date '+%F %T') grok ${name} ${log} status=${st}" >> "${jobs_dir}/done.log"
+    rm -f "$lock" "${lock}.name" "${lock}.dir" "$wrapped"
+    joblock_rtk_del $$ grok
+    # Auto-launch queue + finish notice (Sarge 2026-11-19): notify/<job>.md, then launch the next eligible job.
+    setsid -f "$HOME/.local/bin/jobqueue" finish grok "$name" "$log" >/dev/null 2>&1 || true
+    # Shared grok state is switched off only by the last running grok job.
+    if [ "$(other_grok_jobs)" -gt 0 ]; then
+      echo "===== grokjob: other grok job(s) still running; rtk hook + index servers left on =====" >> "$log"
+    else
+      # RTK hook is per-run only.
+      rm -f "$rtk_hook"
+      # Leave serena off between jobs so interactive grok sessions stay lean.
+      grok_mcp disable serena
+      grok_mcp disable codegraph
+    fi
+  }
+
+  while :; do
+    runlog=$(mktemp "${jobs_dir}/.grok-runlog-${name}.XXXXXX")
+    prompt_this=$wrapped
+    if [ "$chain" -gt 0 ]; then
+      prompt_this=$(mktemp "${jobs_dir}/.wrap-grok-${name}-cont${chain}.XXXXXX")
+      if push_allowed "$wrapped"; then
+        continue_rules="The hard rules in the original task still apply: work items in order; after each finished item run its tests, git add changed files by path (never git add -A or git add .), commit with the Grok trailer, and git push origin HEAD (this job's branch only; never force-push). Update ${progress} after each item. When near the turn budget, stop starting new items, commit/push what is green, and update the progress file."
+      else
+        continue_rules="The hard rules in the original task still apply: work items in order; after each finished item run its tests, git add changed files by path (never git add -A or git add .), and commit with the Grok trailer. NEVER push. Commit locally only. Update ${progress} after each item. When near the turn budget, stop starting new items, commit locally what is green (do not push), and update the progress file."
+      fi
+      {
+        echo "Continue the job; read ${progress} and git log on the current branch; resume at the first unfinished item."
+        echo
+        echo "$continue_rules"
+        echo
+        echo "--- original task ---"
+        cat "$wrapped"
+      } > "$prompt_this"
+      echo "===== grokjob auto-continue ${chain}/${chain_max} at $(date '+%F %T') =====" >> "$log"
+      if [ -n "$session_id" ]; then
+        echo "resuming session ${session_id}; progress file: ${progress}" >> "$log"
+      else
+        echo "continuing most recent session in ${dir}; progress file: ${progress}" >> "$log"
+      fi
+    fi
+
+    cmd=("$grok_bin" --cwd "$dir" --prompt-file "$prompt_this" -m "$model" --max-turns "$turns" --always-approve --output-format streaming-json)
+    # Keep legacy flags the previous helper passed; grok 1.0.77 still accepts them.
+    cmd+=(--trust --no-auto-update)
+    # Reasoning effort (Alfred 2026-11-22, Sarge t1866u Wave 1 "effort high"): GROK_EFFORT passes --reasoning-effort.
+    if [ -n "${GROK_EFFORT:-}" ]; then cmd+=(--reasoning-effort "$GROK_EFFORT"); fi
+    if [ -n "$rules" ]; then
+      cmd+=(--rules "$rules")
+    fi
+    # Resume conversation only (never --restore-code: that would rewind the tree).
+    if [ "$chain" -gt 0 ]; then
+      if [ -n "$session_id" ]; then
+        cmd+=(--resume "$session_id")
+      else
+        cmd+=(--continue)
+      fi
+    fi
+
+    echo "===== grokjob run $((chain + 1)) started $(date '+%F %T') model=${model} max-turns=${turns} =====" >> "$log"
+    "${cmd[@]}" 2>&1 | tee "$runlog" | tee -a "$log"
+    rc=${PIPESTATUS[0]}
+    status=$(classify_status "$rc" "$runlog")
+    new_sid=$(extract_session_id "$runlog")
+    if [ -n "$new_sid" ]; then
+      session_id=$new_sid
+    fi
+    echo "===== grokjob run $((chain + 1)) ended rc=${rc} status=${status} session=${session_id:-none} =====" >> "$log"
+
+    if [ "$chain" -gt 0 ]; then
+      rm -f "$prompt_this"
+    fi
+    rm -f "$runlog"
+
+    if [ "$status" = ok ]; then
+      # Early self-stop (end_turn) with pending items in the progress file is
+      # not a finished job: report "incomplete" (Alfred 2026-11-29, ncsim-multi-a-infra
+      # stopped at 132/300 turns with A4-A8 pending and logged status=ok).
+      # Do not override ok when the agent logged a complete item count
+      # (BUILDER_STATUS: DONE items=N/N), even if the progress file still
+      # trips the heuristic.
+      if progress_unfinished "$progress" \
+        && ! grep -qE 'BUILDER_STATUS:[[:space:]]*DONE\b.*\bitems=([0-9]+)/\1\b' "$log"; then
+        final_status=incomplete
+        echo "===== grokjob: run ended by the agent with unfinished items in ${progress}; status=incomplete =====" >> "$log"
+      else
+        final_status=ok
+      fi
+      break
+    fi
+    if [ "$status" = error ]; then
+      final_status=error
+      break
+    fi
+
+    # status=maxturns
+    if ! progress_unfinished "$progress"; then
+      # Work items are marked done; the turn cap is incidental.
+      final_status=ok
+      break
+    fi
+    if [ "$autocontinue" != 1 ]; then
+      final_status=maxturns
+      break
+    fi
+    if [ "$chain" -ge "$chain_max" ]; then
+      echo "===== grokjob chain limit ${chain_max} reached; stopping =====" >> "$log"
+      final_status=maxturns
+      break
+    fi
+    chain=$((chain + 1))
+  done
+
+  finish "$final_status"
+  exit 0
+fi
+
+# ---------- launcher ----------
+name=$1; pf=$2; dir=${3:-/media/4TB/nc-gcs}
+[ -n "$name" ] && [ -f "$pf" ] || { echo "usage: grokjob <name> <prompt-file> [dir]"; exit 1; }
+
+pwt=$(grep -o '/media/4TB/nc-gcs/\.claude/worktrees/[A-Za-z0-9._-]*' "$pf" | while read -r d; do [ -d "$d" ] && { echo "$d"; break; }; done) || true
+lock=$(joblock_acquire $$ "grok:$name" "$dir" $pwt) || { echo "$lock"; exit 2; }
+slot=$(joblock_slot_no "$lock")
+# Cut 2 (Sarge 2026-11-23 6:27 PM PT): NO_WEBHOOK=1 marks a chained job; jobqueue finish then skips the webhook on a normal finish (notify file still written; guard/overage/error still post).
+mkdir -p ~/claude-jobs/notify/.nowebhook; if [ "${NO_WEBHOOK:-0}" = 1 ]; then touch ~/claude-jobs/notify/.nowebhook/"$name"; else rm -f ~/claude-jobs/notify/.nowebhook/"$name"; fi
+
+turns=${GROK_MAX_TURNS:-300}
+model=${GROK_MODEL:-grok-4.7}
+log="${jobs_dir}/$(date +%Y%m%d-%H%M)-grok-${name}.log"
+wrapped="${jobs_dir}/.wrap-grok-${name}.txt"
+progress="${jobs_dir}/${name}.progress.md"
+mkdir -p "$jobs_dir"
+write_wrapped_prompt "$wrapped" "$pf" "$model" "$progress"
+if push_allowed "$pf"; then
+  push_note="push=YES"
+else
+  push_note="push=NO"
+fi
+
+# Index A/B kind: picked once here (after the lock check) and handed to --_run.
+ikind=off
+if [ "${GROK_INDEX:-1}" != 0 ]; then
+  ikind=$(INDEX_KIND=${GROK_INDEX_KIND:-} "${HOME}/.local/bin/index-ab-pick" grok "$name")
+fi
+
+if [ "${GROK_FOREGROUND:-0}" = 1 ]; then
+  JOB_LOCK=$lock GROK_INDEX_KIND_RESOLVED=$ikind "$self" --_run "$name" "$dir" "$log" "$wrapped" "$progress"
+  echo "finished slot$slot grok:$name model=$model max-turns=$turns $push_note log=$log progress=$progress"
+  exit 0
+fi
+
+# Bake env into the tmux command: a pre-existing tmux server may not
+# inherit this shell's GROK_* variables.
+auto=${GROK_AUTOCONTINUE:-1}
+cmax=${GROK_CHAIN_MAX:-3}
+gidx=${GROK_INDEX:-1}
+gbin=${GROK_BIN:-$grok_default}
+gip=${GROK_INDEX_PROJECT:-}
+grtk=${GROK_RTK:-1}
+if [ "$gidx" != 0 ]; then
+  iproj=$(index_project "$wrapped" "$dir")
+  [ -n "$iproj" ] || iproj=$dir
+else
+  iproj=off
+fi
+tmux has-session -t cc 2>/dev/null || tmux new-session -d -s cc -n home
+tmux new-window -t cc -n "grok-$name" "GROK_EFFORT=${GROK_EFFORT:-} GROK_MAX_TURNS=$turns GROK_MODEL=$model GROK_AUTOCONTINUE=$auto GROK_CHAIN_MAX=$cmax GROK_BIN=$gbin GROK_INDEX=$gidx GROK_RTK=$grtk GROK_INDEX_PROJECT=\"$gip\" GROK_INDEX_KIND_RESOLVED=$ikind JOB_LOCK=\"$lock\" $self --_run \"$name\" \"$dir\" \"$log\" \"$wrapped\" \"$progress\"; exec bash"
+joblock_wait_handoff "$lock" $$ || true
+echo "started slot$slot tmux cc:grok-$name model=$model max-turns=$turns $push_note index=$gidx index_kind=$ikind rtk=$grtk project=$iproj log=$log progress=$progress"

@@ -1,0 +1,626 @@
+#!/usr/bin/python3
+"""clawjob - run ONE task on the locked-down OpenClaw `coder` agent.
+
+  clawjob --name N (--prompt-file F | --prompt TEXT) [--repo GIT_DIR [--ref REF]] [--copy DIR]
+          [--model MODEL] [--timeout SEC] [--notify file|talk] [--floor 8]
+
+ * job dir ~/claw-work/jobs/N/ ; --repo makes a standalone shallow clone with NO remote (never the live checkout);
+   --copy puts a read-only-intended copy of DIR in jobs/N/input/
+ * allowed models: OpenRouter ids ending in ':free', ollama/*, and the three direct free
+   providers on the coder chain (zai/glm-4.7-flash, gemini/gemini-3.5-flash-lite,
+   nvidia/nvidia/nemotron-3-ultra-550b-a55b). Flint is refused. No paid overflow.
+ * default run (no --model flag): omits `--model` so the coder agent's configured
+   chain is used (Particle-1:free -> zai/glm-4.7-flash -> gemini/gemini-3.5-flash-lite
+   -> nvidia/nvidia/nemotron-3-ultra-550b-a55b). Passing --model, including the Particle
+   primary, pins that model; OpenClaw disables configured fallbacks when --model is set.
+ * OpenRouter GET /api/v1/key (free_model_daily_requests) only counts Particle, not Z.ai/Gemini/NVIDIA.
+   The remaining-floor abort applies only when the run is pinned to an OpenRouter :free model.
+ * one job at a time (flock); hard timeout
+ * logs ~/claw-jobs/N.log (key-scrubbed), result ~/claw-jobs/N.json, notify ~/claw-jobs/notify/N.md
+ * never pushes; the agent's tools cannot push (see cbox)
+ * --claude-notify: ALSO write a jobqueue-format notify to ~/claude-jobs/notify/N.md ("- Status: ok|failed|throttled|...",
+   Worktree/Head/Commits lines) so a chain-w3.sh review chain that waits on notify/N.md works for a clawjob build. Written LAST,
+   after the optional import; anything but "Status: ok" stops the chain (builder_failed), never starts a review.
+ * --import-worktree DIR (needs --repo and --claude-notify): after an ok run with commits, bring the claw branch into DIR
+   (the job's real worktree) with a local fetch + `merge --ff-only`. DIR must be a clean git worktree whose HEAD is an ancestor of the
+   claw branch (i.e. the job was cloned from DIR). Never touches main, never pushes. On any problem Status is import_failed.
+ * --safety-approved (only with --model zai/glm-4.7-flash, Sarge-approved safety slice, e.g. U05 r3): swaps the "non-safety work only"
+   preamble line for one that allows this safety slice. Default preamble is unchanged. Secret scan, cbox and the no-push rules still apply.
+ * pre-send secret scan: gitleaks (default rules, redacted) over the whole job dir (task text, clone, input copy);
+   any finding blocks the job BEFORE any model call (status blocked-secret-scan, exit 4, job dir removed). No bypass flag.
+ ROUTING (Sarge Nov 28 2026, updated 12:44 PM PT; backoff/requeue Nov 29 2026): free only, NO paid overflow.
+ * live counter read before AND after (Particle/OpenRouter only)
+ * --post-import-cmd CMD: after a successful --import-worktree, run CMD (bash -c, cwd = the worktree, unsandboxed, 70 min cap) BEFORE the notify is written;
+   its last output is added to the notify Note. Used with ~/claw/bin/claw-postbuild (fasttest --full + gateway pytest). Never changes the job status.
+ * --resume: continue a job in its EXISTING job dir and clone (keeps commits and files, never deletes the dir even if the scan blocks), with a fresh agent session.
+ * --max-denied N (1..20, default 3): the denied-exec abort threshold; Sarge 2:18 PM PT allowed 8 for the U05 r3 / U15 retries.
+ * watchdog: aborts the run after 3 (default) denied execs (gateway journal "exec denied: allowlist miss" since the run started)
+ * Pinned direct free providers (zai/glm-4.7-flash, gemini/gemini-3.5-flash-lite, nvidia/nvidia/nemotron-3-ultra-550b-a55b)
+   and ollama/*: rate_limited (429, Too Many Requests, rate-limit, Z.ai error code 1305, or overloaded/503/529 on an
+   error line) or provider_timeout (ETIMEDOUT, timed out waiting for model, gateway timeout) sleeps inside this
+   same flock and clone. Backoff starts at CLAW_BACKOFF_BASE (60s), doubles, caps at CLAW_BACKOFF_CAP (900s),
+   honours Retry-After but never above the cap, and stops after CLAW_BACKOFF_TOTAL (4500s). Each retry is a fresh
+   session; commits already in the clone stay. The job --timeout is still per attempt. A 1305 inside a path or a hash is not a rate limit.
+ * --requeue-ok (launch-fu passes it): when that budget is spent, or the OpenRouter/chain rule below stops, status is
+   requeued, reason rate_limited or provider_timeout, exit 5. One done.log line (status=requeued reason=... attempts=...).
+   The claude-jobs notify, the import and --post-import-cmd are not run. Without --requeue-ok the same stop stays
+   throttled (exit 3) and the normal notify + done.log path runs once.
+ * Pinned OpenRouter model: still 2 identical 429s then stop (one 65s retry in between, no paid fallback, no exponential backoff).
+   With --requeue-ok that stop is requeued (exit 5); otherwise throttled (exit 3). Counter resets 4 PM PT.
+ * Default coder chain: still one agent invocation (OpenClaw walks Particle then the three fallbacks).
+   A 429 does not re-run the chain (that would re-hit the Particle 1000/day pool). With --requeue-ok that stop is
+   requeued (exit 5); otherwise throttled (exit 3) immediately.
+ * clawjob --probe [--model M | --all]: for OpenRouter :free ids, one tiny request with
+   provider.data_collection=deny; for the three direct ids, accepted without an OpenRouter call
+   (deny-probe does not apply). Flint is refused.
+ * weekly expiration check: ~/.local/bin/claw-modelcheck (timer claw-modelcheck.timer)
+ NOTE: `openclaw agent` runs the turn in the Gateway; on abort clawjob kills its own CLI client and records the abort, but the
+ gateway-side turn can continue until its own --timeout.
+"""
+import argparse, fcntl, json, os, random, re, shlex, shutil, signal, subprocess, sys, time, urllib.request, urllib.error
+
+HOME = os.path.expanduser("~")
+JOBS = os.path.join(HOME, "claw-jobs"); WORK = os.path.join(HOME, "claw-work", "jobs")
+OPENCLAW = os.environ.get("CLAWJOB_OPENCLAW") or os.path.join(HOME, ".nvm/versions/node/v24.22.2/bin/openclaw")
+DEFAULT_MODEL = "openrouter/particle-ai/particle-1:free"
+GITLEAKS = os.path.join(HOME, "claw/tools/bin/gitleaks")
+TALK_ROOM = "jf7zijqp"; TALK_POST = "/media/4TB/openclaw-alfred/scripts/talk-post.sh"
+
+# Coder fallback chain (Sarge 28 Nov 2026 12:44 PM PT). Not OpenRouter :free, but standing free tiers.
+DIRECT_FREE = (
+    "zai/glm-4.7-flash",
+    "gemini/gemini-3.5-flash-lite",
+    "nvidia/nvidia/nemotron-3-ultra-550b-a55b",
+)
+DIRECT_FREE_SET = set(DIRECT_FREE)
+FLINT_BLOCKED = {
+    "openrouter/recursive/flint-v1.0:free",
+    "recursive/flint-v1.0:free",
+    "flint-v1.0:free",
+}
+
+PREAMBLE = """You are the OpenClaw `coder` trial agent. Job name: {name}. Job dir (relative to your workspace): jobs/{name}/
+Rules: stay inside jobs/{name}/ ; run every command ONLY as `/home/vdroners/claw/bin/cbox {name} -- <command>` (no network, no secrets there);
+never push, never add remotes, never read or ask for secrets/credentials/.env/tokens, no household or personal data;
+non-safety work only; never send secrets, real flight data, real-aircraft params, or safety-engine code;
+{layout}
+If you commit, end the message with `Co-authored-by: OpenClaw ({model}) <openclaw@local>`.
+Finish with a short summary of what you did and what the tests showed.
+
+TASK:
+"""
+
+SAFETY_LINE_DEFAULT = "non-safety work only; never send secrets, real flight data, real-aircraft params, or safety-engine code;"
+SAFETY_LINE_APPROVED = ("APPROVED SAFETY SLICE (Sarge, Nov 28 2026 12:54 PM PT, Z.ai glm-4.7-flash only): you may change the safety-related app code this task names "
+                        "(preflight / arming gates) inside your clone; never send, read or ask for secrets, real flight data or real-aircraft params; "
+                        "do not weaken or remove any existing guard or test; Claude Opus reviews this work at the gate before anything merges;")
+SAFETY_MODEL = "zai/glm-4.7-flash"
+assert SAFETY_LINE_DEFAULT in PREAMBLE
+
+CLAUDE_NOTIFY_DIR = os.environ.get("CLAWJOB_CLAUDE_NOTIFY_DIR") or os.path.join(HOME, "claude-jobs", "notify")
+
+def append_done_log(name, status, reason=None, attempts=None):
+    """Append the finish line the builder-finish watch reads (~/claude-jobs/done.log; same shape as grokjob's). Only with --claude-notify.
+    jobqueue notify_backfill matches (cc|grok|cursor) only, so this line never makes it write a second notify.
+    A requeue adds reason= and attempts= on that same single line."""
+    try:
+        extra = ""
+        if reason:
+            extra += " reason=%s" % reason
+        if attempts is not None:
+            extra += " attempts=%d" % int(attempts)
+        with open(os.environ.get("CLAWJOB_DONE_LOG") or os.path.join(HOME, "claude-jobs", "done.log"), "a") as f:
+            f.write("%s openclaw %s %s status=%s%s\n" % (time.strftime("%Y-%m-%d %H:%M:%S"), name, os.path.join(JOBS, name + ".log"), status, extra))
+    except OSError: pass
+
+def seed_deps(specs, repo):
+    """Copy local dependency dirs (e.g. node_modules, dereferenced) into the clone AFTER the secret scan so tests can run in cbox.
+    SRC must be an existing dir; DEST is relative inside the clone, and must be git-ignored there (never committed)."""
+    for sp in specs:
+        src, _, dst = sp.partition(":")
+        src = os.path.realpath(src); dstp = os.path.realpath(os.path.join(repo, dst))
+        if not dst or dst.startswith("/") or not dstp.startswith(os.path.realpath(repo) + os.sep): return False, "bad --seed-deps dest: " + sp
+        if not os.path.isdir(src): return False, "seed source missing: " + src
+        if subprocess.run(["git", "-C", repo, "check-ignore", "-q", dst]).returncode != 0: return False, "seed dest is not git-ignored in the clone: " + dst
+        r = subprocess.run(["cp", "-rL", src, dstp]); 
+        if r.returncode != 0: return False, "seed copy failed: " + sp
+    return True, ""
+
+def write_claude_notify(name, status, worktree, note=""):
+    """jobqueue-format notify so chain-w3.sh (waits on notify/<name>.md, needs a '- Status: ok' line) works for clawjob builds."""
+    head = count = dirty = "-"
+    if worktree and os.path.isdir(worktree):
+        def g(*c):
+            r = subprocess.run(["git", "-C", worktree] + list(c), capture_output=True, text=True)
+            return r.stdout.strip() if r.returncode == 0 else "-"
+        head = g("log", "-1", "--format=%h %s")[:100]; count = g("rev-list", "--count", "main..HEAD")
+        dirty = str(len(g("status", "--porcelain").splitlines())) if g("status", "--porcelain") != "-" else "-"
+    body = ("# %s finished (clawjob)\n\n- When: %s PT\n- Status: %s\n- Worktree: %s\n- Head: %s\n- Commits not on main: %s\n- Uncommitted files: %s\n"
+            "- Builder: OpenClaw coder (clawjob)\n%s- Log: %s\n") % (name, time.strftime("%Y-%m-%d %H:%M:%S"), status, worktree or "-", head, count, dirty,
+                                                              ("- Note: %s\n" % note) if note else "", os.path.join(JOBS, name + ".log"))
+    os.makedirs(CLAUDE_NOTIFY_DIR, exist_ok=True)
+    tmp = os.path.join(CLAUDE_NOTIFY_DIR, "." + name + ".clawtmp"); open(tmp, "w").write(body)
+    os.replace(tmp, os.path.join(CLAUDE_NOTIFY_DIR, name + ".md"))
+
+def import_into_worktree(wt, repo_clone, name):
+    """Local fetch + ff-only merge of claw/<name> into the job's real worktree. Returns (ok, message)."""
+    try:
+        if not os.path.isdir(wt): return False, "worktree missing: " + wt
+        def g(*c): return subprocess.run(["git", "-C", wt] + list(c), capture_output=True, text=True)
+        if g("rev-parse", "--is-inside-work-tree").returncode != 0: return False, "not a git worktree: " + wt
+        if g("status", "--porcelain").stdout.strip(): return False, "worktree is not clean; nothing imported"
+        br = g("rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
+        if br in ("main", "master", "HEAD"): return False, "refusing to import into %s" % br
+        f = g("fetch", "-q", repo_clone, "claw/" + name)
+        if f.returncode != 0: return False, "fetch failed: " + scrub(f.stderr)[:200]
+        m = g("merge", "--ff-only", "-q", "FETCH_HEAD")
+        if m.returncode != 0: return False, "ff-only merge refused (worktree HEAD is not an ancestor of the claw branch): " + scrub(m.stderr)[:200]
+        return True, "imported claw/%s into %s (ff-only)" % (name, br)
+    except Exception as e:
+        return False, "import error: " + type(e).__name__
+
+def key():
+    t = open(os.path.join(HOME, ".openclaw/.env")).read()
+    m = re.search(r'^(?:export\s+)?OPENROUTER_API_KEY=(.*)$', t, re.M)
+    return m.group(1).strip().strip("\"'") if m else None
+
+def quota():
+    """OpenRouter free-model daily counter. Counts Particle (and other OR :free ids) only, not Z.ai/Gemini/NVIDIA."""
+    k = key()
+    if not k: return None
+    try:
+        r = urllib.request.Request("https://openrouter.ai/api/v1/key", headers={"Authorization": "Bearer " + k})
+        return json.load(urllib.request.urlopen(r, timeout=15))["data"]["free_model_daily_requests"]
+    except Exception as e:
+        return {"error": type(e).__name__}
+
+def allowed_model(m):
+    if not m or m in FLINT_BLOCKED:
+        return False
+    return m.endswith(":free") or m.startswith("ollama/") or m in DIRECT_FREE_SET
+
+def uses_openrouter_pool(m):
+    return m.endswith(":free") and not m.startswith("ollama/")
+
+def is_default_chain(m, explicit):
+    """True when we should omit --model so the coder agent's configured fallbacks apply.
+    Only the absence of --model selects the chain. An explicit --model, even the Particle
+    primary, pins that model (floor + 429 retry apply; OpenClaw will not walk fallbacks)."""
+    return not explicit
+
+MAX_DENIED = 3
+def denied_count(since):
+    """Count gateway denials since epoch `since` (journal text: 'exec denied: allowlist miss'). CLAW_JOURNAL_CMD overrides for tests."""
+    cmd = os.environ.get("CLAW_JOURNAL_CMD") or ("journalctl --user -u openclaw-gateway --since @%d --no-pager -o cat" % int(since))
+    try:
+        o = subprocess.run(shlex.split(cmd), capture_output=True, text=True, timeout=20).stdout
+    except Exception:
+        return 0
+    return len(re.findall(r"exec denied: allowlist miss", o))
+
+def run_agent(cmd, cwd, timeout, t_start, outf, errf):
+    """Run the agent CLI with a watchdog. Returns (rc, status, denied, out, err)."""
+    with open(outf, "w") as fo, open(errf, "w") as fe:
+        p = subprocess.Popen(cmd, stdout=fo, stderr=fe, text=True, cwd=cwd, start_new_session=True)
+        deadline = time.time() + timeout + 90; last = 0; denied = 0; status = None
+        while p.poll() is None:
+            time.sleep(2)
+            if time.time() > deadline: status = "timeout"
+            elif time.time() - last >= float(os.environ.get("CLAW_WATCH_SEC", "10")):
+                last = time.time(); denied = denied_count(t_start)
+                if denied >= MAX_DENIED: status = "aborted_denied_execs"
+            if status:
+                try: os.killpg(p.pid, signal.SIGTERM)
+                except Exception: pass
+                try: p.wait(timeout=8)
+                except Exception:
+                    try: os.killpg(p.pid, signal.SIGKILL)
+                    except Exception: pass
+                break
+    rc = p.returncode if p.returncode is not None else -9
+    out = open(outf, errors="replace").read(); err = open(errf, errors="replace").read()
+    return rc, (status or ("ok" if rc == 0 else "failed")), denied, out, err
+
+def sig429(text):
+    """Normalised first 429 line, used to decide 'two identical 429s'."""
+    for ln in text.splitlines():
+        if re.search(r"429|rate.?limit", ln, re.I): return re.sub(r"[0-9a-f]{8,}|\d{4}-\d\d-\d\dT[0-9:.+-]+|\d+ms", "#", ln.strip())[:200]
+    return None
+
+def _without_paths_and_hashes(ln):
+    """Drop path tokens and long hex blobs so a 1305/503 inside a path or hash is not a provider code."""
+    ln = re.sub(r"/[^\s'\"<>]+", " ", ln)
+    return re.sub(r"\b[0-9a-fA-F]{8,}\b", " ", ln)
+
+def _line_rate_limited(ln):
+    """True when this output line is a provider rate limit / overload, not a bare number in a path or hash."""
+    if re.search(r"(?i)(\b429\b|too many requests|rate.?limit)", ln):
+        return True
+    vis = _without_paths_and_hashes(ln)
+    if re.search(r"(?i)(?:\|\s*1305\b|(?:error(?:\s*code)?|code|errcode)\s*[:=]?\s*1305\b|\"code\"\s*:\s*1305\b)", vis):
+        return True
+    err = re.search(r"(?i)(\berror\b|unavailable|HTTP/|\"ok\"\s*:\s*false|\bprovider\b|\boverloaded\b|service unavailable|status\s*[:=]|status code)", ln)
+    if err and re.search(r"(?i)\boverloaded\b", vis):
+        return True
+    if err and re.search(r"\b(?:503|529)\b", vis):
+        return True
+    return False
+
+def _line_provider_timeout(ln):
+    """True when the CLI or provider reports a request/response timeout (not the job watchdog word 'timeout' alone)."""
+    return re.search(r"(?i)(ETIMEDOUT|timed out waiting for model|gateway timeout|(?:request|response) timed out|(?:request|response) timeout)", ln) is not None
+
+def classify_attempt(text):
+    """Classify one finished agent attempt. Returns 'rate_limited', 'provider_timeout', or None.
+    rate_limited: 429, Too Many Requests, rate-limit (including 'Rate-limit recovery stopped'),
+    Z.ai 1305 as a word-bounded error code, or overloaded/503/529 on an error line.
+    A 1305 that only appears inside a path or a hash does not match."""
+    if not text:
+        return None
+    found_timeout = False
+    for ln in text.splitlines():
+        if _line_rate_limited(ln):
+            return "rate_limited"
+        if not found_timeout and _line_provider_timeout(ln):
+            found_timeout = True
+    return "provider_timeout" if found_timeout else None
+
+def _env_int(name, default):
+    try:
+        return int(os.environ.get(name, str(default)))
+    except (TypeError, ValueError):
+        return default
+
+def retry_after_seconds(text):
+    """Retry-After or 'retry after N s' hint from an attempt, if one is present."""
+    if not text:
+        return None
+    m = re.search(r"(?i)retry-after\s*[:=]?\s*(\d+)", text)
+    if not m:
+        m = re.search(r"(?i)retry\s+after\s+(\d+)\s*s\b", text)
+    return int(m.group(1)) if m else None
+
+def backoff_wait_seconds(nth, text):
+    """Sleep before backoff retry `nth` (1-based). Doubles from CLAW_BACKOFF_BASE, caps at
+    CLAW_BACKOFF_CAP, adds jitter of at most 10%, and never exceeds the cap.
+    A Retry-After hint replaces the exponential value and is still capped."""
+    base = max(0, _env_int("CLAW_BACKOFF_BASE", 60))
+    cap = max(0, _env_int("CLAW_BACKOFF_CAP", 900))
+    exp = base
+    i = 1
+    while i < max(1, nth):
+        if cap and exp >= cap:
+            exp = cap
+            break
+        exp *= 2
+        i += 1
+    wait = min(exp, cap) if cap else exp
+    hint = retry_after_seconds(text)
+    if hint is not None and hint >= 0:
+        hint = max(1, hint)  # Retry-After: 0 means retry now, not "stop"; keep a 1s floor
+        wait = min(hint, cap) if cap else hint
+    span = int(wait) // 10
+    if span > 0:
+        wait = min(int(wait) + random.randint(0, span), cap if cap else int(wait) + span)
+    return max(0, int(wait))
+
+def short_reason(text, klass):
+    """One scrubbed line for the RATE-LIMITED log. No secrets (scrub still runs)."""
+    for ln in (text or "").splitlines():
+        hit = _line_rate_limited(ln) if klass == "rate_limited" else _line_provider_timeout(ln)
+        if hit:
+            return scrub(re.sub(r"\s+", " ", ln.strip()))[:140]
+    return klass
+
+def backoff_model(model, chain):
+    """Exponential backoff applies to pinned direct free providers and ollama/* only.
+    The default coder chain and a pinned OpenRouter :free model keep their own 429 rules."""
+    if chain or not model:
+        return False
+    return model.startswith("ollama/") or model in DIRECT_FREE_SET
+
+def clone_commit_count(jobdir):
+    """Commits in the job clone, or 0 when this run has no repo."""
+    repo = os.path.join(jobdir, "repo")
+    if not os.path.isdir(os.path.join(repo, ".git")):
+        return 0
+    r = subprocess.run(["git", "-C", repo, "rev-list", "--count", "HEAD"], capture_output=True, text=True)
+    if r.returncode != 0:
+        return 0
+    try:
+        return int((r.stdout or "0").strip() or "0")
+    except ValueError:
+        return 0
+
+def probe(model):
+    """Deny-probe for OpenRouter :free ids. Direct providers are accepted without a chat call."""
+    if model in FLINT_BLOCKED or not allowed_model(model) and model not in DIRECT_FREE_SET:
+        if not allowed_model(model):
+            return {"model": model, "result": "refused"}
+    if model in DIRECT_FREE_SET:
+        return {"model": model, "result": "accepted (direct free provider; OpenRouter deny-probe does not apply)",
+                "usable_under_deny": None, "openrouter_pool": False}
+    k = key()
+    if not k: return {"model": model, "result": "no key"}
+    bare = model.replace("openrouter/", "", 1) if model.startswith("openrouter/") else model
+    body = json.dumps({"model": bare, "max_tokens": 8, "messages": [{"role": "user", "content": "reply with OK"}], "provider": {"data_collection": "deny"}}).encode()
+    r = urllib.request.Request("https://openrouter.ai/api/v1/chat/completions", data=body, headers={"Authorization": "Bearer " + k, "Content-Type": "application/json"})
+    try:
+        d = json.load(urllib.request.urlopen(r, timeout=60)); return {"model": model, "result": "ok under deny", "served_by": d.get("provider")}
+    except urllib.error.HTTPError as e:
+        return {"model": model, "result": "HTTP %s" % e.code, "detail": scrub(e.read().decode(errors="replace"))[:200],
+                "usable_under_deny": False if e.code in (400, 404) else None}
+    except Exception as e: return {"model": model, "result": type(e).__name__}
+
+def scrub(s):
+    s = re.sub(r"sk-or-[A-Za-z0-9_\-]+", "<key>", s)
+    s = re.sub(r"nvapi-[A-Za-z0-9_\-]+", "<key>", s)
+    s = re.sub(r"AIza[A-Za-z0-9_\-]+", "<key>", s)
+    return re.sub(r"(?i)(bearer\s+)[A-Za-z0-9._\-]{16,}", r"\1<redacted>", s)
+
+ALLOW_RE = re.compile(r"^(.+):([A-Za-z0-9_-]+):(\d+):([0-9a-f]{64})$")
+SUPPRESSED = []
+
+def load_allow(path):
+    """Exact allowlist for known false positives (Sarge approval, Nov 28 2026 2:00 PM PT). One entry per line:
+    <path relative to the job dir>:<gitleaks rule id>:<line number>:<sha256 of the flagged line text>. No wildcards, no globs, no rule-only
+    or path-only entries. A finding is suppressed only if path, rule, line AND the line's sha256 all match, so any edit to that line,
+    a different rule, or a new secret anywhere else still fails the scan. The file lives outside the repo and is never committed."""
+    allow = {}
+    for n, line in enumerate(open(path).read().splitlines(), 1):
+        line = line.strip()
+        if not line or line.startswith("#"): continue
+        m = ALLOW_RE.match(line)
+        if not m or any(c in m.group(1) for c in "*?[]"): sys.exit("bad allowlist line %d in %s (exact path:rule:line:sha256 only, no wildcards)" % (n, path))
+        allow.setdefault((m.group(1), m.group(2), int(m.group(3))), set()).add(m.group(4))
+    return allow
+
+def _line_hash(f, a, b):
+    import hashlib
+    try: lines = open(f, errors="replace").read().split("\n")
+    except OSError: return None
+    return hashlib.sha256("\n".join(lines[a - 1:b]).encode("utf-8", "replace")).hexdigest()
+
+def scan_secrets(jobdir, allow=None):
+    """Run gitleaks over jobdir. Returns (ok, findings) where findings never contain secret values."""
+    if not os.access(GITLEAKS, os.X_OK):
+        return False, ["gitleaks not installed at " + GITLEAKS + " (failing closed)"]
+    import tempfile
+    fd, rep = tempfile.mkstemp(prefix="claw-gl-", suffix=".json"); os.close(fd)
+    try:
+        p = subprocess.run([GITLEAKS, "dir", jobdir, "--no-banner", "--no-color", "--redact=100", "--exit-code", "7",
+                            "--report-format", "json", "--report-path", rep, "--log-level", "error"],
+                           capture_output=True, text=True, timeout=300)
+        if p.returncode == 0: return True, []
+        if p.returncode != 7: return False, ["gitleaks error rc=%s (failing closed): %s" % (p.returncode, scrub(p.stderr)[:200])]
+        try: rows = json.load(open(rep)) or []
+        except Exception: rows = []
+        if allow and rows:
+            keep = []
+            for r in rows:
+                rel = os.path.relpath(r.get("File", "?"), jobdir); a = r.get("StartLine") or 0; b = r.get("EndLine") or a
+                hs = allow.get((rel, r.get("RuleID"), a))
+                if hs and _line_hash(r.get("File", ""), a, b) in hs: SUPPRESSED.append("%s %s:%s" % (r.get("RuleID"), rel, a))
+                else: keep.append(r)
+            if not keep: return True, []
+            rows = keep
+        return False, ["%s %s:%s" % (r.get("RuleID"), os.path.relpath(r.get("File", "?"), jobdir), r.get("StartLine")) for r in rows[:20]] or ["findings (unreadable report)"]
+    except subprocess.TimeoutExpired:
+        return False, ["gitleaks timed out (failing closed)"]
+    finally:
+        try: os.unlink(rep)
+        except OSError: pass
+
+def main():
+    global MAX_DENIED
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--name"); ap.add_argument("--prompt"); ap.add_argument("--prompt-file")
+    ap.add_argument("--repo"); ap.add_argument("--ref"); ap.add_argument("--copy")
+    ap.add_argument("--model", default=DEFAULT_MODEL); ap.add_argument("--timeout", type=int, default=900)
+    ap.add_argument("--notify", default="file", choices=["file", "talk"]); ap.add_argument("--floor", type=int, default=8)
+    ap.add_argument("--probe", action="store_true"); ap.add_argument("--all", action="store_true")
+    ap.add_argument("--safety-approved", action="store_true"); ap.add_argument("--claude-notify", action="store_true")
+    ap.add_argument("--import-worktree")
+    ap.add_argument("--gitleaks-allow", metavar="FILE")
+    ap.add_argument("--post-import-cmd", metavar="CMD")
+    ap.add_argument("--resume", action="store_true")
+    ap.add_argument("--requeue-ok", action="store_true")
+    ap.add_argument("--max-denied", type=int, default=3, metavar="N")
+    ap.add_argument("--seed-deps", action="append", default=[], metavar="SRC:DEST_REL")
+    ap.add_argument("--classify-text", metavar="FILE", help=argparse.SUPPRESS)
+    a0, _ = ap.parse_known_args()
+    if a0.classify_text:
+        try:
+            text = open(a0.classify_text, errors="replace").read()
+        except OSError as e:
+            sys.exit("classify-text: " + type(e).__name__)
+        print(classify_attempt(text) or "none")
+        sys.exit(0)
+    if a0.probe:
+        cands = [a0.model] if not a0.all else [l.strip() for l in open(os.path.join(JOBS, "candidates.txt")) if l.strip() and not l.startswith("#")]
+        refused = 0
+        for m in cands:
+            if m in FLINT_BLOCKED or not allowed_model(m):
+                print(json.dumps({"model": m, "result": "refused"})); refused += 1; continue
+            print(json.dumps(probe(m)))
+        sys.exit(1 if refused and not a0.all else 0)
+    ap.set_defaults(name=None)
+    a = ap.parse_args()
+    if not a.name: sys.exit("--name is required")
+    if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,40}", a.name): sys.exit("bad --name")
+    if a.model in FLINT_BLOCKED: sys.exit("refusing Flint (dropped from the coder chain; loops on denied execs): " + a.model)
+    if not allowed_model(a.model): sys.exit("refusing non-free model: " + a.model)
+    explicit_model = any(x == "--model" or x.startswith("--model=") for x in sys.argv)
+    if a.safety_approved and not (explicit_model and a.model == SAFETY_MODEL):
+        sys.exit("--safety-approved is only valid with an explicit --model " + SAFETY_MODEL + " (Z.ai does not train on prompts)")
+    if a.import_worktree and not (a.repo and a.claude_notify):
+        sys.exit("--import-worktree needs --repo and --claude-notify")
+    if not 1 <= a.max_denied <= 20: sys.exit("--max-denied must be 1..20 (default 3; Sarge 2:18 PM PT allowed 8 for retries after prompt-caused denials)")
+    chain = is_default_chain(a.model, explicit_model)
+    prompt = a.prompt if a.prompt else open(a.prompt_file).read()
+    os.makedirs(JOBS + "/notify", exist_ok=True)
+    lock = open(JOBS + "/.lock", "w")
+    try: fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError: sys.exit("another claw job is running")
+
+    q0 = quota()
+    # Floor applies only when this run is pinned to an OpenRouter :free model (the 1000/day Particle pool).
+    # Default chain may proceed when Particle is low so Z.ai/Gemini/NVIDIA can still serve.
+    if (not chain) and uses_openrouter_pool(a.model) and q0 and "remaining" in q0 and q0["remaining"] < a.floor:
+        sys.exit("free quota too low: %s" % q0)
+    jobdir = os.path.join(WORK, a.name)
+    if a.resume:
+        # RESUME (Sarge 2:54 PM PT): reuse the EXISTING job dir and clone (branch claw/<name>, commits kept, nothing re-cloned, nothing deleted),
+        # start a FRESH agent session (new session key) so the old 112k-token context is not carried over.
+        if not a.repo: sys.exit("--resume needs --repo (kept for the layout text and --import-worktree checks)")
+        if not os.path.isdir(jobdir + "/repo/.git"): sys.exit("--resume: no existing clone at " + jobdir + "/repo")
+        cur = subprocess.run(["git", "-C", jobdir + "/repo", "rev-parse", "--abbrev-ref", "HEAD"], capture_output=True, text=True).stdout.strip()
+        if cur != "claw/" + a.name: sys.exit("--resume: clone is on %r, expected claw/%s" % (cur, a.name))
+    elif os.path.exists(jobdir): sys.exit("job dir exists: " + jobdir)
+    else: os.makedirs(jobdir, mode=0o700)
+    layout = "There is no repo; only the task text."
+    if a.resume:
+        layout = "Code is in jobs/%s/repo/ (standalone clone on branch claw/%s, no remote)." % (a.name, a.name)
+    elif a.repo:
+        src = os.path.realpath(a.repo)
+        cmd = ["git", "clone", "-q", "--depth", "1", "--no-local" if False else "--no-hardlinks"]
+        if a.ref: cmd += ["--branch", a.ref]
+        subprocess.run(cmd + ["file://" + src, jobdir + "/repo"], check=True)
+        subprocess.run(["git", "-C", jobdir + "/repo", "remote", "remove", "origin"], check=True)
+        subprocess.run(["git", "-C", jobdir + "/repo", "checkout", "-q", "-b", "claw/" + a.name], check=True)
+        layout = "Code is in jobs/%s/repo/ (standalone clone on branch claw/%s, no remote)." % (a.name, a.name)
+    if a.copy and not a.resume:
+        shutil.copytree(a.copy, jobdir + "/input", symlinks=False)
+        layout += " Input files (treat as read-only) are in jobs/%s/input/." % a.name
+    label = "coder-chain" if chain else a.model.split("/", 1)[-1]
+    msgf = os.path.join(jobdir, "task.md")
+    pre = PREAMBLE.format(name=a.name, model=label, layout=layout)
+    if a.safety_approved:
+        assert SAFETY_LINE_DEFAULT in pre; pre = pre.replace(SAFETY_LINE_DEFAULT, SAFETY_LINE_APPROVED)
+    open(msgf, "w").write(pre + prompt + "\n")
+    MAX_DENIED = a.max_denied
+    allow = load_allow(a.gitleaks_allow) if a.gitleaks_allow else None
+    ok, finds = scan_secrets(jobdir, allow)
+    if not ok:
+        if not a.resume: shutil.rmtree(jobdir, ignore_errors=True)
+        res = {"job": a.name, "status": "blocked-secret-scan", "rc": 4, "model": a.model, "chain": chain, "findings": finds,
+               "note": "nothing was sent to any model; remove the secret from the prompt/repo/input and rerun",
+               "finished_at": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
+        json.dump(res, open(os.path.join(JOBS, a.name + ".json"), "w"), indent=1)
+        open(os.path.join(JOBS, "notify", a.name + ".md"), "w").write("# claw job %s: BLOCKED by secret scan\n\n%s\n\nNothing was sent to any model.\n" % (a.name, "\n".join("- " + f for f in finds)))
+        if a.claude_notify: write_claude_notify(a.name, "blocked-secret-scan", a.import_worktree, "nothing was sent to any model"); append_done_log(a.name, "blocked-secret-scan")
+        print(json.dumps(res)); sys.exit(4)
+
+    if a.seed_deps and not a.resume:
+        if not a.repo: sys.exit("--seed-deps needs --repo")
+        ok_s, msg_s = seed_deps(a.seed_deps, jobdir + "/repo")
+        if not ok_s:
+            shutil.rmtree(jobdir, ignore_errors=True)
+            if a.claude_notify: write_claude_notify(a.name, "failed", a.import_worktree, msg_s); append_done_log(a.name, "failed")
+            sys.exit(msg_s)
+    logf = os.path.join(JOBS, a.name + ".log"); t0 = time.time(); out = ""; rc = None; status = "ok"
+    if SUPPRESSED: open(logf, "a").write("gitleaks: %d finding(s) suppressed by exact allowlist %s (path:rule:line:sha256 pinned):\n%s\n" % (len(SUPPRESSED), a.gitleaks_allow, "\n".join("  " + x for x in SUPPRESSED)))
+    outf = os.path.join(jobdir, ".stdout"); errf = os.path.join(jobdir, ".stderr"); denied = 0; sigs = []
+    # Chain mode: one invocation. OpenClaw walks Particle then configured fallbacks.
+    # Retrying the whole chain after a 429 would re-hit Particle and waste the 1000/day pool.
+    # Pinned OpenRouter :free: two attempts, one 65s gap, stop on two identical 429s.
+    # Pinned DIRECT_FREE and ollama/*: exponential backoff inside this same lock and clone.
+    session0 = time.strftime("-resume%H%M") if a.resume else ""
+    use_backoff = backoff_model(a.model, chain)
+    or_pool = (not chain) and uses_openrouter_pool(a.model)
+    budget = max(0, _env_int("CLAW_BACKOFF_TOTAL", 4500))
+    waited = 0; reason = None; attempt = 0; bo_n = 0
+    def make_acmd(attempt_n, fresh):
+        suffix = ("-rl%d%s" % (attempt_n, time.strftime("%H%M%S"))) if fresh else session0
+        cmd = [OPENCLAW, "agent", "--agent", "coder", "--session-key", "agent:coder:" + a.name + suffix,
+               "--message-file", msgf, "--timeout", str(a.timeout), "--json"]
+        if not chain:
+            cmd += ["--model", a.model]
+        return cmd
+    while True:
+        attempt += 1
+        rc, status, denied, o, e = run_agent(make_acmd(attempt, use_backoff and attempt > 1), jobdir, a.timeout, t0, outf, errf)
+        out = scrub(o + "\n--stderr--\n" + e)
+        if status in ("timeout", "aborted_denied_execs") or rc == 0: break
+        klass = classify_attempt(out)
+        sg = sig429(out)
+        if chain:
+            if sg:
+                status = "throttled"; reason = "rate_limited"
+                open(logf, "a").write("chain exhausted with 429 (Particle 1000/day pool only counts OpenRouter; fallbacks already tried by OpenClaw); not retrying, no paid overflow, no Flint\n")
+            break
+        if or_pool:
+            if sg:
+                sigs.append(sg)
+                if len(sigs) == 2 and sigs[0] == sigs[1]:
+                    status = "throttled"; reason = "rate_limited"
+                    open(logf, "a").write("2 identical 429s: stopping, free only, no paid overflow; wait for the counter reset (4 PM PT) or the per-minute window\n"); break
+                if attempt == 1:
+                    open(logf, "a").write("attempt 1 rate-limited; sleeping 65s\n")
+                    slp = int(os.environ.get("CLAW_429_SLEEP", "65"))
+                    time.sleep(slp); waited += slp; continue
+            break
+        if use_backoff and klass in ("rate_limited", "provider_timeout"):
+            bo_n += 1
+            wait = backoff_wait_seconds(bo_n, out)
+            if wait <= 0 or waited + wait > budget:
+                status = "throttled"; reason = klass; break
+            will = waited + wait
+            open(logf, "a").write("RATE-LIMITED attempt %d: %s (%s); backing off %ds (waited %d of %d s)\n" % (
+                attempt, klass, short_reason(out, klass), wait, will, budget))
+            time.sleep(wait); waited = will; continue
+        break
+    if status == "aborted_denied_execs": open(logf, "a").write("ABORTED: %d denied execs (non-cbox exec loops); stopped the run\n" % denied)
+    if rc != 0 and status == "ok": status = "failed"
+    commits = clone_commit_count(jobdir) if a.repo else 0
+    requeue = status == "throttled" and a.requeue_ok and reason in ("rate_limited", "provider_timeout")
+    if requeue:
+        status = "requeued"
+    open(logf, "a").write(out)
+    if requeue:
+        open(logf, "a").write("REQUEUED: %s after %d attempts, %d s backoff; clone kept with %d commits\n" % (reason, attempt, waited, commits))
+    dur = round(time.time() - t0); q1 = quota()
+    used = (q1 or {}).get("used", 0) - (q0 or {}).get("used", 0) if q0 and q1 and "used" in q0 and "used" in q1 else None
+    diff = ""
+    if a.repo:
+        diff = subprocess.run(["git", "-C", jobdir + "/repo", "diff", "--stat", "HEAD~0"], capture_output=True, text=True).stdout.strip()
+        diff += "\n" + subprocess.run(["git", "-C", jobdir + "/repo", "log", "--oneline", "-5"], capture_output=True, text=True).stdout.strip()
+    res = {"job": a.name, "status": status, "rc": rc, "model": a.model, "chain": chain,
+           "seconds": dur, "free_requests_used": used, "free_requests_note": "OpenRouter/Particle pool only; Z.ai/Gemini/NVIDIA are not counted",
+           "denied_execs": denied, "max_denied": MAX_DENIED, "safety_approved": bool(a.safety_approved), "quota_before": q0, "quota_after": q1, "jobdir": jobdir, "log": logf, "finished_at": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
+    if requeue:
+        res["reason"] = reason
+        res["attempts"] = attempt
+        res["waited_s"] = waited
+        res["commits-in-clone"] = commits
+    json.dump(res, open(os.path.join(JOBS, a.name + ".json"), "w"), indent=1)
+    note = "# claw job %s: %s\n\n- model: %s%s\n- time: %ss\n- OpenRouter/Particle requests used: %s (direct free providers are not in this pool)\n- job dir: %s\n- log: %s\n\n```\n%s\n```\n\nNeeds human review; nothing was pushed or merged.\n" % (
+        a.name, status, a.model, " (coder chain; --model omitted so fallbacks apply)" if chain else " (pinned)", dur, used, jobdir, logf, diff)
+    nf = os.path.join(JOBS, "notify", a.name + ".md"); open(nf, "w").write(note)
+    if requeue:
+        # Not a terminal finish: no claude-jobs notify, no import, no post-import. One done.log line only.
+        if a.claude_notify:
+            append_done_log(a.name, "requeued", reason=reason, attempts=attempt)
+    elif a.claude_notify:
+        cstatus = status; cnote = ""
+        wt = a.import_worktree or (jobdir + "/repo" if a.repo else "")
+        if status == "ok" and a.import_worktree:
+            ok_i, msg_i = import_into_worktree(a.import_worktree, jobdir + "/repo", a.name)
+            cnote = msg_i
+            if not ok_i: cstatus = "import_failed"
+            elif a.post_import_cmd:
+                # unsandboxed verification BEFORE the notify, so the gate review starts after the real test run (never changes status)
+                try:
+                    pr = subprocess.run(["bash", "-c", a.post_import_cmd], capture_output=True, text=True, timeout=4200, cwd=a.import_worktree)
+                    cnote += " | postbuild: " + (pr.stdout.strip()[-300:] or "no output") + " (full log reviews/%s.postbuild.log)" % a.name
+                except Exception as ex:
+                    cnote += " | postbuild failed to run: %s" % type(ex).__name__
+        write_claude_notify(a.name, cstatus, wt, cnote)
+        append_done_log(a.name, cstatus)
+    if a.notify == "talk" and not requeue:
+        subprocess.run(["bash", TALK_POST, "[clawjob] %s %s (%s, %ss, %s req). Review: %s" % (a.name, status, a.model.split('/')[-1], dur, used, nf), TALK_ROOM])
+    print(json.dumps(res))
+    sys.exit(0 if status == "ok" else (5 if status == "requeued" else 3 if status == "throttled" else 4 if status == "blocked-secret-scan" else 1))
+
+if __name__ == "__main__":
+    main()
