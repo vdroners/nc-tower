@@ -298,10 +298,16 @@ class RunnerTest(unittest.TestCase):
         unit_dir = Path(__file__).resolve().parents[1] / "launcher" / "systemd"
         path_unit = (unit_dir / "workboard-runner.path").read_text(encoding="utf-8")
         service = (unit_dir / "workboard-runner.service").read_text(encoding="utf-8")
-        self.assertIn("PathExistsGlob=/media/4TB/ops/workboard/commands/pending/*.json", path_unit)
+        self.assertIn("PathExistsGlob=@WORKBOARD_COMMANDS_DIR@/pending/*.json", path_unit)
         self.assertIn("Type=oneshot", service)
         self.assertIn("User=vdroners", service)
-        self.assertIn("/usr/bin/python3 /media/4TB/nc-tower/tools/workboard/runner.py", service)
+        self.assertIn("ExecStart=/usr/bin/python3 @INSTALL_REPO@/tools/workboard/runner.py", service)
+        self.assertIn("WorkingDirectory=@INSTALL_HOME@", service)
+        # The committed templates stay placeholders; no raw estate path may
+        # survive outside a comment.
+        for line in (path_unit + service).splitlines():
+            if "/media/4TB" in line:
+                self.assertTrue(line.lstrip().startswith("#"), line)
         self.assertNotIn("systemctl", path_unit + service)
 
     def test_no_shell_true_in_runner(self):
