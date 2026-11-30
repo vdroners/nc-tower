@@ -98,6 +98,8 @@ return [
     ],
     ['name' => 'tower#opsInbox', 'url' => '/tower/ops-inbox', 'verb' => 'GET'],
     ['name' => 'tower#workboard', 'url' => '/tower/workboard', 'verb' => 'GET'],
+    ['name' => 'tower#workboardCommand', 'url' => '/tower/workboard/command', 'verb' => 'POST'],
+    ['name' => 'tower#workboardCommandStatus', 'url' => '/tower/workboard/command/{id}', 'verb' => 'GET'],
     ['name' => 'tower#opsInboxArchiveStale', 'url' => '/tower/ops-inbox/archive-stale', 'verb' => 'POST'],
     ['name' => 'tower#opsAudit', 'url' => '/tower/audit', 'verb' => 'GET'],
     ['name' => 'tower#backupInventory', 'url' => '/tower/backup', 'verb' => 'GET'],
