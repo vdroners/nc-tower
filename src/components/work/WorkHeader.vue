@@ -1,9 +1,5 @@
 <template>
-	<component :is="phone ? 'p' : 'div'"
-		class="nc-tower-work-header"
-		:class="[levelClass, { 'nc-tower-work-header--compact': phone }]"
-		:data-level="phone ? null : header.claude.level">
-		<template v-if="!phone">
+	<div v-if="!phone" class="nc-tower-work-header" :class="levelClass" :data-level="header.claude.level">
 			<span class="nc-tower-work-slots">Slots {{ header.slotsText }}</span>
 			<span class="nc-tower-work-meter">
 				<span>Claude 5 h</span>
@@ -19,9 +15,8 @@
 			<span v-for="(chip, index) in header.queueChips" :key="'queue-' + index" class="nc-tower-chip">{{ chip }}</span>
 			<span v-if="freePanel.show" class="nc-tower-chip">{{ freePanel.freeLine }}</span>
 			<span v-if="freePanel.show" class="nc-tower-chip">{{ freePanel.orText }}</span>
-		</template>
-		<template v-else>{{ phoneHeader }}</template>
-	</component>
+	</div>
+	<p v-else class="nc-tower-work-header nc-tower-work-header--compact" :class="levelClass">{{ phoneHeader }}</p>
 </template>
 
 <script>
