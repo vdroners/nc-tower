@@ -6,7 +6,7 @@ Branch: feat/wb-ft5-vue. Push: no.
 Base fast-forwarded from c59331f to main 935bd53 so the section sits on the FT4 header chips and the existing queue controls.
 
 - [x] FT5-1 — Free lanes section in `src/views/Work.vue` and `src/__tests__/workView.spec.js` — done — 96713a4
-- [ ] FT5-2 — this progress file — in progress
+- [x] FT5-2 — this progress file — done — ac51dc2
 
 Read-only Free lanes section under the header, after the queue controls and the stale banner. It uses the FT4 `freeLine` and `orText` chips (`Free N/M busy · OR x/y`). A cooldown with `remaining_s` greater than 0 adds a count and a name such as `nvidia 4m`.
 
@@ -27,6 +27,7 @@ No compose file, Dockerfile, `.env`, or `info.xml` was edited. Sidecar, collect.
 |---|---|
 | `src/views/Work.vue` | 96713a4 |
 | `src/__tests__/workView.spec.js` | 96713a4 |
+| `docs/plans/wb-ft5-vue.progress.md` | ac51dc2 |
 
 ## Tests
 
@@ -47,4 +48,4 @@ When the board has a `freetier` object, Free lanes is the first section. The hea
 - Cooldown names (`nvidia 4m`) are formatted in the view. FT4's header chip is only the count.
 - A quiet free-tier block starts collapsed. The summary stays in the section head.
 
-STATUS: IN PROGRESS
+STATUS: DONE
