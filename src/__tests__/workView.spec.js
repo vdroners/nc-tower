@@ -520,6 +520,37 @@ describe('Work view', () => {
 		expect(empty.$el.textContent).toContain('Fix the doubled name on card 166')
 	})
 
+	it('switches the compact header when the window is resized', async () => {
+		setWidth(1200)
+		const vm = await mount(Work)
+		expect(vm.$el.classList.contains('nc-tower-work--phone')).toBe(false)
+		expect(vm.$el.querySelector('.nc-tower-work-header--compact')).toBeNull()
+		expect(vm.$el.querySelector('.nc-tower-work-meter')).toBeTruthy()
+
+		setWidth(599)
+		window.dispatchEvent(new Event('resize'))
+		await Vue.nextTick()
+		expect(vm.$el.classList.contains('nc-tower-work--phone')).toBe(true)
+		const compact = vm.$el.querySelector('.nc-tower-work-header--compact')
+		expect(compact).toBeTruthy()
+		expect(compact.textContent).toContain('Slots 2/3')
+		expect(compact.textContent).toContain('Claude wk 92%')
+		expect(vm.$el.querySelector('.nc-tower-work-meter')).toBeNull()
+
+		setWidth(600)
+		window.dispatchEvent(new Event('resize'))
+		await Vue.nextTick()
+		expect(vm.$el.classList.contains('nc-tower-work--phone')).toBe(false)
+		expect(vm.$el.querySelector('.nc-tower-work-header--compact')).toBeNull()
+		expect(vm.$el.querySelector('.nc-tower-work-meter')).toBeTruthy()
+
+		const work = findNamed(vm, 'Work')
+		const remove = vi.spyOn(window, 'removeEventListener')
+		vm.$destroy()
+		expect(remove).toHaveBeenCalledWith('resize', work.onResize)
+		remove.mockRestore()
+	})
+
 	it('uses the phone layout at 375 px', async () => {
 		setWidth(375)
 		const vm = await mount(Work)
