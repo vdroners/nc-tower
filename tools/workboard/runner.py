@@ -509,7 +509,24 @@ def _do_grade(cfg: Config, record: dict[str, Any], _board: dict[str, Any]) -> di
     return {"item": item, "grade": grade}
 
 
-def _do_ack(cfg: Config, record: dict[str, Any], _board: dict[str, Any]) -> dict[str, Any]:
+def _attempt_token(item: dict[str, Any]) -> str:
+    """Same token collect._attempt_token writes. A new run is a new problem."""
+    attempts = item.get("attempts")
+    if not isinstance(attempts, list) or not attempts:
+        return ""
+    last = attempts[-1]
+    if not isinstance(last, dict):
+        return ""
+    run_id = last.get("run_id")
+    if isinstance(run_id, str) and run_id.strip():
+        return run_id.strip()[:200]
+    n = last.get("n")
+    started = last.get("started_at") if isinstance(last.get("started_at"), str) else ""
+    n_text = "" if n is None else str(n)
+    return (n_text + "@" + started)[:200]
+
+
+def _do_ack(cfg: Config, record: dict[str, Any], board: dict[str, Any]) -> dict[str, Any]:
     item = record["args"]["item"]
     current: dict[str, Any] = {"acks": {}}
     if cfg.acks_path.is_file():
@@ -519,11 +536,17 @@ def _do_ack(cfg: Config, record: dict[str, Any], _board: dict[str, Any]) -> dict
                 current = loaded
         except (OSError, json.JSONDecodeError, UnicodeError):
             current = {"acks": {}}
+    row = _by_id(_dicts(board, "items")).get(item, {})
+    stage = row.get("stage") if isinstance(row.get("stage"), str) else ""
+    problem = row.get("problem") if isinstance(row.get("problem"), str) else ""
     acks = current.setdefault("acks", {})
     acks[item] = {
         "user": record["user"],
         "at": _iso(_now(cfg)),
         "note": record.get("note") if isinstance(record.get("note"), str) else "",
+        "stage": stage[:80],
+        "problem": problem[:80],
+        "attempt": _attempt_token(row),
     }
     _atomic_json(cfg.acks_path, current)
     return {"item": item}

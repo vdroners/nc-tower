@@ -204,6 +204,76 @@ class CollectorTest(unittest.TestCase):
         demo = next(row for row in board["items"] if row["id"] == "demo")
         self.assertNotIn("version", demo)
 
+    def test_ack_hides_problem_until_attempt_or_stage_changes(self):
+        self.fixture(status="failed")
+        first = collect.collect_board(self.config(), now=self.now)
+        demo = next(row for row in first["items"] if row["id"] == "demo")
+        self.assertEqual(demo["problem"], "failed")
+        ack = {
+            "user": "sarge",
+            "at": "2026-11-30T22:00:00+00:00",
+            "note": "",
+            "stage": demo["stage"],
+            "attempt": collect._attempt_token(demo),
+        }
+        (self.jobs / "workboard-acks.json").write_text(json.dumps({"acks": {"demo": ack}}))
+        hidden = collect.collect_board(self.config(), now=self.now)
+        self.assertNotIn("demo", {row["id"] for row in hidden["items"]})
+
+        runs = self.jobs / "runs"
+        runs.mkdir()
+        (runs / "run-new.json").write_text(json.dumps({
+            "run_id": "run-new",
+            "item": "demo-kimi-a2",
+            "kind": "build",
+            "builder": "openclaw",
+            "status": "failed",
+            "started_at": "2026-11-30T23:00:00+00:00",
+            "ended_at": "2026-11-30T23:10:00+00:00",
+            "commits_on_branch": 1,
+        }))
+        again = collect.collect_board(self.config(), now=self.now)
+        demo_again = next(row for row in again["items"] if row["id"] == "demo")
+        self.assertEqual(demo_again["problem"], "failed")
+
+        ack["stage"] = "stalled"
+        ack["attempt"] = collect._attempt_token(demo_again)
+        (self.jobs / "workboard-acks.json").write_text(json.dumps({"acks": {"demo": ack}}))
+        restaged = collect.collect_board(self.config(), now=self.now)
+        self.assertIn("demo", {row["id"] for row in restaged["items"]})
+
+    def test_legacy_ack_hides_until_a_newer_attempt(self):
+        self.fixture(status="failed")
+        (self.jobs / "workboard-acks.json").write_text(json.dumps({
+            "acks": {"demo": {"user": "sarge", "at": "2099-01-01T00:00:00+00:00", "note": ""}}
+        }))
+        hidden = collect.collect_board(self.config(), now=self.now)
+        self.assertNotIn("demo", {row["id"] for row in hidden["items"]})
+        (self.jobs / "workboard-acks.json").write_text(json.dumps({
+            "acks": {"demo": {"user": "sarge", "at": "2000-01-01T00:00:00+00:00", "note": ""}}
+        }))
+        shown = collect.collect_board(self.config(), now=self.now)
+        demo = next(row for row in shown["items"] if row["id"] == "demo")
+        self.assertEqual(demo["problem"], "failed")
+
+    def test_ack_does_not_drop_a_non_problem(self):
+        self.fixture(status="ok")
+        first = collect.collect_board(self.config(), now=self.now)
+        demo = next(row for row in first["items"] if row["id"] == "demo")
+        self.assertFalse(demo.get("problem"))
+        self.assertNotIn(demo["stage"], ("failed", "fix_needed", "stalled", "orphaned"))
+        (self.jobs / "workboard-acks.json").write_text(json.dumps({
+            "acks": {"demo": {
+                "user": "sarge",
+                "at": "2099-01-01T00:00:00+00:00",
+                "note": "",
+                "stage": demo["stage"],
+                "attempt": collect._attempt_token(demo),
+            }}
+        }))
+        board = collect.collect_board(self.config(), now=self.now)
+        self.assertIn("demo", {row["id"] for row in board["items"]})
+
     def test_stale_started_loses_to_done_log(self):
         stamp = "2026-11-30 14:50:00"
         log = self.home / "claw-jobs" / "stale.log"

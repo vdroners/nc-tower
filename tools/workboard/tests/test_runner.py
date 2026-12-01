@@ -401,12 +401,30 @@ class RunnerTest(unittest.TestCase):
         self.assertTrue(outcome["ok"])
         acks = json.loads(self.cfg.acks_path.read_text(encoding="utf-8"))
         self.assertIn("wb-item", acks["acks"])
+        self.assertEqual(acks["acks"]["wb-item"]["stage"], "")
+        self.assertEqual(acks["acks"]["wb-item"]["attempt"], "")
         raw = self.cfg.audit_log.read_text(encoding="utf-8")
         self.assertNotIn("sk-FAKE", raw)
         self.assertIn("[MASKED]", raw)
         self.assertEqual(self.audit()[0]["outcome"], "ok")
         done_raw = (self.commands / "done" / f"{name}.json").read_text(encoding="utf-8")
         self.assertNotIn("sk-FAKE", done_raw)
+
+    def test_ack_records_stage_and_attempt(self):
+        self.write_board(items=[{
+            "id": "wb-item",
+            "stage": "failed",
+            "problem": "failed",
+            "attempts": [{"run_id": "run-9", "status": "failed"}],
+        }])
+        _name, outcome = self.run_one(self.record("ack_problem", {"item": "wb-item"}, note="seen"))
+        self.assertTrue(outcome["ok"])
+        acks = json.loads(self.cfg.acks_path.read_text(encoding="utf-8"))
+        saved = acks["acks"]["wb-item"]
+        self.assertEqual(saved["stage"], "failed")
+        self.assertEqual(saved["problem"], "failed")
+        self.assertEqual(saved["attempt"], "run-9")
+        self.assertEqual(saved["note"], "seen")
 
     def test_resume_refuses_when_a_child_holds_the_flock(self):
         self.write_board()

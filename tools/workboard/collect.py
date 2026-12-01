@@ -478,6 +478,84 @@ def _reason_text(value):
     return None
 
 
+_PROBLEM_STAGES = frozenset({"failed", "fix_needed", "stalled", "orphaned"})
+
+
+def _attempt_token(item):
+    """Identity of the latest attempt. A new run_id or start time is a new attempt."""
+    if not isinstance(item, dict):
+        return ""
+    attempts = item.get("attempts")
+    if not isinstance(attempts, list) or not attempts:
+        return ""
+    last = attempts[-1]
+    if not isinstance(last, dict):
+        return ""
+    run_id = last.get("run_id")
+    if isinstance(run_id, str) and run_id.strip():
+        return run_id.strip()[:200]
+    n = last.get("n")
+    started = last.get("started_at") if isinstance(last.get("started_at"), str) else ""
+    n_text = "" if n is None else str(n)
+    return (n_text + "@" + started)[:200]
+
+
+def _is_problem_item(item):
+    if item.get("stage") in _PROBLEM_STAGES:
+        return True
+    if item.get("problem"):
+        return True
+    claimed = item.get("claimed_unverified") or 0
+    try:
+        return int(claimed) > 0
+    except (TypeError, ValueError):
+        return False
+
+
+def _attempt_newer_than(item, at):
+    ack_epoch = _epoch(at)
+    if ack_epoch is None:
+        return False
+    attempts = item.get("attempts") if isinstance(item.get("attempts"), list) else []
+    for attempt in attempts:
+        if not isinstance(attempt, dict):
+            continue
+        started = _epoch(attempt.get("started_at"))
+        if started is not None and started > ack_epoch:
+            return True
+    return False
+
+
+def _ack_covers(item, ack):
+    """True while this ack still matches the problem the operator saw."""
+    if not isinstance(ack, dict):
+        return False
+    if any(key in ack for key in ("stage", "attempt", "problem")):
+        stage = ack.get("stage")
+        if isinstance(stage, str) and stage and item.get("stage") != stage:
+            return False
+        if "attempt" in ack:
+            expected = ack.get("attempt") if isinstance(ack.get("attempt"), str) else ""
+            if _attempt_token(item) != expected:
+                return False
+        return True
+    return not _attempt_newer_than(item, ack.get("at"))
+
+
+def _read_acks(config):
+    path = config.jobs_dir / "workboard-acks.json"
+    try:
+        loaded = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, UnicodeError):
+        return {}
+    if not isinstance(loaded, dict):
+        return {}
+    acks = loaded.get("acks")
+    if not isinstance(acks, dict):
+        return {}
+    return {key: value for key, value in acks.items() if isinstance(key, str) and isinstance(value, dict)}
+
+
 def _semver_text(value):
     """N.N.N only. Anything else is not a deploy version."""
     if not isinstance(value, str):
@@ -1013,6 +1091,7 @@ def collect_board(config=None, now=None):
         if name:
             facts.setdefault(name, {}).setdefault("records", []).append(record)
     ledger_rows, costs, ledger_summary = _ledger(config, cache, now)
+    acks = _read_acks(config)
     grouped = {}
     for name, fact in facts.items():
         grouped.setdefault(cost_rollup.item_id(name), []).append((name, fact))
@@ -1025,6 +1104,9 @@ def collect_board(config=None, now=None):
         if item["_active"] or item["problem"] or item["_ended"] is None or item["_ended"] >= now - DAY_S:
             item.pop("_ended", None)
             item.pop("_active", None)
+            ack = acks.get(item["id"])
+            if _is_problem_item(item) and _ack_covers(item, ack):
+                continue
             items.append(item)
     items.sort(key=lambda item: item["id"])
     health = provider_health.provider_health(records, now=datetime.fromtimestamp(now, timezone.utc))
