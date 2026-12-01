@@ -18,7 +18,9 @@ from http.server import ThreadingHTTPServer
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-os.environ.setdefault("NC_TOWER_SIDECAR_TOKEN", "wb-e-test-token")
+# Fixture only. Never read sidecar/.env or a live ops token into this suite.
+FIXTURE_TOKEN = "wb-e-test-token"
+os.environ.setdefault("NC_TOWER_SIDECAR_TOKEN", FIXTURE_TOKEN)
 # audit() opens this path at call time. Point it at a private temp file before
 # app import so a route test does not try to create /ops.
 _AUDIT_TMP = TemporaryDirectory(prefix="wb-e-sidecar-audit-")
@@ -436,6 +438,12 @@ class StatusTests(unittest.TestCase):
 class HttpRouteTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        # app.TOKEN is bound at import. The suite imports test_parity (which
+        # imports app) before this module's setdefault runs, so the handler
+        # would otherwise see an empty token and answer 403 token_required.
+        # Pin the fixture for these routes, then restore whatever was there.
+        cls._saved_token = sidecar_app.TOKEN
+        sidecar_app.TOKEN = FIXTURE_TOKEN
         cls.httpd = ThreadingHTTPServer(("127.0.0.1", 0), sidecar_app.Handler)
         cls.port = cls.httpd.server_address[1]
         cls.thread = threading.Thread(target=cls.httpd.serve_forever, daemon=True)
@@ -445,6 +453,7 @@ class HttpRouteTests(unittest.TestCase):
     def tearDownClass(cls):
         cls.httpd.shutdown()
         cls.thread.join(timeout=5)
+        sidecar_app.TOKEN = cls._saved_token
 
     def setUp(self):
         self.tmp = TemporaryDirectory()
@@ -459,7 +468,7 @@ class HttpRouteTests(unittest.TestCase):
             os.environ["WORKBOARD_COMMANDS_DIR"] = self._old
         self.tmp.cleanup()
 
-    def _call(self, method: str, path: str, body: dict | None = None, token: str | None = "wb-e-test-token"):
+    def _call(self, method: str, path: str, body: dict | None = None, token: str | None = FIXTURE_TOKEN):
         data = None if body is None else json.dumps(body).encode("utf-8")
         req = urllib.request.Request(
             f"http://127.0.0.1:{self.port}{path}",
@@ -491,6 +500,23 @@ class HttpRouteTests(unittest.TestCase):
         self.assertEqual(code, 401)
         code, _payload = self._call("GET", "/ops/workboard", token=None)
         self.assertEqual(code, 401)
+
+    def test_post_with_no_configured_token_is_token_required(self):
+        # 403 token_required only when nothing is configured. A presented
+        # header must not turn that into 401 or 200.
+        saved = sidecar_app.TOKEN
+        sidecar_app.TOKEN = ""
+        try:
+            code, payload = self._call(
+                "POST",
+                "/ops/workboard/command",
+                _body("ack_problem", {"item": "a"}),
+                token=FIXTURE_TOKEN,
+            )
+            self.assertEqual(code, 403)
+            self.assertEqual(payload.get("error"), "token_required")
+        finally:
+            sidecar_app.TOKEN = saved
 
     def test_post_then_get_round_trip(self):
         code, payload = self._call(
