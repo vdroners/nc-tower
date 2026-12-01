@@ -24,6 +24,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
+import stage
+
 DEFAULT_COMMANDS_DIR = "/media/4TB/ops/workboard/commands"
 DEFAULT_BOARD_PATH = "/media/4TB/ops/state/workboard.json"
 DEFAULT_ARMED_SCRIPT = "/media/4TB/nc-gcs/scripts/assert-safe-to-rebuild.sh"
@@ -866,14 +868,15 @@ def _verdict_ok(path: Path) -> bool:
 def _merged_on_file(cfg: Config, item: str, board: dict[str, Any]) -> bool:
     if not cfg.merged_dir.is_dir():
         return False
-    names = {path.name for path in cfg.merged_dir.iterdir() if path.is_file()}
-    if f"{item}.merged" in names:
-        return True
+    try:
+        names = {path.name for path in cfg.merged_dir.iterdir() if path.is_file()}
+    except OSError:
+        return False
     item_row = _by_id(_dicts(board, "items")).get(item, {})
     branch = item_row.get("branch")
-    if isinstance(branch, str) and branch and "/" not in item:
-        safe = branch.replace("/", "-")
-        if f"{safe}.merged" in names or f"{Path(branch).name}.merged" in names:
+    for value in (item, branch if isinstance(branch, str) else None):
+        filename = stage.merged_filename(value) if isinstance(value, str) else None
+        if filename and filename in names:
             return True
     return False
 

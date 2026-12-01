@@ -475,6 +475,25 @@ def _git_branch(worktree):
     return name[:200]
 
 
+def _has_merged_marker(config, item, branch):
+    """True when merged/ has this item or branch. A slash in the name is __."""
+    directory = config.jobs_dir / "merged"
+    if not directory.is_dir():
+        return False
+    wanted = []
+    for value in (item, branch):
+        filename = stage.merged_filename(value) if isinstance(value, str) else None
+        if filename and filename not in wanted:
+            wanted.append(filename)
+    if not wanted:
+        return False
+    try:
+        found = {path.name for path in directory.iterdir() if path.is_file()}
+    except OSError:
+        return False
+    return any(filename in found for filename in wanted)
+
+
 def _claw_branch(config, cache, name):
     """fix/<job> only when a launch-fu / FU queue tail actually names it."""
     if not isinstance(name, str) or not name or "/" in name:
@@ -768,8 +787,7 @@ def _make_item(name, facts, records, config, cache, now, ledger_costs, history=N
         branch = _git_branch(worktree)
     if not branch and builder == "openclaw":
         branch = _claw_branch(config, cache, job_name)
-    if branch:
-        stage_facts["merged_marker"] = (config.jobs_dir / "merged" / (cost_rollup.item_id(name) + ".merged")).exists()
+    stage_facts["merged_marker"] = _has_merged_marker(config, cost_rollup.item_id(job_name), branch)
     log_path = record.get("log") or done.get("log")
     if not isinstance(log_path, str) or not log_path or _blocked(log_path):
         log_path = None

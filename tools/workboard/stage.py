@@ -12,12 +12,25 @@ Rules (plan §3.3):
 | gate | revc1-<item> holds a slot / tmux window alive, or review file exists without a verdict yet |
 | verifying | build finished ok, no review started yet, or stage marker verifying |
 | merge_test | chain-<item> running, or reviews/mc-<item>.*.log growing; done = chain notify merge_test_done |
-| merged | merged/<branch>.merged exists |
+| merged | merged/<name>.merged, with / in the item or branch written as __ |
 | deployed | stage marker deployed <version> and live info.xml version ≥ that version |
 | queued / held | queue.json queued / held, or a not-yet-STARTed row in the active FU queue |
 """
 
 from typing import Optional
+
+
+def merged_filename(name: str) -> Optional[str]:
+    """Marker basename. ``feat/lw-lock-release`` matches ``feat__lw-lock-release.merged``."""
+    if not isinstance(name, str):
+        return None
+    text = name.strip()
+    if not text or text in (".", "..") or "\x00" in text:
+        return None
+    safe = text.replace("/", "__")
+    if not safe or safe in (".", ".."):
+        return None
+    return safe + ".merged"
 
 
 def version_ge(a: str, b: str) -> bool:
@@ -78,6 +91,15 @@ def stage_for(f: dict) -> dict:
         if merge_test_new_failures and isinstance(merge_test_new_failures, int) and merge_test_new_failures > 0:
             return {"stage": "failed", "problem": "failed", "detail": "merge test"}
     
+    # Merged and deployed win over the no-code guard. A build that is neither
+    # still fails when it landed no commits.
+    if f.get("merged_marker"):
+        return {"stage": "merged", "problem": None, "detail": None}
+    deployed_version = f.get("deployed_version")
+    live_version = f.get("live_version")
+    if deployed_version and live_version and version_ge(live_version, deployed_version):
+        return {"stage": "deployed", "problem": None, "detail": deployed_version}
+
     # No-code guard: build_ok true and commits_not_on_main == 0
     if build_ok is True and commits_not_on_main == 0:
         return {"stage": "failed", "problem": "failed", "detail": "no commits"}
@@ -159,21 +181,7 @@ def stage_for(f: dict) -> dict:
     if merge_test_running:
         return {"stage": "merge_test", "problem": None, "detail": None}
     
-    # 9. merged
-    merged_marker = f.get("merged_marker")
-    
-    if merged_marker:
-        return {"stage": "merged", "problem": None, "detail": None}
-    
-    # 10. deployed
-    deployed_version = f.get("deployed_version")
-    live_version = f.get("live_version")
-    
-    if deployed_version and live_version:
-        if version_ge(live_version, deployed_version):
-            return {"stage": "deployed", "problem": None, "detail": deployed_version}
-    
-    # 11. queued / held
+    # 9. queued / held
     queue_state = f.get("queue_state")
     
     if queue_state == "queued":

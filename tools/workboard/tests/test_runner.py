@@ -770,6 +770,24 @@ class RunnerTest(unittest.TestCase):
         self.assertEqual(outcome["reason"], "not_merged")
         self.assertFalse(self.cfg.approvals_log.exists())
 
+    def test_approve_deploy_accepts_slash_merged_marker(self):
+        self.write_board(items=[{
+            "id": "item",
+            "builder": "grok",
+            "branch": "feat/item",
+            "title": "Slash marker",
+        }])
+        self.armed_result = (True, "ok")
+        (self.reviews / "item.txt").write_text("VERDICT: PASS\n", encoding="utf-8")
+        (self.merged / "feat__item.merged").write_text("merged\n", encoding="utf-8")
+        _name, outcome = self.run_one(self.record(
+            "approve_deploy",
+            {"item": "item", "version": "1.2.3"},
+            confirm_text="DEPLOY 1.2.3",
+        ))
+        self.assertTrue(outcome["ok"], outcome)
+        self.assertTrue(outcome["result"]["approved"])
+
     def test_approve_deploy_records_approval_and_does_not_deploy(self):
         self.write_board()
         self.armed_result = (True, "ok")

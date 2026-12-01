@@ -397,6 +397,27 @@ class CollectorTest(unittest.TestCase):
         self.assertIn("min to built", item["queue"])
         self.assertIn("then ~10 min gate", item["queue"])
 
+    def test_slash_merged_marker_is_stage_merged(self):
+        merged = self.jobs / "merged"
+        merged.mkdir()
+        (merged / "feat__item.merged").write_text("merged\n")
+        runs = self.jobs / "runs"
+        runs.mkdir()
+        (runs / "run-item.json").write_text(json.dumps({
+            "run_id": "run-item",
+            "item": "item",
+            "kind": "build",
+            "builder": "grok",
+            "status": "ok",
+            "branch": "feat/item",
+            "started_at": "2026-11-30T22:00:00+00:00",
+            "ended_at": "2026-11-30T22:30:00+00:00",
+            "commits_on_branch": 0,
+        }))
+        board = collect.collect_board(self.config(), now=self.now)
+        item = next(row for row in board["items"] if row["id"] == "item")
+        self.assertEqual(item["stage"], "merged")
+
     def test_gate_name_is_not_building(self):
         with mock.patch.object(collect.locks, "pid_alive", return_value=True):
             (self.jobs / ".lock").write_text("4242\n")

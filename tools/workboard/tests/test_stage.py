@@ -71,6 +71,24 @@ class TestStageFailed(unittest.TestCase):
         self.assertEqual(result["stage"], "failed")
         self.assertEqual(result["detail"], "no commits")
 
+    def test_merged_wins_over_no_commits(self):
+        result = stage_for({
+            "build_ok": True,
+            "commits_not_on_main": 0,
+            "merged_marker": True,
+        })
+        self.assertEqual(result["stage"], "merged")
+        self.assertIsNone(result["problem"])
+
+    def test_deployed_wins_over_no_commits(self):
+        result = stage_for({
+            "build_ok": True,
+            "commits_not_on_main": 0,
+            "deployed_version": "1.2.3",
+            "live_version": "1.2.3",
+        })
+        self.assertEqual(result["stage"], "deployed")
+
 
 class TestFirstMatchWins(unittest.TestCase):
     def test_failed_beats_fix_needed(self):
