@@ -112,7 +112,20 @@ joblock_wait_handoff() {
   echo "WARNING: job did not take over $l within 10s (slot frees when this launcher exits)" >&2
   return 1
 }
-joblock_release() { rm -f "$1" "$1.name" "$1.dir"; }
+joblock_release() {
+  local lock=$1 owner=$2 current=""
+  (
+    flock -w 5 9 || return 0
+    [ -f "$lock" ] || return 0
+    IFS=$' \t\n' read -r current _ < "$lock" 2>/dev/null || true
+    if [ "$current" = "$owner" ]; then
+      rm -f "$lock" "$lock.name" "$lock.dir"
+    else
+      echo "joblock_release: $lock owned by $current; kept" >&2
+    fi
+  ) 9>>"$lock.flock"
+  return 0
+}
 # ~/claude-jobs/.rtk-job: one "<pid> <tool>" line per job using the RTK flag (read by rtk-job-hook).
 joblock_rtk_add() {
   local f; f="$(joblock_jobs_dir)/.rtk-job"
