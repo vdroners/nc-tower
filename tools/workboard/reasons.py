@@ -96,7 +96,7 @@ def classify(row):
     def has(*needles):
         return any(needle in joined for needle in needles)
 
-    if "denied_exec" in fields["reason"] + " " + fields["outcome"]:
+    if has("denied_exec"):
         cause = "denied_exec"
     elif has("empty_reply"):
         cause = "empty_reply"
