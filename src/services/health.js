@@ -203,9 +203,25 @@ export function assess(data) {
 		const { unique, text } = formatMonitors(warns)
 		add(WARN, `${unique} ops warning${unique > 1 ? 's' : ''}`, text, 'inbox')
 	}
+	// One backup file can be both "older than 26 h" (inbox backup.stale) and
+	// "newest older than 48 h" (inventory). When the inventory row is the one
+	// that warns, skip the inbox line. A fresh inventory row does not cover
+	// the inbox check, and either payload alone still warns.
+	const inventory = data.backup
+	const inventoryPresent = !!(inventory && typeof inventory === 'object'
+		&& (inventory.items || inventory.count != null || inventory.newest != null))
+	const inventoryItems = inventoryPresent ? (inventory.items || []) : []
+	const inventoryNewest = inventoryPresent ? inventory.newest : null
+	const inventoryEmpty = inventoryPresent && !inventoryItems.length && !inventoryNewest
+	const inventoryAge = inventoryNewest?.age_hours
+	const inventoryStale = inventoryPresent && !inventoryEmpty
+		&& inventoryAge != null && Number(inventoryAge) > 48
+
 	const backup = data.inbox?.backup
 	if (backup && backup.stale) {
-		add(WARN, 'Backup is stale', `${backup.name || 'no backup file'} — older than 26 h`, 'backup')
+		if (!inventoryStale) {
+			add(WARN, 'Backup is stale', `${backup.name || 'no backup file'} — older than 26 h`, 'backup')
+		}
 	} else if (backup && backup.ok === false) {
 		const summary = backup.summary || backup.status || ''
 		const title = /timescaledb/i.test(summary)
@@ -214,17 +230,11 @@ export function assess(data) {
 		add(WARN, title, summary && summary !== title ? summary : (backup.name || backup.status || ''), 'backup')
 	}
 
-	const inventory = data.backup
-	if (inventory && typeof inventory === 'object' && (inventory.items || inventory.count != null || inventory.newest != null)) {
-		const itemsList = inventory.items || []
-		const newest = inventory.newest
-		const ageHours = newest?.age_hours
-		if (!itemsList.length && !newest) {
-			add(WARN, 'Backup inventory empty', 'no backup files found on disk', 'backup')
-		} else if (ageHours != null && Number(ageHours) > 48) {
-			add(WARN, 'Newest backup older than 48 h',
-				`${newest.name || 'backup'} · ${ageHours} h old`, 'backup')
-		}
+	if (inventoryEmpty) {
+		add(WARN, 'Backup inventory empty', 'no backup files found on disk', 'backup')
+	} else if (inventoryStale) {
+		add(WARN, 'Newest backup older than 48 h',
+			`${inventoryNewest.name || 'backup'} · ${inventoryAge} h old`, 'backup')
 	}
 
 	const updates = (data.packages?.packages || []).length
