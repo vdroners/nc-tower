@@ -738,6 +738,36 @@ def _eta_history(config, cache, now):
     return history
 
 
+def _log_mtime(path):
+    """mtime of one log. None when the path is missing, blocked, or unreadable."""
+    if not isinstance(path, str) or not path or _blocked(path):
+        return None
+    try:
+        return Path(path).stat().st_mtime
+    except OSError:
+        return None
+
+
+def _newer_log_mtime(record_log, done_log):
+    """Newer mtime of the run log and the done-line job log.
+
+    Stall uses this so one quiet file cannot mark the job idle while the
+    other is still moving. One readable file is enough. None when neither is.
+    """
+    times = []
+    seen = set()
+    for path in (record_log, done_log):
+        if not isinstance(path, str) or path in seen:
+            continue
+        seen.add(path)
+        mtime = _log_mtime(path)
+        if mtime is not None:
+            times.append(mtime)
+    if not times:
+        return None
+    return max(times)
+
+
 def _make_item(name, facts, records, config, cache, now, ledger_costs, history=None):
     done = facts.get("done") or {}
     slot = facts.get("slot") or {}
@@ -804,10 +834,9 @@ def _make_item(name, facts, records, config, cache, now, ledger_costs, history=N
     log_path = record.get("log") or done.get("log")
     if not isinstance(log_path, str) or not log_path or _blocked(log_path):
         log_path = None
-    try:
-        log_mtime = Path(log_path).stat().st_mtime if log_path else None
-    except OSError:
-        log_mtime = None
+    # Idle is the newer of the run log and the job log. Stall only when both
+    # are old; a missing file leaves the one that can be stated.
+    log_mtime = _newer_log_mtime(record.get("log"), done.get("log"))
     if running and log_mtime is not None:
         stage_facts["log_idle_s"] = max(0, now - log_mtime)
     if running and log_path:

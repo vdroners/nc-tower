@@ -398,6 +398,67 @@ class CollectorTest(unittest.TestCase):
         self.assertIn("min to built", item["queue"])
         self.assertIn("then ~10 min gate", item["queue"])
 
+    def test_stall_uses_the_newer_of_job_and_run_logs(self):
+        job_log = self.home / "claw-jobs" / "stall-job.log"
+        run_log = self.jobs / "stall-run.log"
+        job_log.parent.mkdir(parents=True)
+        job_log.write_text("job\n")
+        run_log.write_text("run\n")
+        (self.jobs / ".lock").write_text("4242\n")
+        (self.jobs / ".lock.name").write_text("grok:stall-item\n")
+        runs = self.jobs / "runs"
+        runs.mkdir()
+
+        def write_run(log):
+            (runs / "run-stall.json").write_text(json.dumps({
+                "run_id": "run-stall",
+                "item": "stall-item",
+                "kind": "build",
+                "builder": "grok",
+                "status": "running",
+                "started_at": self.now - 7200,
+                "log": log,
+            }))
+
+        def write_done(log):
+            if log is None:
+                (self.jobs / "done.log").write_text("")
+                return
+            (self.jobs / "done.log").write_text(
+                "2026-11-30 14:00:00 grok stall-item %s\n" % log)
+
+        def stage():
+            with mock.patch.object(collect.locks, "pid_alive", return_value=True):
+                board = collect.collect_board(self.config(), now=self.now)
+            item = next(row for row in board["items"] if row["id"] == "stall-item")
+            return item["stage"]
+
+        def age(path, seconds):
+            os.utime(path, (self.now - seconds, self.now - seconds))
+
+        write_run(str(run_log))
+        write_done(str(job_log))
+        age(run_log, 2000)
+        age(job_log, 30)
+        self.assertEqual(stage(), "building")
+
+        age(run_log, 30)
+        age(job_log, 2000)
+        self.assertEqual(stage(), "building")
+
+        age(run_log, 2000)
+        age(job_log, 900)
+        self.assertEqual(stage(), "stalled")
+
+        write_done(None)
+        age(run_log, 2000)
+        self.assertEqual(stage(), "stalled")
+
+        write_done(str(job_log))
+        write_run(str(self.jobs / "missing-run.log"))
+        age(job_log, 30)
+        self.assertEqual(stage(), "building")
+
     def test_slash_merged_marker_is_stage_merged(self):
         merged = self.jobs / "merged"
         merged.mkdir()
