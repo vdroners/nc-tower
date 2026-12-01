@@ -1,5 +1,41 @@
 # Changelog
 
+## [1.19.0] - 2026-11-30
+
+Work board v1: one live page for every builder job, lane, gate, merge and cost, fed by a
+host collector every 30 s. Plan: ALF-27 (Work board slices A0–G1) plus the free-tier lanes (FT1–FT6).
+
+### Added — Work board
+- **A0 / A1–A2 collector data:** launcher run records (A0), line scrubber, done.log parser and
+  progress hashes, job locks, usage ledger rows, provider health, and the cost-to-merge roll-up.
+- **Collector jobs:** `tools/workboard/collect.py` assembles `workboard.json` from the stage
+  machine, percent complete, now-doing templates, honest ETA, FU queue state/resume summary and
+  read_at/source stamps; shipped as the `nc-tower-workboard` user service + 30 s timer
+  (`make workboard-install`).
+- **B — read endpoints:** sidecar + PHP read endpoints with secret masking (fix rounds 4 and 7:
+  opaque-run spans, path over-mask, `/ + =` before key prefixes).
+- **C1 — Work tab:** board view-model and the Work tab view. **C2 — Usage panel:** health strip,
+  $ to merge and $ per passed item.
+- **D1 — Home tile:** provider-health dot and problem count by reason; FT6 free-lanes hint.
+- **E — command queue:** host runner (`workboard-runner.path/.service`), allowlisted verbs, armed check.
+- **F — controls UI.** **G1 — grading** (wb-g1 fix 1).
+- **FT1–FT6 — free-tier lanes:** freetier collector (sk- leak guard fix), sidecar allowlist
+  (schema 1 additive), collector hook, JS parser + header chips, Free lanes section, Home hint.
+
+### Added — launchers and OpenClaw tools
+- `joblock_release`: ccjob, cursorjob and grokjob release the slot lock only if they still own it
+  (lw-lock-release).
+- `tools/openclaw/reset-openclaw-session.sh`: resets a session in the SQLite session store via
+  `openclaw sessions archive`, with no gateway stop (oc-reset-sqlite, ALF-29).
+
+### Fixed
+- Workboard user units no longer set `User=`; under the per-user service manager it failed
+  with status 216/GROUP, so the collector never ran after a reboot.
+- APCu race in the workboard command rate limit (`TowerController`).
+- Hard-coded lab paths in the workboard-runner units are now install-time placeholders.
+- Sidecar disk stats are mount-aware and flag an unmounted `/media/6TB`.
+- Health attention list headline counts unique monitors.
+
 ## [1.18.2] - 2026-10-05
 
 ### Changed
