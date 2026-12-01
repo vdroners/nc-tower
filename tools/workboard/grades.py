@@ -18,8 +18,10 @@ except ImportError:  # pragma: no cover - zoneinfo ships with the runtime we use
 
 PT = ZoneInfo("America/Los_Angeles") if ZoneInfo else timezone.utc
 
-# Outcomes that count as a built step.
+# Outcomes that count as a built step (build rows only).
 _BUILT_OUTCOMES = {"built", "ok", "pass", "success"}
+# Build outcomes that are failures (build rows only).
+_FAIL_OUTCOMES = {"failed", "tests_failed", "no_commits"}
 # Outcomes that are not an error (no last_error).
 _OK_OUTCOMES = {"ok", "built", "pass", "success", "skipped"}
 
@@ -28,6 +30,14 @@ _A = 0.70
 _B = 0.45
 _C = 0.25
 _D = 0.10
+
+# Problem-flag keywords scanned from a row's reason text.
+_PROBLEM_KEYWORDS = {
+    "empty_reply": ("empty reply", "empty", "no response"),
+    "rate_limit": ("rate limit", "ratelimit", "rate-limited"),
+    "denied_exec": ("denied exec", "denied", "execution denied"),
+    "probe_only": ("probe only", "probe-only", "probeonly"),
+}
 
 
 def _as_int(value, default=0):
@@ -148,6 +158,53 @@ def _empty_stats():
     }
 
 
+def _load_scrub_line():
+    """Return scrub_line from tools/workboard/scrub.py when importable, else None."""
+    for name in ("scrub", "tools.workboard.scrub"):
+        try:
+            module = __import__(name, fromlist=["scrub_line"])
+        except ImportError:
+            continue
+        fn = getattr(module, "scrub_line", None)
+        if callable(fn):
+            return fn
+    return None
+
+
+_scrub_line = _load_scrub_line()
+
+
+def _scrub_reason(reason):
+    """Scrub a row's reason for display. Never returns a raw secret; '' when
+    there is nothing safe to show."""
+    if not isinstance(reason, str) or not reason:
+        return ""
+    if _scrub_line is not None:
+        cleaned = _scrub_line(reason)
+        if isinstance(cleaned, str) and cleaned:
+            return cleaned
+        return ""
+    # Fallback: drop obvious secret words and mask short sk- keys.
+    cleaned = reason
+    for word in ("secret", "password", "token", "apikey", "authorization"):
+        if word in cleaned.lower():
+            return ""
+    import re
+
+    cleaned = re.sub(r"(?<![A-Za-z0-9])sk-[A-Za-z0-9_-]{4,}", "[MASKED]", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    return cleaned[:140]
+
+
+def _flag_problems(stats, reason):
+    """Derive problem flags (empty_reply, rate_limit, denied_exec, probe_only)
+    from a row's reason text."""
+    r = (reason or "").lower()
+    for flag, keywords in _PROBLEM_KEYWORDS.items():
+        if any(kw in r for kw in keywords):
+            stats[flag] = True
+
+
 def build_grades(rows, lanes, probation, now, window_s=86400):
     """Build grade-chip rows for every lane.
 
@@ -156,14 +213,19 @@ def build_grades(rows, lanes, probation, now, window_s=86400):
     PT-local string; it is parsed explicitly. Only rows within the last
     ``window_s`` seconds from ``now`` (epoch) count.
 
+    Build rows (step == "build") count as attempts/built; gate rows
+    (step == "gate", or a gate_verdict field) contribute verdict data only and
+    are never counted as build attempts. ``last_error`` is the most recent
+    scrubbed non-ok build reason for that lane (or "").
+
     ``lanes`` is [{"lane","model","provider","enabled","disabled_reason"}].
     ``probation`` is {"<lane>": {"state","probes_today","clean_streak"}} or {};
     missing/empty probation shows no badge.
 
     Returns [{"id","model","provider","grade","success_text","verdict_text",
-    "last_error","probation","disabled","attempts","built"}]. ``last_error`` is
-    the most recent non-ok reason for that lane (or ""). A disabled lane keeps
-    its disabled state from ``lanes``.
+    "last_error","probation","disabled","attempts","built","disabled_reason"}].
+    A disabled lane keeps its disabled state and scrubbed disabled_reason from
+    ``lanes``.
     """
     rows = list(rows or [])
     lanes = list(lanes or [])
@@ -180,24 +242,36 @@ def build_grades(rows, lanes, probation, now, window_s=86400):
         if not _in_window(_parse_ts(row.get("ts")), now, window_s):
             continue
         s = stats.setdefault(lane, _empty_stats())
-        s["attempts_reached"] += 1
+        step = (row.get("step") or "").lower()
         outcome = (row.get("outcome") or "").lower()
-        if outcome in _BUILT_OUTCOMES:
-            s["built"] += 1
-        if outcome not in _OK_OUTCOMES:
-            reason = row.get("reason") or ""
-            ts_epoch = _parse_ts(row.get("ts"))
-            if ts_epoch is not None and (
-                s["last_error_ts"] is None or ts_epoch >= s["last_error_ts"]
-            ):
-                s["last_error"] = reason
-                s["last_error_ts"] = ts_epoch
         gv = (row.get("gate_verdict") or "").lower()
-        if gv:
-            s["verdict_n"] += 1
-            if gv == "pass":
+
+        if step == "build":
+            s["attempts_reached"] += 1
+            if outcome in _BUILT_OUTCOMES:
+                s["built"] += 1
+            if outcome in _FAIL_OUTCOMES or outcome not in _OK_OUTCOMES:
+                reason = row.get("reason") or ""
+                ts_epoch = _parse_ts(row.get("ts"))
+                if ts_epoch is not None and (
+                    s["last_error_ts"] is None or ts_epoch >= s["last_error_ts"]
+                ):
+                    s["last_error"] = _scrub_reason(reason)
+                    s["last_error_ts"] = ts_epoch
+                _flag_problems(s, reason)
+        elif step == "gate" or gv:
+            # Gate rows contribute verdicts only, never build attempts.
+            if gv:
+                s["verdict_n"] += 1
+                if gv == "pass":
+                    s["verdict_pass_count"] += 1
+                else:
+                    s["verdict_pass"] = False
+            elif outcome.startswith("pass"):
+                s["verdict_n"] += 1
                 s["verdict_pass_count"] += 1
-            else:
+            elif outcome == "fix needed":
+                s["verdict_n"] += 1
                 s["verdict_pass"] = False
 
     out = []
@@ -233,6 +307,7 @@ def build_grades(rows, lanes, probation, now, window_s=86400):
 
         p = probation.get(lane_id, {}) or {}
         enabled = bool(lane.get("enabled", True))
+        disabled_reason = _scrub_reason(lane.get("disabled_reason") or "") if not enabled else ""
 
         out.append({
             "id": lane_id,
@@ -246,6 +321,7 @@ def build_grades(rows, lanes, probation, now, window_s=86400):
             "disabled": not enabled,
             "attempts": attempts,
             "built": built,
+            "disabled_reason": disabled_reason,
         })
 
     return out
