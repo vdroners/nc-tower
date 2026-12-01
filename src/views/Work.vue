@@ -21,6 +21,8 @@
 			</div>
 			<p v-else class="nc-tower-work-header nc-tower-work-header--compact" :class="levelClass">{{ phoneHeader }}</p>
 
+			<WorkUsagePanel :board="sourceBoard" :phone="phone" />
+
 			<div class="nc-tower-work-queue-controls">
 				<div v-for="queue in queues" :key="'controls-' + queue.id" class="nc-tower-work-queue" :data-queue="queue.id">
 					<template v-if="queueControlState(queue) === 'running'">
@@ -252,6 +254,7 @@ import SeverityDot from '../components/SeverityDot.vue'
 import StatusBanner from '../components/StatusBanner.vue'
 import UsageBar from '../components/UsageBar.vue'
 import WorkControlDialog from '../components/WorkControlDialog.vue'
+import WorkUsagePanel from '../components/WorkUsagePanel.vue'
 import Poller from '../services/poll.js'
 import {
 	BUILDER_OPTIONS,
@@ -675,6 +678,7 @@ export default {
 		StatusBanner,
 		UsageBar,
 		WorkControlDialog,
+		WorkUsagePanel,
 	},
 	data() {
 		return {
