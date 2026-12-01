@@ -322,13 +322,17 @@ export function firstWaitingName(queue) {
 	if (!queue || typeof queue !== 'object') {
 		return ''
 	}
-	if (typeof queue.first === 'string' && queue.first) {
-		return queue.first
+	if (typeof queue.first === 'string' && queue.first.trim()) {
+		return queue.first.trim()
 	}
 	if (Array.isArray(queue.rows)) {
 		const row = queue.rows.find((item) => item && typeof item === 'object' && !rowStarted(item))
 		if (row) {
-			return typeof row.title === 'string' && row.title ? row.title : String(row.id || '')
+			const title = typeof row.title === 'string' ? row.title.trim() : ''
+			if (title) {
+				return title
+			}
+			return row.id == null ? '' : String(row.id).trim()
 		}
 	}
 	return ''

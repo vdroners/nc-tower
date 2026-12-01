@@ -197,4 +197,28 @@ describe('workboardCommands', () => {
 		expect(targetUsageText({ usage: { cursor: 'Cursor tokens 191k' } }, 'cursor')).toBe('Cursor tokens 191k')
 		expect(deployPhrase('5.0.97')).toBe('DEPLOY 5.0.97')
 	})
+
+	it('names the first waiting row and falls back when that name is absent', () => {
+		expect(firstWaitingName(null)).toBe('')
+		expect(firstWaitingName({ remaining: 4 })).toBe('')
+		expect(resumeMessage({ remaining: 4 })).toBe('Starts a new runner for 4 waiting rows (the next row first)')
+
+		const rows = {
+			rows: [
+				{ id: 'live', title: 'Already running', state: 'STARTED' },
+				{ id: 'next', title: ' Write the brief ' },
+				{ id: 'later', title: 'Later row' },
+			],
+		}
+		expect(firstWaitingName(rows)).toBe('Write the brief')
+		expect(resumeMessage(rows)).toBe('Starts a new runner for 2 waiting rows (Write the brief first)')
+		expect(resumeMessage(rows)).not.toContain('the next row')
+
+		expect(firstWaitingName({
+			rows: [{ id: 'only-id', title: '  ', state: 'queued' }],
+		})).toBe('only-id')
+		expect(firstWaitingName({ first: '  ', rows: [{ id: 'q', title: 'From rows' }] })).toBe('From rows')
+		expect(resumeMessage({ first: ' Named first ', waiting: 3 }))
+			.toBe('Starts a new runner for 3 waiting rows (Named first first)')
+	})
 })
