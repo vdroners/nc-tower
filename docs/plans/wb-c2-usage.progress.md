@@ -156,8 +156,42 @@ Command: `npx vitest run src/__tests__/workUsagePanel.spec.js`
 
 Result: 10 passed (vitest 5.1.2). `workView.spec.js` and
 `workControls.spec.js` still import `vue`, which this checkout does not
-resolve, so those suites were not re-run.
+resolve, so those suites were not re-run. Commit 8042488.
+
+## Fix round — fields the strip was ignoring
+
+`provider_health.py` records `backoff_now` and `empty_replies`. The panel
+only read `backoff_s`, so a back-off flag with no second count stayed
+hidden, and empty replies never appeared. It now treats `backoff_now:
+true` or `backoff_s > 0` as "back-off now", and shows empty replies only
+when that count is a positive number. A missing count stays blank. Zero
+does not become "0 empty replies".
+
+"$ to merge" also shows the roll-up counts when they are on the slice
+(`builds`, `gates`, `reruns`, `merge_tests`). A present zero stays visible.
+A slice that has counts but no dollar yet still renders, with "—" for the
+money. A slice with neither is still dropped.
+
+The sidecar allowlist does not pass `empty_replies`, `to_merge_usd`,
+`usd_per_verified_item`, or the roll-up counts. This job does not change
+that allowlist. On a sanitized board those cells stay empty until a later
+job lets the fields through.
+
+Command: `npx vitest run src/__tests__/workUsagePanel.spec.js`
+
+Result: 12 passed (vitest 5.1.2).
+
+## Found, not fixed
+
+- Sidecar auth tests `test_auth_matches_other_ops_routes` (403 != 401) and
+  `test_post_then_get_round_trip` (403 != 200, `token_required`) fail after
+  a merge with main. They are outside the usage panel.
+- The ledger has one `saved_usd` and one `saved_basis`. There is no second
+  and third basis figure on the board, so the panel does not offer a basis
+  dropdown. Switching it here would invent a price.
+- `workView.spec.js` and `workControls.spec.js` import `vue`, which this
+  checkout does not resolve. They were not re-run.
 
 ## Status
 
-STATUS: IN PROGRESS
+STATUS: DONE

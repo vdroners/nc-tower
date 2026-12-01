@@ -24,6 +24,7 @@ export function board(extra = {}) {
 				timeouts: 1,
 				last_success: '2026-11-30T13:40:00-08:00',
 				backoff_s: 30,
+				empty_replies: 2,
 			},
 			{
 				id: 'gemini',
@@ -59,6 +60,10 @@ export function board(extra = {}) {
 				cost_kind: 'estimate',
 				to_merge_usd: 0.6,
 				usd_per_verified_item: 0.2,
+				builds: 2,
+				gates: 1,
+				reruns: 1,
+				merge_tests: 1,
 			},
 			{
 				id: 'wb-c2-usage',

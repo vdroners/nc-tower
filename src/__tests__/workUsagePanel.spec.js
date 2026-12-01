@@ -38,9 +38,12 @@ describe('usagePanel', () => {
 			timeoutsText: '1 timeout',
 			lastSuccessText: 'last success 2026-11-30T13:40:00-08:00',
 			backoffText: 'back-off now',
+			emptyRepliesText: '2 empty replies',
 			state: 'amber',
 			level: 'warn',
 		})
+		expect(panel.providers[1].emptyRepliesText).toBeNull()
+		expect(panel.providers[1].backoffText).toBeNull()
 		// 0.60 is the slice that actually carries a figure; the total sums
 		// only the slices with one, so an unmerged slice cannot inflate it.
 		expect(panel.toMergeTotalText).toBe('$0.60')
@@ -52,7 +55,9 @@ describe('usagePanel', () => {
 			id: 'wb-c1-view',
 			toMergeText: '$0.60',
 			perPassedText: '$0.20',
+			effortText: '2 builds · 1 gate · 1 rerun · 1 merge test',
 		})
+		expect(panel.slices[1].effortText).toBeNull()
 		// No $ to merge yet for the queued slice: honest em dash, not $0.00.
 		expect(panel.slices[1].toMergeText).toBe('—')
 		expect(panel.slices[1].perPassedText).toBe('$0.15')
@@ -73,6 +78,36 @@ describe('usagePanel', () => {
 		expect(panel.hasSlices).toBe(false)
 		expect(panel.hasLedger).toBe(false)
 		expect(panel.toMergeTotalText).toBe('—')
+	})
+
+	it('reads back-off now and omits empty replies when that count is absent', () => {
+		const rows = providerRows({
+			providers: [
+				{ id: 'gemini', runs: 8, ok: 8, backoff_now: true },
+				{ id: 'nvidia', runs: 4, ok: 4, backoff_now: false },
+			],
+		})
+		expect(rows[0]).toMatchObject({
+			state: 'amber',
+			backoffText: 'back-off now',
+			emptyRepliesText: null,
+		})
+		expect(rows[1].backoffText).toBeNull()
+		expect(rows[1].state).toBe('green')
+		expect(providerRows({ providers: [{ id: 'zai', runs: 1, ok: 1, empty_replies: 0 }] })[0].emptyRepliesText).toBeNull()
+	})
+
+	it('keeps a slice that has roll-up counts but no dollar yet', () => {
+		const rows = sliceRows({
+			items: [{ id: 'a', title: 'A', builds: 1, gates: 0, reruns: 0 }],
+		})
+		expect(rows).toHaveLength(1)
+		expect(rows[0]).toMatchObject({
+			toMergeText: '—',
+			perPassedText: '—',
+			costText: '—',
+			effortText: '1 build · 0 gates · 0 reruns',
+		})
 	})
 
 	it('shows unknown, never zero, for a provider with no counts', () => {
@@ -115,6 +150,8 @@ describe('WorkUsagePanel.vue', () => {
 	it('renders the strip, the ledger, and the slice table', () => {
 		expect(PANEL).toContain('nc-tower-work-provider')
 		expect(PANEL).toContain('$ to merge'.replace('$ ', ''))
+		expect(PANEL).toContain('provider.emptyRepliesText')
+		expect(PANEL).toContain('slice.effortText')
 		expect(PANEL).toMatch(/panel\.ledger\.(todayText|weekText|savedText)/)
 		expect(PANEL).toMatch(/panel\.slices/)
 	})

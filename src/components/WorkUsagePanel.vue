@@ -13,6 +13,7 @@
 				<span class="nc-tower-work-provider__runs">{{ provider.runsText }}</span>
 				<span v-if="provider.rateLimitsText" class="nc-tower-work-provider__detail">{{ provider.rateLimitsText }}</span>
 				<span v-if="provider.timeoutsText" class="nc-tower-work-provider__detail">{{ provider.timeoutsText }}</span>
+				<span v-if="provider.emptyRepliesText" class="nc-tower-work-provider__detail">{{ provider.emptyRepliesText }}</span>
 				<span class="nc-tower-work-provider__success">{{ provider.lastSuccessText }}</span>
 				<span v-if="provider.backoffText" class="nc-tower-work-provider__backoff">{{ provider.backoffText }}</span>
 			</div>
@@ -32,6 +33,7 @@
 			<li v-for="slice in panel.slices" :key="slice.id" :data-slice="slice.id">
 				<span class="nc-tower-work-usage__slice">{{ slice.title }}</span>
 				<span>$ to merge {{ slice.toMergeText }}</span>
+				<span v-if="slice.effortText">{{ slice.effortText }}</span>
 				<span>$ per passed item {{ slice.perPassedText }}</span>
 				<span>$ total {{ slice.costText }}</span>
 			</li>
@@ -53,7 +55,10 @@
 				<tbody>
 					<tr v-for="slice in panel.slices" :key="slice.id" :data-slice="slice.id">
 						<td class="nc-tower-work-usage__slice">{{ slice.title }}</td>
-						<td>{{ slice.toMergeText }}</td>
+						<td>
+							<span>{{ slice.toMergeText }}</span>
+							<span v-if="slice.effortText" class="nc-tower-work-usage__effort">{{ slice.effortText }}</span>
+						</td>
 						<td>{{ slice.perPassedText }}</td>
 						<td>{{ slice.costText }}</td>
 					</tr>
@@ -188,6 +193,11 @@ export default {
 
 .nc-tower-work-usage__slice {
 	max-width: 24em;
+}
+
+.nc-tower-work-usage__effort {
+	display: block;
+	color: var(--color-text-maxcontrast);
 }
 
 .nc-tower-work-usage__cards {

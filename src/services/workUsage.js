@@ -120,8 +120,11 @@ function providerRow(raw) {
 	const ok = intOrNull(source.ok)
 	const rateLimits = intOrNull(source.rate_limits)
 	const timeouts = intOrNull(source.timeouts)
+	const emptyReplies = intOrNull(source.empty_replies)
 	const backoffS = intOrNull(source.backoff_s)
-	const backoffNow = backoffS != null && backoffS > 0
+	// provider_health.py writes backoff_now. The sidecar allowlist keeps
+	// backoff_s. Either field, when present, means a back-off is in flight.
+	const backoffNow = source.backoff_now === true || (backoffS != null && backoffS > 0)
 	let state = 'unknown'
 	if (runs != null && ok != null && runs > 0) {
 		const ratio = ok / runs
@@ -137,6 +140,7 @@ function providerRow(raw) {
 		ok,
 		rateLimits,
 		timeouts,
+		emptyReplies,
 		backoffS,
 		backoffNow,
 		state,
@@ -144,6 +148,7 @@ function providerRow(raw) {
 		runsText: runs == null ? UNKNOWN : `${ok == null ? '?' : ok}/${runs} ok`,
 		rateLimitsText: detailLabel(rateLimits, 'rate limit', 'rate limits'),
 		timeoutsText: detailLabel(timeouts, 'timeout', 'timeouts'),
+		emptyRepliesText: detailLabel(emptyReplies, 'empty reply', 'empty replies'),
 		lastSuccessText: lastSuccess == null ? 'last success —' : `last success ${lastSuccess}`,
 		backoffText: backoffNow ? 'back-off now' : null,
 	}
@@ -199,8 +204,38 @@ export function ledgerInfo(board) {
 }
 
 /**
+ * @param {number|null} count
+ * @param {string} singular
+ * @param {string} plural
+ * @return {string|null} "0 builds" when the count is present, null when it is not
+ */
+function countPhrase(count, singular, plural) {
+	if (count == null) {
+		return null
+	}
+	return `${count} ${count === 1 ? singular : plural}`
+}
+
+/**
+ * Builds, gates, and reruns that make up "$ to merge". A missing count is
+ * left out. A present zero stays, so the panel does not invent a blank.
+ *
+ * @param {object} source
+ * @return {string|null}
+ */
+function effortText(source) {
+	const parts = [
+		countPhrase(intOrNull(source.builds), 'build', 'builds'),
+		countPhrase(intOrNull(source.gates), 'gate', 'gates'),
+		countPhrase(intOrNull(source.reruns), 'rerun', 'reruns'),
+		countPhrase(intOrNull(source.merge_tests), 'merge test', 'merge tests'),
+	].filter(Boolean)
+	return parts.length ? parts.join(' · ') : null
+}
+
+/**
  * One per-slice cost row. A slice that has not merged shows no "$ to merge"
- * figure; a slice with no cost fields at all is dropped.
+ * figure; a slice with no cost fields and no roll-up counts is dropped.
  *
  * @param {object} raw item or roll-up entry
  * @param {string} id
@@ -212,7 +247,8 @@ function sliceRow(raw, id, title) {
 	const toMerge = moneyOrNull(source.to_merge_usd)
 	const perPassed = moneyOrNull(source.usd_per_verified_item)
 	const cost = moneyOrNull(source.cost_usd)
-	if (toMerge == null && perPassed == null && cost == null) {
+	const effort = effortText(source)
+	if (toMerge == null && perPassed == null && cost == null && effort == null) {
 		return null
 	}
 	return {
@@ -221,6 +257,7 @@ function sliceRow(raw, id, title) {
 		toMerge,
 		perPassed,
 		cost,
+		effortText: effort,
 		kind: lineOrNull(source.cost_kind),
 		toMergeText: money(toMerge),
 		perPassedText: money(perPassed),
