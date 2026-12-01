@@ -276,6 +276,43 @@ def _job_name(row):
     return None
 
 
+def _queue_display_row(row):
+    """id, title, and state only. STARTED stays STARTED so the UI cannot move it."""
+    name = _job_name(row)
+    if not name:
+        return None
+    raw_state = row.get("state")
+    if isinstance(raw_state, str) and raw_state.strip():
+        state = raw_state.strip()[:40]
+    else:
+        state = "queued"
+    if state.upper() == "STARTED":
+        state = "STARTED"
+    title = row.get("title")
+    if not isinstance(title, str) or not title.strip():
+        title = row.get("label")
+    if not isinstance(title, str) or not title.strip():
+        title = name
+    return {"id": name, "title": title.strip()[:200], "state": state}
+
+
+def _queue_rows_payload(rows, waiting):
+    """Waiting rows plus STARTED rows marked immovable. No other manifest keys."""
+    started = []
+    for row in rows:
+        if str(row.get("state", "")).upper() != "STARTED":
+            continue
+        view = _queue_display_row(row)
+        if view:
+            started.append(view)
+    waiting_out = []
+    for row in waiting:
+        view = _queue_display_row(row)
+        if view and view["state"] != "STARTED":
+            waiting_out.append(view)
+    return started + waiting_out
+
+
 def _manifests(config, cache):
     paths = sorted(config.jobs_dir.glob("queue/*.state.json"))
     paths += [config.jobs_dir / "queue.json", config.ops_root / "queue.json"]
@@ -305,6 +342,7 @@ def _manifests(config, cache):
             "current": current,
             "remaining": len(waiting),
             "runner_alive": state["state"] == "running",
+            "rows": _queue_rows_payload(rows, waiting),
         }
 
 

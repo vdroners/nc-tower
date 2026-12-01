@@ -82,6 +82,15 @@ class CollectorTest(unittest.TestCase):
         self.assertTrue(any(item["stage"] == "orphaned" for item in board["items"]))
         self.assertTrue(any(item["stage"] == "held" for item in board["items"]))
         self.assertEqual(board["queues"][0]["remaining"], 1)
+        queue_rows = board["queues"][0]["rows"]
+        self.assertIsInstance(queue_rows, list)
+        by_id = {row["id"]: row for row in queue_rows}
+        self.assertEqual(set(by_id["waiting-demo"]), {"id", "title", "state"})
+        self.assertEqual(by_id["waiting-demo"]["title"], "Synthetic queued item")
+        self.assertEqual(by_id["waiting-demo"]["state"], "held")
+        self.assertEqual(by_id["running-demo"]["state"], "STARTED")
+        reorderable = [row["id"] for row in queue_rows if str(row["state"]).upper() != "STARTED"]
+        self.assertEqual(reorderable, ["waiting-demo"])
         self.assertTrue(stage_for.called)
         self.assertTrue(percent_for.called)
         self.assertLessEqual(log.stat().st_size, collect.TAIL_BYTES)
