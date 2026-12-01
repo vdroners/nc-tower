@@ -192,6 +192,41 @@ Result: 12 passed (vitest 5.1.2).
 - `workView.spec.js` and `workControls.spec.js` import `vue`, which this
   checkout does not resolve. They were not re-run.
 
+## Fix round — real Vue mount tests and an empty ledger (Alfred, 30 Nov 2026)
+
+The previous gate passed with notes: `workUsagePanel.spec.js` checked the
+view-model and then `readFileSync`'d the SFC to search its template text.
+That is not a render test. The ledger `<div class="nc-tower-work-usage__ledger">`
+also always rendered, so a board with `hasLedger === false` showed
+Today / This week / Saved as em dashes.
+
+- `src/__tests__/workUsagePanel.spec.js` keeps the eight view-model cases
+  (`usagePanel`, `providerRows`, `sliceRows`, `ledgerInfo`). The SFC text
+  searches are gone. The panel is mounted with `Vue.$mount`, the same way
+  `workView.spec.js` mounts Work, and the assertions read the rendered DOM:
+  - health strip: provider rows, `9/12 ok`, back-off when `backoff_s` or
+    `backoff_now` is set, empty replies only when that count is present
+  - `$ to merge`: `$0.60` on the slice that has a figure, an em dash on the
+    slice that does not, and `$0.60` on the All slices totals row
+  - `$ per passed item`: `$0.20` and `$0.15`
+  - ledger figures when the board has a ledger (`$1.85` / `$9.40` / `$4.50`)
+  - no `.nc-tower-work-usage__ledger` and no Today / This week / Saved text
+    when `ledger` is null
+  - a partial ledger still renders (that is a ledger)
+  - the mounted panel has no `button` and no click listener
+  - phone width stacks the slices and renders no `<table>`
+  - `Work.vue` still mounts the panel above `.nc-tower-work-queue-controls`,
+    checked on the rendered page rather than on the source
+- `src/components/WorkUsagePanel.vue` wraps the ledger block in
+  `v-if="panel.hasLedger"`. Slice em dashes, the back-off strip, empty
+  replies, and the roll-up counts from `8042488` and `b35c90c` are unchanged.
+  Sidecar, Home, collectors, and the Work tab controls were not touched.
+
+Command: `npx vitest run src/__tests__/workUsagePanel.spec.js`
+
+Result: 17 passed (vitest 3.2.7). Eight view-model cases, nine mount cases.
+Commit 9d4dd87.
+
 ## Status
 
 STATUS: DONE
