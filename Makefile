@@ -6,7 +6,7 @@ REMOTE := /var/www/html/custom_apps/$(APP_ID)
 SIDECAR_COMPOSE := docker compose -f "$(ROOT)sidecar/docker-compose.lab.yml"
 SIDECAR_COMPOSE_GENERIC := docker compose -f "$(ROOT)sidecar/docker-compose.yml"
 
-.PHONY: build deploy ship gate-preflight sidecar-up sidecar-up-generic sidecar-down bump-patch bump-minor test lint appstore appstore-sign workboard-launcher-dry-run
+.PHONY: build deploy ship gate-preflight sidecar-up sidecar-up-generic sidecar-down bump-patch bump-minor test lint appstore appstore-sign workboard-launcher-dry-run workboard-install workboard-install-dry-run
 
 # 1.9: the four prebuilt Admin Cockpit bundles are gone; js/ is built from src/.
 build:
@@ -136,3 +136,12 @@ appstore-sign: appstore
 # Read-only check of the work-board launcher installer. Does not copy files.
 workboard-launcher-dry-run:
 	bash "$(ROOT)tools/workboard/launcher/install.sh" --dry-run
+
+# Collector user units. Dry-run unless APPLY=1. Copies collect.py and the
+# units into the user systemd directory, writes collect.env, then
+# daemon-reload. Does not enable or start the timer.
+workboard-install:
+	bash "$(ROOT)tools/workboard/install-collect.sh" $(if $(filter 1,$(APPLY)),--apply,--dry-run)
+
+workboard-install-dry-run:
+	bash "$(ROOT)tools/workboard/install-collect.sh" --dry-run
