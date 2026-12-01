@@ -21,6 +21,39 @@
 
 		<AttentionList :items="verdict.items" />
 
+		<!-- Work board tile: one glanceable row an admin can read before clicking
+		     anywhere. Problems are grouped by reason, so repeated warnings collapse
+		     into one line carrying a count, and each free-tier provider gets a
+		     health dot. Reads the same schema-1 body the Work tab polls. -->
+		<section class="nc-tower-timeline-card nc-tower-work-tile">
+			<h3 class="nc-tower-timeline-card__title">Work board</h3>
+			<a v-if="work.ok" class="nc-tower-work-tile__body" :href="url('work')">
+				<span class="nc-tower-work-tile__count">
+					<SeverityDot :level="work.dotLevel" />
+					<strong>{{ work.problems.total || 'No' }}</strong>
+					problem{{ work.problems.total === 1 ? '' : 's' }}
+				</span>
+				<span v-if="work.problems.reasons.length" class="nc-tower-work-tile__reasons">
+					<span v-for="line in work.problems.reasons" :key="line.reason"
+						class="nc-tower-work-tile__reason">{{ line.count }} × {{ line.reason }}</span>
+				</span>
+				<span v-else class="nc-tower-muted">nothing queued for action</span>
+				<span v-if="work.providers.length" class="nc-tower-work-tile__providers">
+					<span v-for="dot in work.providers" :key="dot.provider"
+						class="nc-tower-work-tile__provider" :title="dot.label">
+						<SeverityDot :level="dot.dotLevel" />
+						{{ dot.provider }}
+					</span>
+				</span>
+			</a>
+			<!-- A missing board or an ok:false body still renders: Home should not
+			     break because the collector has not written the file yet. -->
+			<a v-else class="nc-tower-work-tile__empty" :href="url('work')">
+				<span>{{ work.reason }}</span>
+				<strong class="nc-tower-work-tile__link">Open the Work tab→</strong>
+			</a>
+		</section>
+
 		<div class="nc-tower-cards">
 			<a v-for="card in cards" :key="card.id" class="nc-tower-card" :href="url(card.route)">
 				<span class="nc-tower-card__label">{{ card.label }}</span>
@@ -47,13 +80,36 @@
 import { generateUrl } from '@nextcloud/router'
 import NcNoteCard from '@nextcloud/vue/dist/Components/NcNoteCard.js'
 import AttentionList from '../components/AttentionList.vue'
+import SeverityDot from '../components/SeverityDot.vue'
 import TowerChart from '../components/TowerChart.vue'
 import StatusBanner from '../components/StatusBanner.vue'
 import { get } from '../services/api.js'
 import { listAppUpdates } from '../services/appstoreOcs.js'
 import fmt from '../services/format.js'
+import { fetchBoard } from '../services/workboard.js'
 import { assess } from '../services/health.js'
 import Poller from '../services/poll.js'
+import { problemSummary, providerDots } from '../services/workboardTile.js'
+
+const POLL_MS = 30000
+
+/** Dot the tile paints next to the problem count. */
+const DOTS = Object.freeze({
+	green: 'ok',
+	amber: 'warn',
+	red: 'crit',
+	unknown: 'idle',
+})
+
+const SEVERITY_RANK = Object.freeze({ red: 0, amber: 1, green: 2, unknown: 3 })
+
+/**
+ * @param {string} level dot level
+ * @return {number}
+ */
+function rank(level) {
+	return SEVERITY_RANK[level] != null ? SEVERITY_RANK[level] : SEVERITY_RANK.unknown
+}
 
 /**
  * Landing page: the same verdict Ops computes, plus one tile per area so an
@@ -61,7 +117,7 @@ import Poller from '../services/poll.js'
  */
 export default {
 	name: 'Home',
-	components: { AttentionList, NcNoteCard, StatusBanner, TowerChart },
+	components: { AttentionList, NcNoteCard, SeverityDot, StatusBanner, TowerChart },
 	data() {
 		return {
 			host: {},
@@ -77,6 +133,8 @@ export default {
 			sidecarDown: false,
 			ncApiErrors: [],
 			timeline: {},
+			board: null,
+			boardError: '',
 		}
 	},
 	computed: {
@@ -172,6 +230,46 @@ export default {
 			if (core) parts.push('core')
 			return { total: apt + apps + core, note: parts.length ? parts.join(' · ') : 'up to date' }
 		},
+		work() {
+			// The whole tile reads through this one object: a board that is absent
+			// or errored turns into a reason string, so the template has a single
+			// ok flag to branch on and never touches a possibly-null board.
+			const board = this.board
+			const error = this.boardError
+			if (error) {
+				return { ok: false, reason: error, problems: { total: 0, reasons: [] }, providers: [] }
+			}
+			if (!board || typeof board !== 'object') {
+				return {
+					ok: false,
+					reason: 'The work board has not reported yet.',
+					problems: { total: 0, reasons: [] },
+					providers: [],
+				}
+			}
+			if (board.ok === false) {
+				const detail = typeof board.reason === 'string' && board.reason.trim() ? board.reason.trim() : ''
+				return {
+					ok: false,
+					reason: detail ? `Work board: ${detail}` : 'The work board reported no data.',
+					problems: { total: 0, reasons: [] },
+					providers: [],
+				}
+			}
+			const dots = providerDots(board)
+			// Worst dot on the tile decides the severity dot next to the count.
+			// rank() is lower for the worse dot, so the smaller rank wins.
+			const level = dots.length
+				? dots.reduce((worst, dot) => (rank(dot.level) < rank(worst) ? dot.level : worst), dots[0].level)
+				: 'unknown'
+			return {
+				ok: true,
+				reason: '',
+				dotLevel: DOTS[level] || DOTS.unknown,
+				problems: problemSummary(board),
+				providers: dots,
+			}
+		},
 		cards() {
 			const counts = this.containers.counts || {}
 			const smartDisks = this.smart.disks || []
@@ -234,6 +332,10 @@ export default {
 		p.add('users', () => this.fetch('users', '/usercount'), 300000)
 		p.add('updates', () => this.fetchUpdates(), 300000)
 		p.add('smart', () => this.fetch('smart', '/tower/smart'), 300000)
+		// The Work tab owns its own 30 s poll; the Home tile reads the same
+		// schema-1 board at the same cadence, and the Poller already skips a tick
+		// while the page is hidden.
+		p.add('board', () => this.fetchBoard(), POLL_MS)
 		p.start()
 	},
 	beforeDestroy() {
@@ -269,6 +371,23 @@ export default {
 					this.sidecarDown = true
 				} else if (!path.startsWith('/tower/')) {
 					this.noteNcError(key)
+				}
+			}
+		},
+		async fetchBoard() {
+			try {
+				this.board = await fetchBoard()
+				this.boardError = ''
+				this.updatedAt = new Date().toLocaleTimeString()
+				this.sidecarDown = false
+			} catch (error) {
+				// A 502 or sidecar_unavailable here is the same sidecar being down
+				// that the other tower sections report, so it reuses that banner
+				// rather than adding a second one.
+				this.board = null
+				this.boardError = error && error.message ? error.message : 'Could not load the work board'
+				if (error.data?.error === 'sidecar_unavailable') {
+					this.sidecarDown = true
 				}
 			}
 		},
@@ -314,6 +433,65 @@ export default {
 		margin: 0 0 8px;
 		font-size: 1em;
 		color: var(--color-text-maxcontrast);
+	}
+}
+
+.nc-tower-work-tile {
+	&__body,
+	&__empty {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 6px 14px;
+		text-decoration: none;
+		color: var(--color-main-text);
+	}
+
+	&__body:hover &__link,
+	&__empty:hover &__link {
+		text-decoration: underline;
+	}
+
+	&__count {
+		display: inline-flex;
+		align-items: center;
+		gap: 6px;
+
+		strong {
+			font-size: 1.3em;
+		}
+	}
+
+	&__reasons {
+		display: inline-flex;
+		flex-wrap: wrap;
+		gap: 4px 10px;
+		color: var(--color-text-maxcontrast);
+		font-size: 0.85em;
+	}
+
+	&__providers {
+		display: inline-flex;
+		flex-wrap: wrap;
+		gap: 4px 12px;
+		margin-inline-start: auto;
+		font-size: 0.8em;
+		color: var(--color-text-maxcontrast);
+	}
+
+	&__provider {
+		display: inline-flex;
+		align-items: center;
+		gap: 5px;
+	}
+
+	&__empty {
+		color: var(--color-text-maxcontrast);
+		font-size: 0.9em;
+
+		.nc-tower-work-tile__link {
+			color: var(--color-primary-element);
+		}
 	}
 }
 
