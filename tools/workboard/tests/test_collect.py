@@ -92,6 +92,7 @@ class CollectorTest(unittest.TestCase):
         self.assertEqual(by_id["running-demo"]["state"], "STARTED")
         reorderable = [row["id"] for row in queue_rows if str(row["state"]).upper() != "STARTED"]
         self.assertEqual(reorderable, ["waiting-demo"])
+        self.assertEqual(board["queues"][0]["first"], "Synthetic queued item")
         self.assertTrue(stage_for.called)
         self.assertTrue(percent_for.called)
         self.assertLessEqual(log.stat().st_size, collect.TAIL_BYTES)

@@ -359,6 +359,11 @@ def _sanitize_queue(obj: dict[str, Any]) -> dict[str, Any]:
         v = _sanitize_nullable_bool(obj["runner_alive"])
         if v is not _DROP:
             out["runner_alive"] = v
+    # first: title or id of the first waiting row
+    if "first" in obj:
+        v = _sanitize_nullable_str(obj["first"], "first")
+        if v is not _DROP:
+            out["first"] = v
     # rows: waiting rows (id, title, state). STARTED stays so the UI will not move it.
     if "rows" in obj and isinstance(obj["rows"], list):
         rows = []

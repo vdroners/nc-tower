@@ -329,6 +329,18 @@ def _queue_display_row(row):
     return {"id": name, "title": title.strip()[:200], "state": state}
 
 
+def _queue_first(waiting):
+    """Title or id of the first waiting row. None when nothing is waiting."""
+    for row in waiting:
+        view = _queue_display_row(row)
+        if view and view["state"] != "STARTED":
+            title = view.get("title")
+            if isinstance(title, str) and title.strip():
+                return title.strip()
+            return view["id"]
+    return None
+
+
 def _queue_rows_payload(rows, waiting):
     """Waiting rows plus STARTED rows marked immovable. No other manifest keys."""
     started = []
@@ -376,6 +388,7 @@ def _manifests(config, cache):
             "remaining": len(waiting),
             "runner_alive": state["state"] == "running",
             "rows": _queue_rows_payload(rows, waiting),
+            "first": _queue_first(waiting),
         }
 
 

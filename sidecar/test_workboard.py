@@ -116,6 +116,7 @@ class TestWorkboard(unittest.TestCase):
                     "id": "fu",
                     "paused": False,
                     "remaining": 1,
+                    "first": "Synthetic queued item",
                     "extra": "drop",
                     "rows": [
                         {
@@ -139,6 +140,7 @@ class TestWorkboard(unittest.TestCase):
         cleaned = sanitize_workboard(payload)
         queue = cleaned["queues"][0]
         self.assertNotIn("extra", queue)
+        self.assertEqual(queue["first"], "Synthetic queued item")
         self.assertEqual(
             queue["rows"],
             [
