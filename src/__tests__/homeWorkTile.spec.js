@@ -159,6 +159,7 @@ describe('Home work board tile', () => {
 		expect(text).toContain('problems')
 		expect(text).toContain('nothing queued for action')
 		expect(text).toContain('nvidia-trial')
+		expect(vm.$el.querySelector('.nc-tower-work-tile__free')).toBeNull()
 		expect(dot(vm.$el, 'ok')).toBeTruthy()
 		expect(vm.$el.querySelector('.nc-tower-work-tile__body').getAttribute('href'))
 			.toBe('/apps/nc_tower/work')
@@ -264,9 +265,65 @@ describe('Home work board tile', () => {
 				items: [{ id: 'p1', stage: 'failed', reason: 'rate limits' }],
 				// 1 of 3 ok is 33% — amber.
 				providers: [{ id: 'nvidia-trial', runs: 3, ok: 1 }],
+				freetier: {
+					or_remaining: 12,
+					or_limit: 1000,
+					lanes: [{ id: 'grok', status: 'reviewing' }],
+				},
 			},
 		})
 		expect(tileText(vm.$el)).toContain('1 × rate limits')
 		expect(dot(vm.$el, 'warn')).toBeTruthy()
+		expect(vm.$el.querySelector('.nc-tower-work-tile__free').textContent)
+			.toBe('free lanes 1 busy · OR 12 left')
+	})
+
+	it('shows free lanes busy and OpenRouter calls left when freetier is present', async () => {
+		const vm = await mountHome(board({
+			freetier: {
+				or_remaining: 808,
+				or_limit: 1000,
+				lanes: [
+					{ id: 'grok', status: 'building', enabled: true },
+					{ id: 'claude', status: 'idle', enabled: true },
+				],
+			},
+		}))
+		const hint = vm.$el.querySelector('.nc-tower-work-tile__free')
+		expect(hint).toBeTruthy()
+		expect(hint.textContent).toBe('free lanes 1 busy · OR 808 left')
+		expect(hint.classList.contains('nc-tower-muted')).toBe(true)
+		expect(vm.$el.querySelector('.nc-tower-work-tile__body')).toBeTruthy()
+	})
+
+	it('shows a reported zero instead of hiding a live freetier block', async () => {
+		const vm = await mountHome(board({
+			freetier: {
+				or_remaining: 0,
+				or_limit: 1000,
+				lanes: [{ id: 'grok', status: 'idle', enabled: true }],
+			},
+		}))
+		expect(vm.$el.querySelector('.nc-tower-work-tile__free').textContent)
+			.toBe('free lanes 0 busy · OR 0 left')
+	})
+
+	it('omits the free-lane hint when freetier is missing and still renders the tile', async () => {
+		const vm = await mountHome(board({
+			items: [{ id: 'p1', stage: 'failed', reason: 'rate limits' }],
+		}))
+		expect(vm.$el.querySelector('.nc-tower-work-tile__free')).toBeNull()
+		expect(tileText(vm.$el)).not.toContain('free lanes')
+		expect(tileText(vm.$el)).toContain('1 × rate limits')
+		expect(vm.$el.querySelector('.nc-tower-work-tile')).toBeTruthy()
+		expect(vm.$el.querySelector('.nc-tower-work-tile__body')).toBeTruthy()
+	})
+
+	it('omits the free-lane hint when freetier is null', async () => {
+		const vm = await mountHome(board({ freetier: null }))
+		expect(vm.$el.querySelector('.nc-tower-work-tile__free')).toBeNull()
+		expect(tileText(vm.$el)).toContain('No')
+		expect(tileText(vm.$el)).toContain('problems')
+		expect(vm.$el.querySelector('.nc-tower-work-tile__body')).toBeTruthy()
 	})
 })

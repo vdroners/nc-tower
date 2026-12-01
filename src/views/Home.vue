@@ -45,6 +45,7 @@
 						{{ dot.provider }}
 					</span>
 				</span>
+				<span v-if="work.freeHint" class="nc-tower-work-tile__free nc-tower-muted">{{ work.freeHint }}</span>
 			</a>
 			<!-- A missing board or an ok:false body still renders: Home should not
 			     break because the collector has not written the file yet. -->
@@ -86,7 +87,7 @@ import StatusBanner from '../components/StatusBanner.vue'
 import { get } from '../services/api.js'
 import { listAppUpdates } from '../services/appstoreOcs.js'
 import fmt from '../services/format.js'
-import { fetchBoard } from '../services/workboard.js'
+import { fetchBoard, freetierInfo } from '../services/workboard.js'
 import { assess } from '../services/health.js'
 import Poller from '../services/poll.js'
 import { problemSummary, providerDots } from '../services/workboardTile.js'
@@ -109,6 +110,25 @@ const SEVERITY_RANK = Object.freeze({ red: 0, amber: 1, green: 2, unknown: 3 })
  */
 function rank(level) {
 	return SEVERITY_RANK[level] != null ? SEVERITY_RANK[level] : SEVERITY_RANK.unknown
+}
+
+/** What freetierInfo returns when the board has no freetier object. */
+const MISSING_FREE_LINE = freetierInfo(null).freeLine
+
+/**
+ * One muted fact for the Home tile: free lanes N busy · OR X left.
+ * A missing freetier object omits the line. A reported zero stays visible.
+ *
+ * @param {object|null|undefined} board raw body, or the {ok, data} wrapper
+ * @return {string}
+ */
+function freeLaneHint(board) {
+	const info = freetierInfo(board)
+	if (!info || info.freeLine === MISSING_FREE_LINE) {
+		return ''
+	}
+	const left = info.orRemaining == null ? '—' : info.orRemaining
+	return `free lanes ${info.laneBusy} busy · OR ${left} left`
 }
 
 /**
@@ -237,7 +257,7 @@ export default {
 			const board = this.board
 			const error = this.boardError
 			if (error) {
-				return { ok: false, reason: error, problems: { total: 0, reasons: [] }, providers: [] }
+				return { ok: false, reason: error, problems: { total: 0, reasons: [] }, providers: [], freeHint: '' }
 			}
 			if (!board || typeof board !== 'object') {
 				return {
@@ -245,6 +265,7 @@ export default {
 					reason: 'The work board has not reported yet.',
 					problems: { total: 0, reasons: [] },
 					providers: [],
+					freeHint: '',
 				}
 			}
 			if (board.ok === false) {
@@ -254,6 +275,7 @@ export default {
 					reason: detail ? `Work board: ${detail}` : 'The work board reported no data.',
 					problems: { total: 0, reasons: [] },
 					providers: [],
+					freeHint: '',
 				}
 			}
 			const dots = providerDots(board)
@@ -268,6 +290,7 @@ export default {
 				dotLevel: DOTS[level] || DOTS.unknown,
 				problems: problemSummary(board),
 				providers: dots,
+				freeHint: freeLaneHint(board),
 			}
 		},
 		cards() {
@@ -483,6 +506,10 @@ export default {
 		display: inline-flex;
 		align-items: center;
 		gap: 5px;
+	}
+
+	&__free {
+		flex-basis: 100%;
 	}
 
 	&__empty {
