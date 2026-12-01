@@ -300,7 +300,8 @@ class RunnerTest(unittest.TestCase):
         service = (unit_dir / "workboard-runner.service").read_text(encoding="utf-8")
         self.assertIn("PathExistsGlob=@WORKBOARD_COMMANDS_DIR@/pending/*.json", path_unit)
         self.assertIn("Type=oneshot", service)
-        self.assertIn("User=vdroners", service)
+        # User unit: User=/Group= fail with 216/GROUP under systemctl --user.
+        self.assertNotRegex(service, r"(?m)^(User|Group)=")
         self.assertIn("ExecStart=/usr/bin/python3 @INSTALL_REPO@/tools/workboard/runner.py", service)
         self.assertIn("WorkingDirectory=@INSTALL_HOME@", service)
         # The committed templates stay placeholders; no raw estate path may

@@ -70,7 +70,11 @@ grep -q '^OnUnitActiveSec=30s$' "$UNIT_SRC/nc-tower-workboard.timer"
 grep -q '^AccuracySec=5s$' "$UNIT_SRC/nc-tower-workboard.timer"
 grep -q '^Nice=10$' "$UNIT_SRC/nc-tower-workboard.service"
 grep -q '^IOSchedulingClass=idle$' "$UNIT_SRC/nc-tower-workboard.service"
-grep -q '^User=vdroners$' "$UNIT_SRC/nc-tower-workboard.service"
+# User unit: User=/Group= fail with 216/GROUP under systemctl --user.
+if grep -qE '^(User|Group)=' "$UNIT_SRC/nc-tower-workboard.service"; then
+  echo "user unit must not set User=/Group=" >&2
+  exit 1
+fi
 grep -q '^ExecStart=%h/.local/bin/workboard-collect$' "$UNIT_SRC/nc-tower-workboard.service"
 if grep -q '/media/4TB/nc-tower' "$UNIT_SRC/nc-tower-workboard.service" "$UNIT_SRC/nc-tower-workboard.timer"; then
   echo "committed unit bakes a checkout path" >&2

@@ -19,7 +19,7 @@ Description=Assemble the NC Tower work board once
 
 [Service]
 Type=oneshot
-User=vdroners
+# No User=/Group=: this runs in the per-user service manager, where User= fails with 216/GROUP.
 Nice=10
 IOSchedulingClass=idle
 EnvironmentFile=-%h/.config/workboard/collect.env

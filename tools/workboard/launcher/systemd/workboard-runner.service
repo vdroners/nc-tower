@@ -6,6 +6,6 @@ Description=Process one pass of the workboard command queue
 
 [Service]
 Type=oneshot
-User=vdroners
+# No User=/Group=: this runs in the per-user service manager, where User= fails with 216/GROUP.
 ExecStart=/usr/bin/python3 @INSTALL_REPO@/tools/workboard/runner.py
 WorkingDirectory=@INSTALL_HOME@
