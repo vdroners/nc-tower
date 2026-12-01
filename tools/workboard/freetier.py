@@ -482,11 +482,19 @@ def _branch_on_default(job):
     if not repo.startswith("/") or len(repo) > 512 or not os.path.isdir(repo):
         return False
     try:
+        # Git compares this to the canonical worktree. A symlink or a
+        # trailing slash would not match, and "*" would trust every path.
+        repo = os.path.realpath(repo)
+    except OSError:
+        return False
+    if not repo.startswith("/") or not os.path.isdir(repo):
+        return False
+    try:
         done = subprocess.run(
             [
                 "git",
                 "-c",
-                "safe.directory=*",
+                "safe.directory=" + repo,
                 "-C",
                 repo,
                 "merge-base",

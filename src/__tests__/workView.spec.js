@@ -1,6 +1,3 @@
-import { readFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import Vue from 'vue'
 import App from '../App.vue'
@@ -602,9 +599,77 @@ describe('Work view', () => {
 		expect(getComputedStyle(details).minHeight).toBe('44px')
 	})
 
-	it('does not build markup from board text', () => {
-		const src = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '../views/Work.vue'), 'utf8')
-		expect(src).not.toMatch(/v-html/i)
+	it('does not build markup from board text', async () => {
+		const markup = '<img id="board-markup" src="x" alt="board markup">'
+		fetchBoard.mockResolvedValue(board({
+			needs_sarge: [{
+				id: 'ask-markup',
+				type: 'ask',
+				question: markup,
+				options: [markup],
+				asked_at: '1:20 PM PT',
+			}],
+			items: [{
+				id: 'markup-card',
+				title: markup,
+				stage: 'building',
+				builder_label: markup,
+				model: 'grok-4.7',
+				branch: markup,
+				why: markup,
+				percent: 10,
+				percent_kind: 'verified',
+				now: markup,
+				verdict: markup,
+				elapsed_s: 60,
+				attempts: [{ kind: 'build', n: 1, status: 'failed', verdict: markup }],
+				checklist: [{ label: markup, state: 'pending' }],
+			}],
+		}))
+		const vm = await mount(Work)
+		expect(vm.$el.querySelector('#board-markup')).toBeNull()
+
+		const ask = vm.$el.querySelector('.nc-tower-work-ask__question')
+		expect(ask).toBeTruthy()
+		expect(ask.textContent).toBe(markup)
+		expect(ask.innerHTML).toContain('&lt;img')
+		expect(ask.querySelector('img')).toBeNull()
+		const option = vm.$el.querySelector('.nc-tower-work-ask__options li')
+		expect(option.textContent.trim()).toBe(markup)
+		expect(option.innerHTML).toContain('&lt;img')
+		expect(option.querySelector('img')).toBeNull()
+
+		const card = [...vm.$el.querySelectorAll('.nc-tower-work-card')].find((el) => {
+			const title = el.querySelector('.nc-tower-work-card__title')
+			return title && title.textContent === markup
+		})
+		expect(card).toBeTruthy()
+		const title = card.querySelector('.nc-tower-work-card__title')
+		expect(title.innerHTML).toContain('&lt;img')
+		expect(title.children).toHaveLength(0)
+		expect(card.querySelector('.nc-tower-work-branch').textContent).toBe(markup)
+		expect(card.querySelector('.nc-tower-work-why').textContent).toBe(markup)
+		expect(card.querySelector('.nc-tower-work-now').textContent).toContain(markup)
+		expect(card.querySelector('.nc-tower-work-verdict').textContent).toBe(markup)
+		expect(card.querySelector('.nc-tower-work-builder-line').textContent).toContain(markup)
+		const bar = card.querySelector('[role="progressbar"]')
+		expect(bar.getAttribute('aria-label')).toBe(`${markup}, 10%`)
+		expect(bar.querySelector('img')).toBeNull()
+		const builderOption = [...vm.$el.querySelectorAll('.nc-tower-work-builder option')].find((el) => {
+			return el.textContent.includes('<img id="board-markup"')
+		})
+		expect(builderOption).toBeTruthy()
+		expect(builderOption.querySelector('img')).toBeNull()
+
+		expect(card.querySelector('.nc-tower-work-check')).toBeNull()
+		card.querySelector('.nc-tower-work-details').click()
+		await Vue.nextTick()
+		const check = card.querySelector('.nc-tower-work-check__label')
+		expect(check.textContent).toBe(markup)
+		expect(check.innerHTML).toContain('&lt;img')
+		expect(card.querySelector('.nc-tower-work-attempts').textContent).toContain(markup)
+		expect(vm.$el.querySelector('#board-markup')).toBeNull()
+		expect(card.querySelector('img')).toBeNull()
 	})
 
 	it('badges the Work tab from the mounted page only', async () => {
