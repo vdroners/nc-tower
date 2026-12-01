@@ -6,7 +6,7 @@ Branch: feat/wb-ft6-home. Push: no.
 Base fast-forwarded from c59331f to b815eac so the line sits on the D1 Home tile and the FT4 `freetierInfo` chips.
 
 - [x] FT6-1 — muted free-lane line on the Home work tile, and the Home tile tests — done — f69a2d6
-- [x] FT6-2 — this progress file — done — this commit
+- [x] FT6-2 — this progress file — done — e3c5fe5
 
 The Home tile keeps the D1 layout. When the board has a `freetier` object, one muted line reads `free lanes N busy · OR X left`. N is `freetierInfo(board).laneBusy` (lanes whose status is building or reviewing). X is `orRemaining`. A missing or non-object `freetier` omits the line, including `freetier: null`, so a zero is not shown as a live reading. A reported zero stays on the line. When `or_remaining` is not a finite number, the line uses an em dash instead of inventing 0.
 
@@ -20,7 +20,7 @@ No compose file, Dockerfile, `.env`, or `info.xml` was edited. Sidecar, collect.
 |---|---|
 | `src/views/Home.vue` | f69a2d6 |
 | `src/__tests__/homeWorkTile.spec.js` | f69a2d6 |
-| `docs/plans/wb-ft6-home.progress.md` | this commit |
+| `docs/plans/wb-ft6-home.progress.md` | e3c5fe5 |
 
 ## Tests
 
