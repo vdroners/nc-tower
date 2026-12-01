@@ -2,12 +2,19 @@
 """
 Work board route strip: one route dict per build route for the Work header.
 
-Pure module: callers pass already-parsed data and `now` (epoch seconds).
+Pure module: callers pass already-parsed data and ``now`` (epoch seconds).
 It never opens files, never reads the clock, never calls subprocesses or
 the network. Run from repo root:
     python3 -m unittest tools/workboard/tests/test_routes.py
+
+A timed reading (cursor pool 24 h, Grok Bot snapshot 6 h, OpenRouter quota
+2 h) older than its window is ``stale: true`` and at least ``warn``.
+``strip_text`` keeps the stale mark on that segment, including crit.
+Slot counts can share the flag when a percent on the same route is stale;
+``reason`` names the old reading. An unread count is ``unknown``, never 0.
 """
 
+import re
 from datetime import datetime, timezone
 
 try:
@@ -15,7 +22,7 @@ try:
 except ImportError:  # pragma: no cover
     ZoneInfo = None  # type: ignore
 
-# Reading freshness windows, in seconds.
+# Reading freshness windows, in seconds. A stamp exactly this old is still fresh.
 CURSOR_POOL_WINDOW = 24 * 3600
 SNAPSHOT_WINDOW = 6 * 3600
 OR_QUOTA_WINDOW = 2 * 3600
@@ -40,6 +47,15 @@ PAID_ROUTES = (
 
 _OPENROUTER_LABEL = "OR"
 
+# English names so the PT label does not follow the process locale.
+_WEEKDAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+_MONTHS = (
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+    "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+)
+
+_NUMERIC = re.compile(r"^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$")
+
 
 def _pacific():
     if ZoneInfo is None:
@@ -53,6 +69,11 @@ def _pacific():
 def _as_float(value):
     if isinstance(value, bool) or value is None:
         return None
+    if isinstance(value, str):
+        text = value.strip()
+        if not text or not _NUMERIC.fullmatch(text):
+            return None
+        value = text
     try:
         number = float(value)
     except (TypeError, ValueError):
@@ -74,40 +95,94 @@ def _now(now):
     return 0.0 if number is None else number
 
 
+def _parse_epoch(value):
+    """Epoch seconds from a number, numeric string, ISO instant, or naive PT wall time.
+
+    Naive strings are America/Los_Angeles. They are not assumed to be UTC.
+    Unreadable values are None. This function does not read the clock.
+    """
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, (int, float)):
+        return _as_float(value)
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if not text:
+        return None
+    if _NUMERIC.fullmatch(text):
+        return _as_float(text)
+    iso = text[:-1] + "+00:00" if text.endswith("Z") else text
+    parsed = None
+    try:
+        parsed = datetime.fromisoformat(iso)
+    except ValueError:
+        parsed = None
+    if parsed is None:
+        for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d"):
+            try:
+                parsed = datetime.strptime(text, fmt)
+                break
+            except ValueError:
+                continue
+    if parsed is None:
+        return None
+    if parsed.tzinfo is None:
+        zone = _pacific()
+        if zone is None:
+            return None
+        parsed = parsed.replace(tzinfo=zone)
+    try:
+        return parsed.timestamp()
+    except (OverflowError, OSError, ValueError):
+        return None
+
+
 def _pt(epoch, with_minutes=False):
     """Format an epoch in Pacific time with an explicit PT label."""
-    zone = _pacific() or timezone.utc
+    zone = _pacific()
+    if zone is None:
+        return "PT zone unavailable"
     try:
         dt = datetime.fromtimestamp(epoch, zone)
     except (OverflowError, OSError, ValueError):
         return "unknown PT"
+    weekday = _WEEKDAYS[dt.weekday()]
+    month = _MONTHS[dt.month - 1]
     hour12 = dt.hour % 12 or 12
     ampm = "AM" if dt.hour < 12 else "PM"
     if with_minutes:
         return "%s %d %s %d:%02d %s PT" % (
-            dt.strftime("%a"), dt.day, dt.strftime("%b"),
-            hour12, dt.minute, ampm,
+            weekday, dt.day, month, hour12, dt.minute, ampm,
         )
-    return "%s %d %s %d %s PT" % (
-        dt.strftime("%a"), dt.day, dt.strftime("%b"), hour12, ampm,
-    )
+    return "%s %d %s %d %s PT" % (weekday, dt.day, month, hour12, ampm)
 
 
 def _stale(as_of_epoch, now, window):
-    """True when the reading is older than its window. Missing -> True."""
-    stamp = _as_float(as_of_epoch)
+    """True when the reading is older than its window. Missing or unreadable -> True."""
+    stamp = _parse_epoch(as_of_epoch)
     if stamp is None:
         return True
     return (now - stamp) > window
 
 
 def _reading_text(as_of, stale):
-    """as-of text for a reading; a missing stamp is never filled with `now`."""
-    stamp = _as_float(as_of)
+    """As-of text for a reading. A missing stamp is never filled with ``now``."""
+    stamp = _parse_epoch(as_of)
     if stamp is None:
         return "as of unknown age (stale)"
     tail = " (stale)" if stale else ""
     return "as of %s%s" % (_pt(stamp), tail)
+
+
+def _join_reason(reason, extra):
+    if not extra:
+        return reason
+    if not reason:
+        return extra
+    if extra in reason:
+        return reason
+    return "%s; %s" % (reason, extra)
 
 
 def _slots(slots, key):
@@ -130,11 +205,33 @@ def _slot_texts(slot):
     return used_text, limit_text
 
 
+def _freshness(as_of, now, window):
+    stale = _stale(as_of, now, window)
+    return stale, _reading_text(as_of, stale)
+
+
+def _apply_pct(texts, pct, cap_pct, as_of, now, window):
+    """Attach one percent reading.
+
+    Slot counts already in ``texts`` stay. The percent fills texts only when
+    those counts are absent. Freshness always applies: a stale percent warns
+    the route even when the displayed counts came from slots.
+    Returns (texts, stale, as_of_text, from_pct).
+    """
+    stale, as_of_text = _freshness(as_of, now, window)
+    from_pct = False
+    if pct is not None and texts is None:
+        limit = "unknown" if cap_pct is None else "%g%% cap" % cap_pct
+        texts = ("%g%%" % pct, limit)
+        from_pct = True
+    return texts, stale, as_of_text, from_pct
+
+
 def _cost(cli_cost, key):
     """(cost_text, runs_today) for one cli_cost entry, labelled CLI-reported.
 
-    `runs_today` is None when no entry was read, so callers never show a
-    fabricated 0 run count (T-a).
+    ``runs_today`` is None when no entry was read, so callers never show a
+    fabricated 0 run count (T-a). A stored 0 is a real zero and is kept.
     """
     if not isinstance(cli_cost, dict):
         return "", None
@@ -143,7 +240,7 @@ def _cost(cli_cost, key):
         return "", None
     today = _as_float(entry.get("today"))
     week = _as_float(entry.get("week"))
-    runs = _as_int(entry.get("runs_today"))
+    runs = _as_int(entry.get("runs_today")) if "runs_today" in entry else None
     parts = ["CLI-reported"]
     if today is not None:
         parts.append("$%.2f today" % today)
@@ -157,8 +254,7 @@ def _cost(cli_cost, key):
 
 
 def _paid_route(route_id, label, slots_key, cost_key, inp, now):
-    slots = inp.get("slots")
-    slot = _slots(slots, slots_key)
+    slot = _slots(inp.get("slots"), slots_key)
     texts = _slot_texts(slot)
     state = "ok"
     reason = ""
@@ -166,47 +262,58 @@ def _paid_route(route_id, label, slots_key, cost_key, inp, now):
     as_of_text = ""
 
     if route_id == "claude":
-        paused_until = _as_float(inp.get("claude_paused_until"))
-        if paused_until is not None and paused_until > now:
-            state = "paused"
-            reason = "paused until %s" % _pt(paused_until, with_minutes=True)
+        if "claude_paused_until" in inp and inp.get("claude_paused_until") is not None:
+            paused_until = _parse_epoch(inp.get("claude_paused_until"))
+            if paused_until is None:
+                # Present but unreadable: do not treat that as "not paused".
+                state = "unknown"
+                reason = "paused-until unreadable"
+            elif paused_until > now:
+                state = "paused"
+                reason = "paused until %s" % _pt(paused_until, with_minutes=True)
     elif route_id == "supergrok":
         snapshot = inp.get("snapshot")
         if isinstance(snapshot, dict):
             pct = _as_float(snapshot.get("supergrok_pct"))
-            as_of = snapshot.get("as_of_epoch")
             if pct is not None:
-                if texts is None:
-                    texts = ("%g%%" % pct, "unknown")
-                if _stale(as_of, now, SNAPSHOT_WINDOW):
-                    stale = True
-                as_of_text = _reading_text(as_of, stale)
+                texts, stale, as_of_text, _from_pct = _apply_pct(
+                    texts, pct, None, snapshot.get("as_of_epoch"), now, SNAPSHOT_WINDOW,
+                )
     elif route_id == "cursor":
+        # Pool is the hand-typed cursor percent (24 h). The snapshot percent
+        # (6 h) is the fallback when the pool has no percent. Slot counts,
+        # when present, stay in used/limit; a stale percent still warns.
         pool = inp.get("cursor_pool")
-        if isinstance(pool, dict):
-            pct = _as_float(pool.get("pct"))
-            cap_pct = _as_float(pool.get("cap_pct"))
-            as_of = pool.get("as_of_epoch")
-            if pct is not None and texts is None:
-                limit = "unknown" if cap_pct is None else "%g%% cap" % cap_pct
-                texts = ("%g%%" % pct, limit)
-            # No `as_of is not None` guard: a reading with no timestamp is
-            # never silently fresh (T-a/E14).
-            if _stale(as_of, now, CURSOR_POOL_WINDOW):
-                stale = True
-            as_of_text = _reading_text(as_of, stale)
+        pool = pool if isinstance(pool, dict) else None
+        snapshot = inp.get("snapshot")
+        snapshot = snapshot if isinstance(snapshot, dict) else None
+        pool_pct = _as_float(pool.get("pct")) if pool else None
+        pool_reading = pool is not None and ("pct" in pool or "as_of_epoch" in pool)
+        snap_pct = _as_float(snapshot.get("cursor_pct")) if snapshot else None
+        if pool_reading and pool_pct is not None:
+            texts, stale, as_of_text, _from_pct = _apply_pct(
+                texts, pool_pct, _as_float(pool.get("cap_pct")),
+                pool.get("as_of_epoch"), now, CURSOR_POOL_WINDOW,
+            )
+        elif snap_pct is not None:
+            texts, stale, as_of_text, _from_pct = _apply_pct(
+                texts, snap_pct, None, snapshot.get("as_of_epoch"), now, SNAPSHOT_WINDOW,
+            )
+            if pool_reading:
+                reason = "cursor pool pct unreadable; using snapshot"
+        elif pool_reading:
+            stale = True
+            as_of_text = _reading_text(pool.get("as_of_epoch"), True)
+            reason = "cursor pool reading incomplete"
 
-    if texts is None and route_id != "claude":
+    if texts is None and state != "paused":
         state = "unknown"
         reason = reason or "no slot or reading data"
-    elif texts is None and not reason:
-        state = "unknown"
-        reason = "no slot or reading data"
 
-    if stale and state not in ("paused", "unknown"):
+    if stale and state == "ok":
         state = "warn"
-    if stale and not reason:
-        reason = "reading older than its window"
+    if stale:
+        reason = _join_reason(reason, "reading older than its window")
 
     used_text, limit_text = texts if texts else ("unknown", "unknown")
     cost_text, runs_today = _cost(inp.get("cli_cost"), cost_key)
@@ -225,13 +332,32 @@ def _paid_route(route_id, label, slots_key, cost_key, inp, now):
     }
 
 
+def _lane_enabled(lane):
+    """True, False, or None when the flag was not a boolean we read."""
+    if "enabled" not in lane:
+        return None
+    flag = lane.get("enabled")
+    if flag is True:
+        return True
+    if flag is False:
+        return False
+    return None
+
+
 def _free_route(provider, inp, now):
     label = _OPENROUTER_LABEL if provider == "openrouter" else provider.capitalize()
     lanes = inp.get("lanes")
     lane_list = lanes if isinstance(lanes, list) else []
     mine = [ln for ln in lane_list
             if isinstance(ln, dict) and ln.get("provider") == provider]
-    enabled = [ln for ln in mine if ln.get("enabled", True)]
+    enabled_n = 0
+    enabled_unknown = 0
+    for ln in mine:
+        flag = _lane_enabled(ln)
+        if flag is True:
+            enabled_n += 1
+        elif flag is None:
+            enabled_unknown += 1
 
     lane_day = inp.get("lane_day")
     lane_day = lane_day if isinstance(lane_day, dict) else None
@@ -264,7 +390,9 @@ def _free_route(provider, inp, now):
 
     cooldowns = inp.get("cooldowns")
     cooldowns = cooldowns if isinstance(cooldowns, dict) else {}
-    cool = _as_int(cooldowns.get(provider)) or 0
+    cool = _as_int(cooldowns.get(provider))
+    if cool is None or cool < 0:
+        cool = 0
 
     state = "ok"
     reasons = []
@@ -275,7 +403,12 @@ def _free_route(provider, inp, now):
         state = "unknown"
         reasons.append("no lanes for provider")
     else:
-        reasons.append("%d/%d lanes enabled" % (len(enabled), len(mine)))
+        if enabled_unknown:
+            reasons.append(
+                "enabled unknown for %d/%d lanes" % (enabled_unknown, len(mine))
+            )
+        else:
+            reasons.append("%d/%d lanes enabled" % (enabled_n, len(mine)))
         if day_cap is not None:
             reasons.append("day cap %d" % day_cap)
         if max_concurrent is not None:
@@ -287,28 +420,37 @@ def _free_route(provider, inp, now):
 
     used_text = "unknown"
     limit_text = "unknown"
+    counts_unread = False
+    counts_partial = False
     if mine:
         if day_cap is not None:
             limit_text = str(day_cap)
             if counted == 0:
                 # No builds-today counts were read: never claim 0 (T-a).
                 used_text = "unknown"
+                counts_unread = True
                 reasons.append("no builds-today counts read")
             else:
                 used_text = "%d/%d" % (used, day_cap)
                 if counted < len(mine):
+                    counts_partial = True
                     reasons.append("counts for %d/%d lanes" % (counted, len(mine)))
+                # Known lanes already at the cap cannot be pulled back under it
+                # by an unread lane, so a partial total still reaches crit.
                 if used >= day_cap:
                     state = "crit" if state != "unknown" else state
                     reasons.append("day cap reached")
         elif counted == 0:
             used_text = "unknown"
+            counts_unread = True
             reasons.append("no builds-today counts read")
         else:
             used_text = "%d today" % used
             if counted < len(mine):
+                counts_partial = True
                 reasons.append("counts for %d/%d lanes" % (counted, len(mine)))
 
+    figure_from_quota = False
     if provider == "openrouter":
         or_quota = inp.get("or_quota")
         floor = _as_int(prov.get("daily_floor"))
@@ -323,7 +465,11 @@ def _free_route(provider, inp, now):
             elif limit is None:
                 quota_missing = True
                 reasons.append("quota reading incomplete: no limit")
-            if remaining is not None and limit is not None:
+            elif remaining < 0:
+                quota_missing = True
+                reasons.append("quota reading incomplete: remaining unreadable")
+            if remaining is not None and limit is not None and remaining >= 0:
+                figure_from_quota = True
                 used_text = "%d/%d left" % (remaining, limit)
                 limit_text = str(limit)
                 if _stale(at, now, OR_QUOTA_WINDOW):
@@ -344,9 +490,18 @@ def _free_route(provider, inp, now):
             if state == "ok":
                 state = "unknown"
 
-    if stale and state not in ("unknown",):
-        if state == "ok":
+    # Lane totals are the figure only when quota did not replace them.
+    # An unread total must not stay "ok" (E15). OpenRouter without a quota
+    # reading stays unknown above, even if lane counts exist.
+    if not figure_from_quota:
+        if counts_unread and state == "ok":
+            state = "unknown"
+        elif counts_partial and state == "ok":
             state = "warn"
+
+    if stale and state == "ok":
+        state = "warn"
+    if stale:
         reasons.append("reading older than its window")
 
     cost_text, runs_today = _cost(inp.get("cli_cost"), provider)
@@ -385,15 +540,18 @@ def _segment(route):
     if state == "paused":
         return "%s paused" % label
     if state == "unknown":
-        return "%s unknown" % label
+        # Unknown wins over a bare number. Stale still has to stay visible.
+        text = "%s unknown" % label
+        if route.get("stale"):
+            text += " [stale]"
+        return text
     used_seg = used
     if (
         route.get("kind") == "paid"
         and isinstance(used, str) and used.isdigit()
         and isinstance(limit, str) and limit.isdigit()
     ):
-        # 'SuperGrok 3/20' per the strip contract; free routes already fold
-        # their limit into used_text ('800/1000 left').
+        # 'SuperGrok 3/20'. Free routes already fold their limit into used_text.
         used_seg = "%s/%s" % (used, limit)
     text = "%s %s" % (label, used_seg) if used_seg else label
     marks = []
@@ -402,9 +560,9 @@ def _segment(route):
     elif state == "warn":
         marks.append("warn")
     if route.get("stale"):
+        # A stale figure is never an unqualified current value (E14/E17).
         marks.append("stale")
     if marks:
-        # Warnings stay visible on the phone line (E17).
         text += " [%s]" % "/".join(marks)
     return text
 
