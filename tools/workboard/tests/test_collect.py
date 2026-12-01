@@ -5,6 +5,7 @@ import io
 import json
 import os
 import stat
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -334,6 +335,67 @@ class CollectorTest(unittest.TestCase):
             board = collect.collect_board(self.config(), now=self.now)
         item = next(row for row in board["items"] if row["id"] == "rq-item")
         self.assertEqual(item["stage"], "building")
+
+    def test_building_eta_uses_verified_commit_times(self):
+        repo = self.root / "repo"
+        repo.mkdir()
+        subprocess.run(["git", "init", "-b", "main", str(repo)], check=True, capture_output=True, text=True)
+        subprocess.run(["git", "-C", str(repo), "config", "user.email", "t@example.com"], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(repo), "config", "user.name", "Test"], check=True, capture_output=True)
+
+        def commit(name, epoch):
+            (repo / name).write_text(name + "\n")
+            env = os.environ.copy()
+            stamp = "@%d" % int(epoch)
+            env["GIT_AUTHOR_DATE"] = stamp
+            env["GIT_COMMITTER_DATE"] = stamp
+            subprocess.run(["git", "-C", str(repo), "add", name], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(repo), "commit", "-m", name], check=True, capture_output=True, env=env)
+            return subprocess.run(
+                ["git", "-C", str(repo), "rev-parse", "HEAD"],
+                check=True, capture_output=True, text=True,
+            ).stdout.strip()
+
+        first = commit("a.txt", self.now - 3600)
+        second = commit("b.txt", self.now - 60)
+        log = self.home / "claw-jobs" / "eta.log"
+        log.parent.mkdir(parents=True)
+        log.write_text("working\n")
+        (self.jobs / ".lock").write_text("4242\n")
+        (self.jobs / ".lock.name").write_text("grok:eta-item\n")
+        runs = self.jobs / "runs"
+        runs.mkdir()
+        (runs / "run-eta.json").write_text(json.dumps({
+            "run_id": "run-eta",
+            "item": "eta-item",
+            "kind": "build",
+            "builder": "grok",
+            "status": "running",
+            "worktree": str(repo),
+            "branch": "main",
+            "started_at": self.now - 7200,
+            "log": str(log),
+            "checklist": {"rows": [
+                {"label": "S1", "state": "done", "commit": first},
+                {"label": "S2", "state": "done", "commit": second},
+                {"label": "S3", "state": "pending"},
+            ]},
+        }))
+        (runs / "run-gate.json").write_text(json.dumps({
+            "run_id": "run-gate",
+            "item": "older-gate",
+            "kind": "gate",
+            "builder": "grok",
+            "status": "ok",
+            "started_at": self.now - 1200,
+            "ended_at": self.now - 600,
+        }))
+        with mock.patch.object(collect.locks, "pid_alive", return_value=True):
+            board = collect.collect_board(self.config(), now=self.now)
+        item = next(row for row in board["items"] if row["id"] == "eta-item")
+        self.assertEqual(item["stage"], "building")
+        self.assertIn("min to built", item["queue"])
+        self.assertIn("then ~10 min gate", item["queue"])
 
     def test_gate_name_is_not_building(self):
         with mock.patch.object(collect.locks, "pid_alive", return_value=True):

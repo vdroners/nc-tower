@@ -614,7 +614,99 @@ def _item_version(stage_info, facts):
     return None
 
 
-def _make_item(name, facts, records, config, cache, now, ledger_costs):
+def _commit_epoch(worktree, commit):
+    """Committer epoch for one verified checklist hash. None when git cannot say."""
+    if not isinstance(commit, str) or not progress.FULL_COMMIT_RE.fullmatch(commit):
+        return None
+    if not isinstance(worktree, str) or not worktree or _blocked(worktree):
+        return None
+    if not Path(worktree).is_dir():
+        return None
+    try:
+        result = subprocess.run(
+            ["git", "-C", worktree, "log", "-1", "--format=%ct", commit],
+            timeout=2,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if result.returncode != 0:
+        return None
+    text = (result.stdout or "").strip()
+    try:
+        epoch = int(text)
+    except ValueError:
+        return None
+    if epoch < 0:
+        return None
+    return float(epoch)
+
+
+def _verified_commit_times(rows, worktree, is_ancestor):
+    """Epochs for done checklist rows whose commit is on the branch."""
+    times = []
+    if not isinstance(rows, list) or not isinstance(worktree, str):
+        return times
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        if row.get("state") not in ("done", "verified") and row.get("done") is not True:
+            continue
+        commit = row.get("commit")
+        if not isinstance(commit, str) or not commit:
+            continue
+        try:
+            on_branch = bool(is_ancestor(commit)) if is_ancestor is not None else False
+        except Exception:
+            on_branch = False
+        if not on_branch:
+            continue
+        epoch = _commit_epoch(worktree, commit)
+        if epoch is not None:
+            times.append(epoch)
+    return times
+
+
+def _eta_history(config, cache, now):
+    """Gate and merge-test durations from run records in the last 30 days."""
+    directory = config.jobs_dir / "runs"
+    try:
+        paths = []
+        for path in directory.glob("*.json"):
+            try:
+                if now - path.stat().st_mtime <= 30 * DAY_S:
+                    paths.append(path)
+            except OSError:
+                continue
+    except OSError:
+        return []
+    history = []
+    for path in sorted(paths, key=lambda item: item.name)[:1000]:
+        record = _read_json(path, cache)
+        if not isinstance(record, dict):
+            continue
+        kind = record.get("kind")
+        if kind not in ("gate", "merge_test"):
+            continue
+        started = _epoch(record.get("started_at"))
+        ended = _epoch(record.get("ended_at"))
+        builder = _builder_id(record.get("builder"))
+        if started is None or ended is None or not builder:
+            continue
+        if ended <= started or ended > now or ended < now - 30 * DAY_S:
+            continue
+        history.append({
+            "builder": builder,
+            "stage": kind,
+            "started_at": started,
+            "ended_at": ended,
+        })
+    return history
+
+
+def _make_item(name, facts, records, config, cache, now, ledger_costs, history=None):
     done = facts.get("done") or {}
     slot = facts.get("slot") or {}
     queue_row = facts.get("queue_row") or {}
@@ -709,17 +801,19 @@ def _make_item(name, facts, records, config, cache, now, ledger_costs):
     ended = _epoch(record.get("ended_at")) or (_done_epoch(done) if not running and not queued else None)
     position = facts.get("queue_position")
     remaining_rows = sum(not row["done"] for row in pct_rows) if pct_rows else None
+    verified_times = _verified_commit_times(rows, worktree if can_git else None, ancestor if can_git else None)
     eta_line = eta.eta_text({"state": stage_info["stage"], "builder": builder,
                              "stalled": stage_info["stage"] == "stalled",
                              "backoff": stage_info.get("detail") == "waiting (rate limit)",
-                             "jobs_ahead": max(0, (position or 1) - 1), "verified_times": [],
+                             "jobs_ahead": max(0, (position or 1) - 1),
+                             "verified_times": verified_times,
                              "remaining_rows": remaining_rows,
-                             "attempt_started_at": started}, [], now)
+                             "attempt_started_at": started}, history or [], now)
     if position:
         queue_text = "#%d" % position
     else:
         queue_text = None
-    if stage_info["stage"] == "queued" and isinstance(eta_line, str) and eta_line:
+    if isinstance(eta_line, str) and eta_line and stage_info["stage"] in ("queued", "building"):
         queue_text = "%s · %s" % (queue_text, eta_line) if queue_text else eta_line
     attempts = []
     for rec in ordered:
@@ -1131,6 +1225,7 @@ def collect_board(config=None, now=None):
         if name:
             facts.setdefault(name, {}).setdefault("records", []).append(record)
     ledger_rows, costs, ledger_summary = _ledger(config, cache, now)
+    history = _eta_history(config, cache, now)
     acks = _read_acks(config)
     grouped = {}
     for name, fact in facts.items():
@@ -1140,7 +1235,7 @@ def collect_board(config=None, now=None):
         name, fact = max(group, key=lambda pair: (bool(pair[1].get("running")), bool(pair[1].get("queue_state")),
                                                   _done_epoch(pair[1].get("done")) or 0))
         group_records = [rec for _, entry in group for rec in entry.get("records", [])]
-        item = _make_item(name, fact, group_records, config, cache, now, costs)
+        item = _make_item(name, fact, group_records, config, cache, now, costs, history)
         if item["_active"] or item["problem"] or item["_ended"] is None or item["_ended"] >= now - DAY_S:
             item.pop("_ended", None)
             item.pop("_active", None)
