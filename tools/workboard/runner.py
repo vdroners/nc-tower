@@ -24,6 +24,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
+import stage
+
 DEFAULT_COMMANDS_DIR = "/media/4TB/ops/workboard/commands"
 DEFAULT_BOARD_PATH = "/media/4TB/ops/state/workboard.json"
 DEFAULT_ARMED_SCRIPT = "/media/4TB/nc-gcs/scripts/assert-safe-to-rebuild.sh"
@@ -509,7 +511,24 @@ def _do_grade(cfg: Config, record: dict[str, Any], _board: dict[str, Any]) -> di
     return {"item": item, "grade": grade}
 
 
-def _do_ack(cfg: Config, record: dict[str, Any], _board: dict[str, Any]) -> dict[str, Any]:
+def _attempt_token(item: dict[str, Any]) -> str:
+    """Same token collect._attempt_token writes. A new run is a new problem."""
+    attempts = item.get("attempts")
+    if not isinstance(attempts, list) or not attempts:
+        return ""
+    last = attempts[-1]
+    if not isinstance(last, dict):
+        return ""
+    run_id = last.get("run_id")
+    if isinstance(run_id, str) and run_id.strip():
+        return run_id.strip()[:200]
+    n = last.get("n")
+    started = last.get("started_at") if isinstance(last.get("started_at"), str) else ""
+    n_text = "" if n is None else str(n)
+    return (n_text + "@" + started)[:200]
+
+
+def _do_ack(cfg: Config, record: dict[str, Any], board: dict[str, Any]) -> dict[str, Any]:
     item = record["args"]["item"]
     current: dict[str, Any] = {"acks": {}}
     if cfg.acks_path.is_file():
@@ -519,11 +538,17 @@ def _do_ack(cfg: Config, record: dict[str, Any], _board: dict[str, Any]) -> dict
                 current = loaded
         except (OSError, json.JSONDecodeError, UnicodeError):
             current = {"acks": {}}
+    row = _by_id(_dicts(board, "items")).get(item, {})
+    stage = row.get("stage") if isinstance(row.get("stage"), str) else ""
+    problem = row.get("problem") if isinstance(row.get("problem"), str) else ""
     acks = current.setdefault("acks", {})
     acks[item] = {
         "user": record["user"],
         "at": _iso(_now(cfg)),
         "note": record.get("note") if isinstance(record.get("note"), str) else "",
+        "stage": stage[:80],
+        "problem": problem[:80],
+        "attempt": _attempt_token(row),
     }
     _atomic_json(cfg.acks_path, current)
     return {"item": item}
@@ -843,14 +868,15 @@ def _verdict_ok(path: Path) -> bool:
 def _merged_on_file(cfg: Config, item: str, board: dict[str, Any]) -> bool:
     if not cfg.merged_dir.is_dir():
         return False
-    names = {path.name for path in cfg.merged_dir.iterdir() if path.is_file()}
-    if f"{item}.merged" in names:
-        return True
+    try:
+        names = {path.name for path in cfg.merged_dir.iterdir() if path.is_file()}
+    except OSError:
+        return False
     item_row = _by_id(_dicts(board, "items")).get(item, {})
     branch = item_row.get("branch")
-    if isinstance(branch, str) and branch and "/" not in item:
-        safe = branch.replace("/", "-")
-        if f"{safe}.merged" in names or f"{Path(branch).name}.merged" in names:
+    for value in (item, branch if isinstance(branch, str) else None):
+        filename = stage.merged_filename(value) if isinstance(value, str) else None
+        if filename and filename in names:
             return True
     return False
 

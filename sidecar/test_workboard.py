@@ -107,6 +107,61 @@ class TestWorkboard(unittest.TestCase):
         self.assertIn("[MASKED]", item["checklist"][1]["commit"])
         self.assertNotIn("secret_field", item["attempts"][0])
 
+    def test_queue_rows_keep_id_title_state_only(self):
+        payload = {
+            "schema": 1,
+            "generated_at": "2026-11-29T12:00:00Z",
+            "queues": [
+                {
+                    "id": "fu",
+                    "paused": False,
+                    "remaining": 1,
+                    "first": "Synthetic queued item",
+                    "extra": "drop",
+                    "rows": [
+                        {
+                            "id": "running-demo",
+                            "title": "Live row",
+                            "state": "STARTED",
+                            "prompt": "drop-me",
+                        },
+                        {
+                            "id": "waiting-demo",
+                            "title": "Synthetic queued item",
+                            "state": "held",
+                            "note": "drop-me",
+                        },
+                        {"title": "no id"},
+                        "not-a-row",
+                    ],
+                }
+            ],
+        }
+        cleaned = sanitize_workboard(payload)
+        queue = cleaned["queues"][0]
+        self.assertNotIn("extra", queue)
+        self.assertEqual(queue["first"], "Synthetic queued item")
+        self.assertEqual(
+            queue["rows"],
+            [
+                {"id": "running-demo", "title": "Live row", "state": "STARTED"},
+                {"id": "waiting-demo", "title": "Synthetic queued item", "state": "held"},
+            ],
+        )
+
+    def test_item_version_passes_sanitizer(self):
+        payload = {
+            "schema": 1,
+            "generated_at": "2026-11-29T12:00:00Z",
+            "items": [
+                {"id": "job-1", "version": "1.2.3", "deploy_note": "drop"},
+            ],
+        }
+        cleaned = sanitize_workboard(payload)
+        item = cleaned["items"][0]
+        self.assertEqual(item["version"], "1.2.3")
+        self.assertNotIn("deploy_note", item)
+
     def test_stale_flag(self):
         from datetime import datetime, timezone, timedelta
 

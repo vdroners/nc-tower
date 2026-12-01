@@ -318,6 +318,20 @@ def _sanitize_slots(obj: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def _sanitize_queue_row(obj: dict[str, Any]) -> dict[str, Any] | None:
+    """Waiting-row view: id, title, and state. Every other key is dropped."""
+    out: dict[str, Any] = {}
+    for key in ("id", "title", "state"):
+        if key not in obj:
+            continue
+        value = _sanitize_str(obj[key], key)
+        if value is not None and value.strip():
+            out[key] = value
+    if "id" not in out:
+        return None
+    return out
+
+
 def _sanitize_queue(obj: dict[str, Any]) -> dict[str, Any]:
     out = {}
     # id: str
@@ -345,6 +359,21 @@ def _sanitize_queue(obj: dict[str, Any]) -> dict[str, Any]:
         v = _sanitize_nullable_bool(obj["runner_alive"])
         if v is not _DROP:
             out["runner_alive"] = v
+    # first: title or id of the first waiting row
+    if "first" in obj:
+        v = _sanitize_nullable_str(obj["first"], "first")
+        if v is not _DROP:
+            out["first"] = v
+    # rows: waiting rows (id, title, state). STARTED stays so the UI will not move it.
+    if "rows" in obj and isinstance(obj["rows"], list):
+        rows = []
+        for row in obj["rows"][:500]:
+            if not isinstance(row, dict):
+                continue
+            cleaned = _sanitize_queue_row(row)
+            if cleaned is not None:
+                rows.append(cleaned)
+        out["rows"] = rows
     return out
 
 
@@ -389,7 +418,7 @@ def _sanitize_item(obj: dict[str, Any]) -> dict[str, Any]:
     for key in (
         "id", "builder", "builder_label", "model", "provider", "branch", "stage",
         "problem", "reason", "percent_kind", "now", "started_at", "queue",
-        "verdict", "title", "why", "run_id", "usage"
+        "verdict", "title", "why", "run_id", "usage", "version"
     ):
         if key in obj:
             v = _sanitize_nullable_str(obj[key], key)

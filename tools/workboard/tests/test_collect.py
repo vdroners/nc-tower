@@ -5,6 +5,7 @@ import io
 import json
 import os
 import stat
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -82,6 +83,16 @@ class CollectorTest(unittest.TestCase):
         self.assertTrue(any(item["stage"] == "orphaned" for item in board["items"]))
         self.assertTrue(any(item["stage"] == "held" for item in board["items"]))
         self.assertEqual(board["queues"][0]["remaining"], 1)
+        queue_rows = board["queues"][0]["rows"]
+        self.assertIsInstance(queue_rows, list)
+        by_id = {row["id"]: row for row in queue_rows}
+        self.assertEqual(set(by_id["waiting-demo"]), {"id", "title", "state"})
+        self.assertEqual(by_id["waiting-demo"]["title"], "Synthetic queued item")
+        self.assertEqual(by_id["waiting-demo"]["state"], "held")
+        self.assertEqual(by_id["running-demo"]["state"], "STARTED")
+        reorderable = [row["id"] for row in queue_rows if str(row["state"]).upper() != "STARTED"]
+        self.assertEqual(reorderable, ["waiting-demo"])
+        self.assertEqual(board["queues"][0]["first"], "Synthetic queued item")
         self.assertTrue(stage_for.called)
         self.assertTrue(percent_for.called)
         self.assertLessEqual(log.stat().st_size, collect.TAIL_BYTES)
@@ -153,6 +164,118 @@ class CollectorTest(unittest.TestCase):
         self.assertNotIn("_ended", json.dumps(written))
         self.assertNotIn("_active", json.dumps(written))
 
+    def _deploy_record(self, item, deployed, live, marker=None):
+        runs = self.jobs / "runs"
+        runs.mkdir(exist_ok=True)
+        record = {
+            "run_id": "run-" + item,
+            "item": item,
+            "kind": "review",
+            "builder": "grok",
+            "status": "ok",
+            "started_at": "2026-11-30T22:30:00+00:00",
+            "ended_at": "2026-11-30T22:50:00+00:00",
+            "commits_on_branch": 2,
+            "deployed_version": deployed,
+            "live_version": live,
+        }
+        if marker is not None:
+            record["stage_marker"] = marker
+        (runs / ("run-" + item + ".json")).write_text(json.dumps(record))
+
+    def test_deployed_stage_emits_version(self):
+        self._deploy_record("deploy-item", "1.2.3", "1.2.3", "deployed 1.2.3")
+        board = collect.collect_board(self.config(), now=self.now)
+        item = next(row for row in board["items"] if row["id"] == "deploy-item")
+        self.assertEqual(item["stage"], "deployed")
+        self.assertEqual(item["version"], "1.2.3")
+
+    def test_deploy_marker_emits_version_before_live_catches_up(self):
+        self._deploy_record("marker-item", "2.0.0", "1.9.0", "deployed 2.0.0")
+        board = collect.collect_board(self.config(), now=self.now)
+        item = next(row for row in board["items"] if row["id"] == "marker-item")
+        self.assertNotEqual(item["stage"], "deployed")
+        self.assertEqual(item["version"], "2.0.0")
+
+    def test_marker_text_version_and_no_invented_version(self):
+        self._deploy_record("text-item", "soon", "soon", "deployed 3.4.5")
+        self.fixture()
+        board = collect.collect_board(self.config(), now=self.now)
+        text_item = next(row for row in board["items"] if row["id"] == "text-item")
+        self.assertEqual(text_item["version"], "3.4.5")
+        demo = next(row for row in board["items"] if row["id"] == "demo")
+        self.assertNotIn("version", demo)
+
+    def test_ack_hides_problem_until_attempt_or_stage_changes(self):
+        self.fixture(status="failed")
+        first = collect.collect_board(self.config(), now=self.now)
+        demo = next(row for row in first["items"] if row["id"] == "demo")
+        self.assertEqual(demo["problem"], "failed")
+        ack = {
+            "user": "sarge",
+            "at": "2026-11-30T22:00:00+00:00",
+            "note": "",
+            "stage": demo["stage"],
+            "attempt": collect._attempt_token(demo),
+        }
+        (self.jobs / "workboard-acks.json").write_text(json.dumps({"acks": {"demo": ack}}))
+        hidden = collect.collect_board(self.config(), now=self.now)
+        self.assertNotIn("demo", {row["id"] for row in hidden["items"]})
+
+        runs = self.jobs / "runs"
+        runs.mkdir()
+        (runs / "run-new.json").write_text(json.dumps({
+            "run_id": "run-new",
+            "item": "demo-kimi-a2",
+            "kind": "build",
+            "builder": "openclaw",
+            "status": "failed",
+            "started_at": "2026-11-30T23:00:00+00:00",
+            "ended_at": "2026-11-30T23:10:00+00:00",
+            "commits_on_branch": 1,
+        }))
+        again = collect.collect_board(self.config(), now=self.now)
+        demo_again = next(row for row in again["items"] if row["id"] == "demo")
+        self.assertEqual(demo_again["problem"], "failed")
+
+        ack["stage"] = "stalled"
+        ack["attempt"] = collect._attempt_token(demo_again)
+        (self.jobs / "workboard-acks.json").write_text(json.dumps({"acks": {"demo": ack}}))
+        restaged = collect.collect_board(self.config(), now=self.now)
+        self.assertIn("demo", {row["id"] for row in restaged["items"]})
+
+    def test_legacy_ack_hides_until_a_newer_attempt(self):
+        self.fixture(status="failed")
+        (self.jobs / "workboard-acks.json").write_text(json.dumps({
+            "acks": {"demo": {"user": "sarge", "at": "2099-01-01T00:00:00+00:00", "note": ""}}
+        }))
+        hidden = collect.collect_board(self.config(), now=self.now)
+        self.assertNotIn("demo", {row["id"] for row in hidden["items"]})
+        (self.jobs / "workboard-acks.json").write_text(json.dumps({
+            "acks": {"demo": {"user": "sarge", "at": "2000-01-01T00:00:00+00:00", "note": ""}}
+        }))
+        shown = collect.collect_board(self.config(), now=self.now)
+        demo = next(row for row in shown["items"] if row["id"] == "demo")
+        self.assertEqual(demo["problem"], "failed")
+
+    def test_ack_does_not_drop_a_non_problem(self):
+        self.fixture(status="ok")
+        first = collect.collect_board(self.config(), now=self.now)
+        demo = next(row for row in first["items"] if row["id"] == "demo")
+        self.assertFalse(demo.get("problem"))
+        self.assertNotIn(demo["stage"], ("failed", "fix_needed", "stalled", "orphaned"))
+        (self.jobs / "workboard-acks.json").write_text(json.dumps({
+            "acks": {"demo": {
+                "user": "sarge",
+                "at": "2099-01-01T00:00:00+00:00",
+                "note": "",
+                "stage": demo["stage"],
+                "attempt": collect._attempt_token(demo),
+            }}
+        }))
+        board = collect.collect_board(self.config(), now=self.now)
+        self.assertIn("demo", {row["id"] for row in board["items"]})
+
     def test_stale_started_loses_to_done_log(self):
         stamp = "2026-11-30 14:50:00"
         log = self.home / "claw-jobs" / "stale.log"
@@ -168,6 +291,194 @@ class CollectorTest(unittest.TestCase):
         item = next(row for row in board["items"] if row["id"] == "stale-item")
         self.assertEqual(item["stage"], "verifying")
         self.assertNotEqual(item["stage"], "building")
+
+    def test_started_without_status_is_not_running(self):
+        self.assertTrue(collect._terminal_status(None))
+        self.assertTrue(collect._terminal_status("ok"))
+        self.assertFalse(collect._terminal_status("requeued"))
+        stamp = "2026-11-30 14:50:00"
+        log = self.home / "claw-jobs" / "cursor-done.log"
+        log.parent.mkdir(parents=True)
+        log.write_text("finished\n")
+        (self.jobs / "done.log").write_text("%s cursor nostatus-item %s\n" % (stamp, log))
+        queue = self.jobs / "queue"
+        queue.mkdir()
+        (queue / "q.state.json").write_text(json.dumps({
+            "id": "q", "rows": [{"id": "nostatus-item", "state": "STARTED"}]}))
+        board = collect.collect_board(self.config(), now=self.now)
+        item = next(row for row in board["items"] if row["id"] == "nostatus-item")
+        self.assertNotEqual(item["stage"], "building")
+        self.assertNotEqual(item["stage"], "gate")
+
+    def test_started_stays_finished_when_done_line_scrolls_away(self):
+        (self.jobs / "done.log").write_text("")
+        queue = self.jobs / "queue"
+        queue.mkdir()
+        (queue / "q.state.json").write_text(json.dumps({
+            "id": "q", "rows": [{"id": "scrolled-item", "state": "STARTED"}]}))
+        board = collect.collect_board(self.config(), now=self.now)
+        item = next(row for row in board["items"] if row["id"] == "scrolled-item")
+        self.assertNotEqual(item["stage"], "building")
+
+    def test_live_requeue_loop_keeps_started_running(self):
+        stamp = "2026-11-30 14:50:00"
+        log = self.home / "claw-jobs" / "rq.log"
+        log.parent.mkdir(parents=True)
+        log.write_text("done\n")
+        (self.jobs / "done.log").write_text(
+            "%s openclaw rq-item %s status=requeued reason=rate_limited\n" % (stamp, log))
+        (self.jobs / "launch-rq-item.log").write_text("armed 2026-11-30 14:40:00 pid 4242\n")
+        queue = self.jobs / "queue"
+        queue.mkdir()
+        (queue / "q.state.json").write_text(json.dumps({
+            "id": "q", "rows": [{"id": "rq-item", "state": "STARTED"}]}))
+        with mock.patch.object(collect.locks, "pid_alive", return_value=True):
+            board = collect.collect_board(self.config(), now=self.now)
+        item = next(row for row in board["items"] if row["id"] == "rq-item")
+        self.assertEqual(item["stage"], "building")
+
+    def test_building_eta_uses_verified_commit_times(self):
+        repo = self.root / "repo"
+        repo.mkdir()
+        subprocess.run(["git", "init", "-b", "main", str(repo)], check=True, capture_output=True, text=True)
+        subprocess.run(["git", "-C", str(repo), "config", "user.email", "t@example.com"], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(repo), "config", "user.name", "Test"], check=True, capture_output=True)
+
+        def commit(name, epoch):
+            (repo / name).write_text(name + "\n")
+            env = os.environ.copy()
+            stamp = "@%d" % int(epoch)
+            env["GIT_AUTHOR_DATE"] = stamp
+            env["GIT_COMMITTER_DATE"] = stamp
+            subprocess.run(["git", "-C", str(repo), "add", name], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(repo), "commit", "-m", name], check=True, capture_output=True, env=env)
+            return subprocess.run(
+                ["git", "-C", str(repo), "rev-parse", "HEAD"],
+                check=True, capture_output=True, text=True,
+            ).stdout.strip()
+
+        first = commit("a.txt", self.now - 3600)
+        second = commit("b.txt", self.now - 60)
+        log = self.home / "claw-jobs" / "eta.log"
+        log.parent.mkdir(parents=True)
+        log.write_text("working\n")
+        (self.jobs / ".lock").write_text("4242\n")
+        (self.jobs / ".lock.name").write_text("grok:eta-item\n")
+        runs = self.jobs / "runs"
+        runs.mkdir()
+        (runs / "run-eta.json").write_text(json.dumps({
+            "run_id": "run-eta",
+            "item": "eta-item",
+            "kind": "build",
+            "builder": "grok",
+            "status": "running",
+            "worktree": str(repo),
+            "branch": "main",
+            "started_at": self.now - 7200,
+            "log": str(log),
+            "checklist": {"rows": [
+                {"label": "S1", "state": "done", "commit": first},
+                {"label": "S2", "state": "done", "commit": second},
+                {"label": "S3", "state": "pending"},
+            ]},
+        }))
+        (runs / "run-gate.json").write_text(json.dumps({
+            "run_id": "run-gate",
+            "item": "older-gate",
+            "kind": "gate",
+            "builder": "grok",
+            "status": "ok",
+            "started_at": self.now - 1200,
+            "ended_at": self.now - 600,
+        }))
+        with mock.patch.object(collect.locks, "pid_alive", return_value=True):
+            board = collect.collect_board(self.config(), now=self.now)
+        item = next(row for row in board["items"] if row["id"] == "eta-item")
+        self.assertEqual(item["stage"], "building")
+        self.assertIn("min to built", item["queue"])
+        self.assertIn("then ~10 min gate", item["queue"])
+
+    def test_stall_uses_the_newer_of_job_and_run_logs(self):
+        job_log = self.home / "claw-jobs" / "stall-job.log"
+        run_log = self.jobs / "stall-run.log"
+        job_log.parent.mkdir(parents=True)
+        job_log.write_text("job\n")
+        run_log.write_text("run\n")
+        (self.jobs / ".lock").write_text("4242\n")
+        (self.jobs / ".lock.name").write_text("grok:stall-item\n")
+        runs = self.jobs / "runs"
+        runs.mkdir()
+
+        def write_run(log):
+            (runs / "run-stall.json").write_text(json.dumps({
+                "run_id": "run-stall",
+                "item": "stall-item",
+                "kind": "build",
+                "builder": "grok",
+                "status": "running",
+                "started_at": self.now - 7200,
+                "log": log,
+            }))
+
+        def write_done(log):
+            if log is None:
+                (self.jobs / "done.log").write_text("")
+                return
+            (self.jobs / "done.log").write_text(
+                "2026-11-30 14:00:00 grok stall-item %s\n" % log)
+
+        def stage():
+            with mock.patch.object(collect.locks, "pid_alive", return_value=True):
+                board = collect.collect_board(self.config(), now=self.now)
+            item = next(row for row in board["items"] if row["id"] == "stall-item")
+            return item["stage"]
+
+        def age(path, seconds):
+            os.utime(path, (self.now - seconds, self.now - seconds))
+
+        write_run(str(run_log))
+        write_done(str(job_log))
+        age(run_log, 2000)
+        age(job_log, 30)
+        self.assertEqual(stage(), "building")
+
+        age(run_log, 30)
+        age(job_log, 2000)
+        self.assertEqual(stage(), "building")
+
+        age(run_log, 2000)
+        age(job_log, 900)
+        self.assertEqual(stage(), "stalled")
+
+        write_done(None)
+        age(run_log, 2000)
+        self.assertEqual(stage(), "stalled")
+
+        write_done(str(job_log))
+        write_run(str(self.jobs / "missing-run.log"))
+        age(job_log, 30)
+        self.assertEqual(stage(), "building")
+
+    def test_slash_merged_marker_is_stage_merged(self):
+        merged = self.jobs / "merged"
+        merged.mkdir()
+        (merged / "feat__item.merged").write_text("merged\n")
+        runs = self.jobs / "runs"
+        runs.mkdir()
+        (runs / "run-item.json").write_text(json.dumps({
+            "run_id": "run-item",
+            "item": "item",
+            "kind": "build",
+            "builder": "grok",
+            "status": "ok",
+            "branch": "feat/item",
+            "started_at": "2026-11-30T22:00:00+00:00",
+            "ended_at": "2026-11-30T22:30:00+00:00",
+            "commits_on_branch": 0,
+        }))
+        board = collect.collect_board(self.config(), now=self.now)
+        item = next(row for row in board["items"] if row["id"] == "item")
+        self.assertEqual(item["stage"], "merged")
 
     def test_gate_name_is_not_building(self):
         with mock.patch.object(collect.locks, "pid_alive", return_value=True):
@@ -194,7 +505,8 @@ class CollectorTest(unittest.TestCase):
         self.assertNotIn("sk-supersecretvalue", blob)
         self.assertNotIn("supersecret", blob)
         item = next(row for row in board["items"] if row["id"] == "secret-job")
-        self.assertEqual(item["now"], "Working (no detail)")
+        self.assertNotEqual(item["stage"], "building")
+        self.assertIsNone(item["now"])
         self.assertNotEqual(item["now"], "Waiting on rate limit (1/9 s)")
 
     def _freetier_tree(self):
