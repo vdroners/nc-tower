@@ -290,6 +290,51 @@ class CollectorTest(unittest.TestCase):
         self.assertEqual(item["stage"], "verifying")
         self.assertNotEqual(item["stage"], "building")
 
+    def test_started_without_status_is_not_running(self):
+        self.assertTrue(collect._terminal_status(None))
+        self.assertTrue(collect._terminal_status("ok"))
+        self.assertFalse(collect._terminal_status("requeued"))
+        stamp = "2026-11-30 14:50:00"
+        log = self.home / "claw-jobs" / "cursor-done.log"
+        log.parent.mkdir(parents=True)
+        log.write_text("finished\n")
+        (self.jobs / "done.log").write_text("%s cursor nostatus-item %s\n" % (stamp, log))
+        queue = self.jobs / "queue"
+        queue.mkdir()
+        (queue / "q.state.json").write_text(json.dumps({
+            "id": "q", "rows": [{"id": "nostatus-item", "state": "STARTED"}]}))
+        board = collect.collect_board(self.config(), now=self.now)
+        item = next(row for row in board["items"] if row["id"] == "nostatus-item")
+        self.assertNotEqual(item["stage"], "building")
+        self.assertNotEqual(item["stage"], "gate")
+
+    def test_started_stays_finished_when_done_line_scrolls_away(self):
+        (self.jobs / "done.log").write_text("")
+        queue = self.jobs / "queue"
+        queue.mkdir()
+        (queue / "q.state.json").write_text(json.dumps({
+            "id": "q", "rows": [{"id": "scrolled-item", "state": "STARTED"}]}))
+        board = collect.collect_board(self.config(), now=self.now)
+        item = next(row for row in board["items"] if row["id"] == "scrolled-item")
+        self.assertNotEqual(item["stage"], "building")
+
+    def test_live_requeue_loop_keeps_started_running(self):
+        stamp = "2026-11-30 14:50:00"
+        log = self.home / "claw-jobs" / "rq.log"
+        log.parent.mkdir(parents=True)
+        log.write_text("done\n")
+        (self.jobs / "done.log").write_text(
+            "%s openclaw rq-item %s status=requeued reason=rate_limited\n" % (stamp, log))
+        (self.jobs / "launch-rq-item.log").write_text("armed 2026-11-30 14:40:00 pid 4242\n")
+        queue = self.jobs / "queue"
+        queue.mkdir()
+        (queue / "q.state.json").write_text(json.dumps({
+            "id": "q", "rows": [{"id": "rq-item", "state": "STARTED"}]}))
+        with mock.patch.object(collect.locks, "pid_alive", return_value=True):
+            board = collect.collect_board(self.config(), now=self.now)
+        item = next(row for row in board["items"] if row["id"] == "rq-item")
+        self.assertEqual(item["stage"], "building")
+
     def test_gate_name_is_not_building(self):
         with mock.patch.object(collect.locks, "pid_alive", return_value=True):
             (self.jobs / ".lock").write_text("4242\n")
@@ -315,7 +360,8 @@ class CollectorTest(unittest.TestCase):
         self.assertNotIn("sk-supersecretvalue", blob)
         self.assertNotIn("supersecret", blob)
         item = next(row for row in board["items"] if row["id"] == "secret-job")
-        self.assertEqual(item["now"], "Working (no detail)")
+        self.assertNotEqual(item["stage"], "building")
+        self.assertIsNone(item["now"])
         self.assertNotEqual(item["now"], "Waiting on rate limit (1/9 s)")
 
     def _freetier_tree(self):

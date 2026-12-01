@@ -48,6 +48,8 @@ _CHAIN_NAME = re.compile(r"^chain-")
 _BACKOFF = re.compile(r"waited (\d+) of (\d+) s", re.IGNORECASE)
 _SEMVER = re.compile(r"\d+\.\d+\.\d+")
 _DEPLOY_MARKER = re.compile(r"deployed\s+(\d+\.\d+\.\d+)\b")
+_ARMED_PID = re.compile(r"\bpid\s+(\d+)\b")
+_SAFE_JOB = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,199}")
 _TERMINAL_STATUS = frozenset({
     "ok", "failed", "error", "maxturns", "throttled", "cancelled", "merged",
     "aborted_denied_execs", "import_failed", "blocked-secret-scan",
@@ -94,11 +96,40 @@ def _builder_id(value):
 
 
 def _terminal_status(status):
-    if not isinstance(status, str) or not status:
+    """A missing status is finished. cc and cursor done lines usually have none."""
+    if status is None or status == "":
+        return True
+    if not isinstance(status, str):
         return False
     if status in _TERMINAL_STATUS or status.startswith("incomplete"):
         return True
     return False
+
+
+def _requeue_loop_alive(config, job):
+    """True when this job's launch-fu loop pid is still alive."""
+    if not isinstance(job, str) or not _SAFE_JOB.fullmatch(job):
+        return False
+    path = config.jobs_dir / ("launch-" + job + ".log")
+    if _blocked(path) or not path.is_file():
+        return False
+    try:
+        with path.open("rb") as handle:
+            text = handle.read(8192).decode("utf-8", errors="replace")
+    except OSError:
+        return False
+    pid = None
+    for match in _ARMED_PID.finditer(text):
+        try:
+            pid = int(match.group(1))
+        except ValueError:
+            pid = None
+    if not pid:
+        return False
+    try:
+        return bool(locks.pid_alive(pid))
+    except Exception:
+        return False
 
 
 def _blocked(path):
@@ -621,6 +652,7 @@ def _make_item(name, facts, records, config, cache, now, ledger_costs):
         "queue_state": facts.get("queue_state"),
         "gate_running": running and gate_name,
         "merge_test_running": running and chain_name,
+        "requeue_loop_alive": bool(facts.get("requeue_loop_alive")),
         "log_idle_s": None,
         "turns": record.get("turns"),
     }
@@ -1079,12 +1111,20 @@ def collect_board(config=None, now=None):
             entry["queue_row"] = row
             slot = entry.get("slot") or {}
             done_row = entry.get("done") or {}
-            # A stale STARTED row loses to a dead lock or a finished done.log line.
-            if slot.get("orphaned"):
+            # Running only while a slot pid or this job's requeue loop is alive.
+            # A missing cc/cursor status, a terminal status, and a done line that
+            # fell out of the tail are finished.
+            requeue_alive = _requeue_loop_alive(config, started_name)
+            if requeue_alive:
+                entry["requeue_loop_alive"] = True
+                entry["running"] = True
                 continue
-            if _terminal_status(done_row.get("status")) and not slot.get("alive"):
+            if slot.get("alive"):
+                entry["running"] = True
                 continue
-            entry["running"] = True
+            # Missing, terminal, or scrolled-away status: leave running unset.
+            if not done_row or _terminal_status(done_row.get("status")):
+                continue
     records = _run_records(config, cache, set(facts), now)
     for record in records:
         name = _job_name(record)
