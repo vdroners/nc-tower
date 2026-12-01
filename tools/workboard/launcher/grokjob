@@ -211,6 +211,10 @@ if [ "${1:-}" = "--_run" ]; then
   lock="${JOB_LOCK:-${jobs_dir}/.lock}"
   echo $$ > "$lock"
   echo "grok:${name}" > "${lock}.name"
+  # The window shell execs bash after --_run and does not own this pid.
+  # A signal to this child still has to drop the lock when we still own it.
+  trap 'joblock_release "$lock" "$$" || true' EXIT
+  trap 'joblock_release "$lock" "$$" || true; exit 129' HUP INT TERM
 
   grok_bin="${GROK_BIN:-$grok_default}"
   turns="${GROK_MAX_TURNS:-300}"
