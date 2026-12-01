@@ -147,6 +147,19 @@ class TestWorkboard(unittest.TestCase):
             ],
         )
 
+    def test_item_version_passes_sanitizer(self):
+        payload = {
+            "schema": 1,
+            "generated_at": "2026-11-29T12:00:00Z",
+            "items": [
+                {"id": "job-1", "version": "1.2.3", "deploy_note": "drop"},
+            ],
+        }
+        cleaned = sanitize_workboard(payload)
+        item = cleaned["items"][0]
+        self.assertEqual(item["version"], "1.2.3")
+        self.assertNotIn("deploy_note", item)
+
     def test_stale_flag(self):
         from datetime import datetime, timezone, timedelta
 

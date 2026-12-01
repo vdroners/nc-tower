@@ -46,6 +46,8 @@ TAIL_BYTES = 256 * 1024
 _GATE_NAME = re.compile(r"^revc\d+-")
 _CHAIN_NAME = re.compile(r"^chain-")
 _BACKOFF = re.compile(r"waited (\d+) of (\d+) s", re.IGNORECASE)
+_SEMVER = re.compile(r"\d+\.\d+\.\d+")
+_DEPLOY_MARKER = re.compile(r"deployed\s+(\d+\.\d+\.\d+)\b")
 _TERMINAL_STATUS = frozenset({
     "ok", "failed", "error", "maxturns", "throttled", "cancelled", "merged",
     "aborted_denied_execs", "import_failed", "blocked-secret-scan",
@@ -476,6 +478,33 @@ def _reason_text(value):
     return None
 
 
+def _semver_text(value):
+    """N.N.N only. Anything else is not a deploy version."""
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if _SEMVER.fullmatch(text):
+        return text
+    return None
+
+
+def _item_version(stage_info, facts):
+    """Version from a deployed stage or a deploy marker. None when none exists."""
+    if stage_info.get("stage") == "deployed":
+        found = _semver_text(stage_info.get("detail")) or _semver_text(facts.get("deployed_version"))
+        if found:
+            return found
+    found = _semver_text(facts.get("deployed_version"))
+    if found:
+        return found
+    marker = facts.get("stage_marker")
+    if isinstance(marker, str):
+        match = _DEPLOY_MARKER.search(marker.strip())
+        if match:
+            return match.group(1)
+    return None
+
+
 def _make_item(name, facts, records, config, cache, now, ledger_costs):
     done = facts.get("done") or {}
     slot = facts.get("slot") or {}
@@ -553,6 +582,7 @@ def _make_item(name, facts, records, config, cache, now, ledger_costs):
         if backoff:
             stage_facts["backoff"] = backoff
     stage_info = stage.stage_for(stage_facts)
+    version = _item_version(stage_info, stage_facts)
 
     pct_rows = [{"done": row.get("state") in ("done", "verified") or row.get("done") is True,
                  "text": str(row.get("label", row.get("text", ""))) + " " + str(row.get("commit", ""))}
@@ -595,7 +625,7 @@ def _make_item(name, facts, records, config, cache, now, ledger_costs):
     usage = None
     if cost:
         usage = "%d builds, $%.2f" % (cost.get("builds", 0), cost.get("cost_usd", 0.0))
-    return {
+    item = {
         "id": cost_rollup.item_id(name), "builder": builder,
         "builder_label": donelog.BUILDER_LABELS.get(builder, builder) if builder else None,
         "model": record.get("model") or queue_row.get("model"),
@@ -612,6 +642,9 @@ def _make_item(name, facts, records, config, cache, now, ledger_costs):
         "run_id": record.get("run_id"), "usage": usage, "attempts": attempts, "checklist": checklist,
         "_ended": ended, "_active": running or queued,
     }
+    if version:
+        item["version"] = version
+    return item
 
 
 def _usage(config, cache, now):

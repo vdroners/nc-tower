@@ -162,6 +162,48 @@ class CollectorTest(unittest.TestCase):
         self.assertNotIn("_ended", json.dumps(written))
         self.assertNotIn("_active", json.dumps(written))
 
+    def _deploy_record(self, item, deployed, live, marker=None):
+        runs = self.jobs / "runs"
+        runs.mkdir(exist_ok=True)
+        record = {
+            "run_id": "run-" + item,
+            "item": item,
+            "kind": "review",
+            "builder": "grok",
+            "status": "ok",
+            "started_at": "2026-11-30T22:30:00+00:00",
+            "ended_at": "2026-11-30T22:50:00+00:00",
+            "commits_on_branch": 2,
+            "deployed_version": deployed,
+            "live_version": live,
+        }
+        if marker is not None:
+            record["stage_marker"] = marker
+        (runs / ("run-" + item + ".json")).write_text(json.dumps(record))
+
+    def test_deployed_stage_emits_version(self):
+        self._deploy_record("deploy-item", "1.2.3", "1.2.3", "deployed 1.2.3")
+        board = collect.collect_board(self.config(), now=self.now)
+        item = next(row for row in board["items"] if row["id"] == "deploy-item")
+        self.assertEqual(item["stage"], "deployed")
+        self.assertEqual(item["version"], "1.2.3")
+
+    def test_deploy_marker_emits_version_before_live_catches_up(self):
+        self._deploy_record("marker-item", "2.0.0", "1.9.0", "deployed 2.0.0")
+        board = collect.collect_board(self.config(), now=self.now)
+        item = next(row for row in board["items"] if row["id"] == "marker-item")
+        self.assertNotEqual(item["stage"], "deployed")
+        self.assertEqual(item["version"], "2.0.0")
+
+    def test_marker_text_version_and_no_invented_version(self):
+        self._deploy_record("text-item", "soon", "soon", "deployed 3.4.5")
+        self.fixture()
+        board = collect.collect_board(self.config(), now=self.now)
+        text_item = next(row for row in board["items"] if row["id"] == "text-item")
+        self.assertEqual(text_item["version"], "3.4.5")
+        demo = next(row for row in board["items"] if row["id"] == "demo")
+        self.assertNotIn("version", demo)
+
     def test_stale_started_loses_to_done_log(self):
         stamp = "2026-11-30 14:50:00"
         log = self.home / "claw-jobs" / "stale.log"

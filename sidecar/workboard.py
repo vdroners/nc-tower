@@ -413,7 +413,7 @@ def _sanitize_item(obj: dict[str, Any]) -> dict[str, Any]:
     for key in (
         "id", "builder", "builder_label", "model", "provider", "branch", "stage",
         "problem", "reason", "percent_kind", "now", "started_at", "queue",
-        "verdict", "title", "why", "run_id", "usage"
+        "verdict", "title", "why", "run_id", "usage", "version"
     ):
         if key in obj:
             v = _sanitize_nullable_str(obj[key], key)
