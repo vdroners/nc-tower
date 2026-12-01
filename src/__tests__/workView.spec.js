@@ -277,6 +277,14 @@ describe('Work view', () => {
 		expect(verified.textContent).not.toMatch(/~33% est\./)
 		expect(verified.textContent).toContain('1 claimed')
 		expect(verified.textContent).toContain('Now: Editing the checklist')
+
+		const estBar = card.querySelector('[role="progressbar"]')
+		expect(estBar.getAttribute('aria-label')).toBe('Fix the doubled name on card 166, ~40% est.')
+		expect(estBar.getAttribute('aria-valuenow')).toBe('40')
+		const verifiedBar = verified.querySelector('[role="progressbar"]')
+		expect(verifiedBar.getAttribute('aria-label')).toBe('Let a signed preflight be amended, 33%')
+		expect(verifiedBar.getAttribute('aria-valuemin')).toBe('0')
+		expect(verifiedBar.getAttribute('aria-valuemax')).toBe('100')
 	})
 
 	it('opens details with checklist states and a commit link only for a valid hash', async () => {

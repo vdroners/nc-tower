@@ -169,6 +169,7 @@
 							<div class="nc-tower-work-percent" :class="percentClass(row)">
 								<div class="nc-tower-work-percent__track"
 									role="progressbar"
+									:aria-label="progressName(row)"
 									:aria-valuenow="barNumber(row)"
 									aria-valuemin="0"
 									aria-valuemax="100">
@@ -977,6 +978,17 @@ export default {
 				return `~${body} est.`
 			}
 			return body
+		},
+		/**
+		 * Accessible name for the percent track: the card title plus its label.
+		 *
+		 * @param {object} row card
+		 * @return {string}
+		 */
+		progressName(row) {
+			const title = row && typeof row.title === 'string' ? row.title.trim() : ''
+			const label = this.percentLabel(row)
+			return title ? `${title}, ${label}` : label
 		},
 		/**
 		 * @param {object} attempt
