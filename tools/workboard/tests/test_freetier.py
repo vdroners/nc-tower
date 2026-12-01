@@ -21,6 +21,7 @@ except ImportError:  # pragma: no cover
 # Add tools/workboard to path
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
+import freetier
 from freetier import _fallback_line, build_freetier, grade_summary, lane_row
 
 PT = ZoneInfo("America/Los_Angeles") if ZoneInfo else timezone.utc
@@ -483,6 +484,62 @@ class TestFreetier(unittest.TestCase):
         )
         blob = json.dumps(out)
         self.assertNotIn("landed", blob)
+
+    def test_branch_on_default_pins_safe_directory_to_the_worktree(self):
+        root = tempfile.mkdtemp(prefix="ft-safe-")
+        link = root + "-link"
+        try:
+            os.symlink(root, link)
+            self._git(root, "init", "-b", "main")
+            self._git(root, "config", "user.email", "test@example.com")
+            self._git(root, "config", "user.name", "Test")
+            with open(os.path.join(root, "readme.txt"), "w", encoding="utf-8") as handle:
+                handle.write("landed\n")
+            self._git(root, "add", "readme.txt")
+            self._git(root, "commit", "-m", "landed")
+            self._git(root, "branch", "feat/already")
+            seen = []
+            real_run = freetier.subprocess.run
+
+            def spy(argv, **kwargs):
+                seen.append(list(argv))
+                return real_run(argv, **kwargs)
+
+            freetier.subprocess.run = spy
+            try:
+                for source in (root, link):
+                    self.assertTrue(freetier._branch_on_default({
+                        "repo": source,
+                        "branch": "feat/already",
+                        "base": "main",
+                    }))
+            finally:
+                freetier.subprocess.run = real_run
+            self.assertEqual(len(seen), 2)
+            for argv, source in zip(seen, (root, link)):
+                resolved = os.path.realpath(source)
+                self.assertEqual(argv[:3], ["git", "-c", "safe.directory=" + resolved])
+                self.assertNotIn("safe.directory=*", argv)
+                self.assertEqual(argv[argv.index("-C") + 1], resolved)
+                env = {
+                    "PATH": "/usr/local/bin:/usr/bin:/bin",
+                    "GIT_TERMINAL_PROMPT": "0",
+                    "HOME": os.environ.get("HOME", ""),
+                    "GIT_TEST_ASSUME_DIFFERENT_OWNER": "1",
+                }
+                done = subprocess.run(
+                    argv,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.PIPE,
+                    timeout=2,
+                    check=False,
+                    env=env,
+                )
+                self.assertEqual(done.returncode, 0, done.stderr.decode("utf-8", "replace"))
+        finally:
+            if os.path.islink(link):
+                os.unlink(link)
+            shutil.rmtree(root)
 
     def _git(self, root, *args):
         subprocess.run(
