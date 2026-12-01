@@ -131,11 +131,15 @@ export function providerDots(board) {
 		const ok = num(entry.ok)
 		const backingOff = num(entry.backoff_s) > 0
 		const ratio = runs > 0 ? ok / runs : null
+		// Backoff wins, including over a red ratio: the provider is paused
+		// right now, which is the same rule provider_health.py applies.
 		let level = 'unknown'
-		if (ratio == null) {
-			level = backingOff ? 'amber' : 'unknown'
+		if (backingOff) {
+			level = 'amber'
+		} else if (ratio == null) {
+			level = 'unknown'
 		} else if (ratio >= OK_RATIO_GREEN) {
-			level = backingOff ? 'amber' : 'green'
+			level = 'green'
 		} else if (ratio >= OK_RATIO_AMBER) {
 			level = 'amber'
 		} else {

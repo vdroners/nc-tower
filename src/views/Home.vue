@@ -35,9 +35,7 @@
 				</span>
 				<span v-if="work.problems.reasons.length" class="nc-tower-work-tile__reasons">
 					<span v-for="line in work.problems.reasons" :key="line.reason"
-						class="nc-tower-work-tile__reason">
-						{{ line.count }} × {{ line.reason }}
-					</span>
+						class="nc-tower-work-tile__reason">{{ line.count }} × {{ line.reason }}</span>
 				</span>
 				<span v-else class="nc-tower-muted">nothing queued for action</span>
 				<span v-if="work.providers.length" class="nc-tower-work-tile__providers">

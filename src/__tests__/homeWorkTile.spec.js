@@ -23,6 +23,15 @@ vi.mock('../services/workboard.js', async () => {
 	}
 })
 
+vi.mock('../components/TowerChart.vue', () => ({
+	default: {
+		name: 'TowerChart',
+		render(h) {
+			return h('div', { class: 'nc-tower-chart-stub' })
+		},
+	},
+}))
+
 vi.mock('../services/appstoreOcs.js', () => ({
 	listAppUpdates: vi.fn().mockResolvedValue({
 		available: false,
@@ -31,6 +40,24 @@ vi.mock('../services/appstoreOcs.js', () => ({
 		message: 'offline',
 	}),
 }))
+
+/**
+ * @param {object} root
+ * @param {string} name
+ * @return {object|null}
+ */
+function findNamed(root, name) {
+	if (root.$options && root.$options.name === name) {
+		return root
+	}
+	for (const child of root.$children || []) {
+		const found = findNamed(child, name)
+		if (found) {
+			return found
+		}
+	}
+	return null
+}
 
 const mounted = []
 
@@ -51,15 +78,22 @@ async function mountHome(board, error) {
 		render: (h) => h(Home),
 	}).$mount(el)
 	mounted.push(vm)
+	// The tile paints a placeholder before the poll resolves. Wait until Home
+	// has stored a board or an error, then one more tick so the DOM matches.
 	await vi.waitFor(() => {
-		const tile = vm.$el.querySelector('.nc-tower-work-tile')
-		if (!tile) {
-			throw new Error('no tile yet')
+		const home = findNamed(vm, 'Home')
+		if (!home) {
+			throw new Error('no home yet')
 		}
-		if (!tile.textContent.trim()) {
+		if (home.board == null && !home.boardError) {
+			throw new Error('board still pending')
+		}
+		const tile = vm.$el.querySelector('.nc-tower-work-tile')
+		if (!tile || !tile.textContent.trim()) {
 			throw new Error('tile still empty')
 		}
 	})
+	await Vue.nextTick()
 	return vm
 }
 
@@ -77,7 +111,9 @@ function tileText(root) {
  * @return {Element|null}
  */
 function dot(root, className) {
-	return root.querySelector(`.nc-tower-dot--${className}`)
+	// Scope to the tile. Home's verdict banner also paints an OK dot when the
+	// host looks clear, and that must not count as a provider dot.
+	return root.querySelector(`.nc-tower-work-tile .nc-tower-dot--${className}`)
 }
 
 /**
@@ -101,7 +137,8 @@ describe('Home work board tile', () => {
 	})
 
 	afterEach(() => {
-		vi.restoreAllMocks()
+		// restoreAllMocks would wipe listAppUpdates, and a later render then
+		// throws in the updates card and leaves the tile on its placeholder.
 		for (const vm of mounted) {
 			vm.$destroy()
 			if (vm.$el && vm.$el.remove) {
@@ -163,6 +200,16 @@ describe('Home work board tile', () => {
 		expect(dot(vm.$el, 'idle')).toBeNull()
 	})
 
+	it('paints a backing-off provider amber even when its ok ratio is red', async () => {
+		const vm = await mountHome(board({
+			providers: [{ id: 'nvidia-trial', runs: 10, ok: 0, backoff_s: 30 }],
+		}))
+		expect(dot(vm.$el, 'warn')).toBeTruthy()
+		expect(dot(vm.$el, 'crit')).toBeNull()
+		expect(vm.$el.querySelector('.nc-tower-work-tile__provider').getAttribute('title'))
+			.toContain('backing off')
+	})
+
 	it('marks a provider with no successful runs red and one with no runs neutral', async () => {
 		const vm = await mountHome(board({
 			providers: [
@@ -176,7 +223,7 @@ describe('Home work board tile', () => {
 		expect(labels[0]).toContain('dead-provider 0/5 ok')
 		expect(labels[1]).toContain('empty-provider no runs yet')
 		expect(dot(vm.$el, 'idle')).toBeTruthy()
-		// No provider evidence at all: the count dot reads neutral too.
+		// dead-provider is red, so nothing on the tile reads healthy.
 		expect(dot(vm.$el, 'ok')).toBeNull()
 	})
 
