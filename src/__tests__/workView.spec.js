@@ -551,6 +551,41 @@ describe('Work view', () => {
 		remove.mockRestore()
 	})
 
+	it('hides an empty section and leaves Needs Sarge and Problems open when they have rows', async () => {
+		const populated = await mount(Work)
+		for (const title of ['Needs Sarge', 'Problems']) {
+			const section = [...populated.$el.querySelectorAll('.nc-tower-section')].find((el) => {
+				return el.querySelector('.nc-tower-section__title').textContent.trim() === title
+			})
+			expect(section).toBeTruthy()
+			expect(section.classList.contains('nc-tower-section--open')).toBe(true)
+		}
+
+		fetchBoard.mockResolvedValue(board({
+			needs_sarge: [],
+			items: [{
+				id: 'only-active',
+				title: 'Only the active card',
+				stage: 'building',
+				builder_label: 'SuperGrok',
+				model: 'grok-4.7',
+				percent: 10,
+				percent_kind: 'verified',
+				elapsed_s: 60,
+			}],
+		}))
+		const vm = await mount(Work)
+		expect(sectionTitles(vm.$el)).toEqual(['Active'])
+		expect(vm.$el.querySelector('#work-needs')).toBeNull()
+		expect(vm.$el.querySelector('#work-problems')).toBeNull()
+		expect(vm.$el.querySelector('#work-queued')).toBeNull()
+		expect(vm.$el.querySelector('#work-done')).toBeNull()
+		expect(vm.$el.textContent).toContain('Only the active card')
+		const active = vm.$el.querySelector('#work-active')
+		expect(active).toBeTruthy()
+		expect(active.classList.contains('nc-tower-section--open')).toBe(true)
+	})
+
 	it('uses the phone layout at 375 px', async () => {
 		setWidth(375)
 		const vm = await mount(Work)

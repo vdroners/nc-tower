@@ -827,7 +827,10 @@ export default {
 					severity: 'ok',
 					defaultOpen: false,
 				},
-			]
+			].filter((section) => {
+				const rows = this.sections[section.name]
+				return Array.isArray(rows) && rows.length > 0
+			})
 		},
 	},
 	watch: {
