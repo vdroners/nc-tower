@@ -120,7 +120,7 @@ export default {
 	&__fill {
 		height: 100%;
 		border-radius: 4px;
-		background: var(--color-success, #3fa35f);
+		background: var(--color-success, var(--color-primary-element-text));
 
 		&--warn { background: var(--color-warning); }
 		&--crit { background: var(--color-error); }

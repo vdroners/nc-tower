@@ -575,6 +575,55 @@ describe('Work controls', () => {
 		expect(card(vm.$el, 'Let a signed preflight be amended').textContent).not.toContain('reason B')
 	})
 
+	it('is an NcDialog with labelled actions and closes on Escape', async () => {
+		const vm = await mount()
+		vm.$el.querySelector('[data-verb="fu_queue_pause"]').click()
+		await Vue.nextTick()
+		const box = dialog(vm.$el)
+		expect(findNamed(vm, 'NcDialog')).toBeTruthy()
+		expect(box.closest('[role="dialog"]') || box.getAttribute('role')).toBeTruthy()
+		const cancel = box.querySelector('.nc-tower-work-cancel')
+		const confirm = box.querySelector('.nc-tower-work-confirm')
+		expect(cancel.tagName).toBe('BUTTON')
+		expect(cancel.className).toContain('button-vue')
+		expect(cancel.textContent.trim()).toBe('Cancel')
+		expect(confirm.tagName).toBe('BUTTON')
+		expect(confirm.className).toContain('button-vue')
+		expect(confirm.textContent.trim()).toBe('Pause')
+		window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+		await vi.waitFor(() => {
+			expect(vm.$el.querySelector('.nc-tower-work-dialog')).toBeNull()
+		})
+		expect(axios.post).not.toHaveBeenCalled()
+	})
+
+	it('focuses the field that gates stop, grade, and deploy', async () => {
+		const vm = await mount()
+		card(vm.$el, 'Let a signed preflight be amended').querySelector('[data-verb="stop_job"]').click()
+		await vi.waitFor(() => {
+			const reason = dialog(vm.$el).querySelector('.nc-tower-work-reason')
+			expect(document.activeElement).toBe(reason)
+		})
+		expect(findNamed(vm, 'NcTextField')).toBeTruthy()
+		dialog(vm.$el).querySelector('.nc-tower-work-cancel').click()
+		await Vue.nextTick()
+
+		card(vm.$el, 'NC Sim multi-vehicle infra').querySelector('[data-verb="mark_grade"]').click()
+		await vi.waitFor(() => {
+			const grade = dialog(vm.$el).querySelector('.nc-tower-work-grade')
+			expect(document.activeElement).toBe(grade)
+		})
+		dialog(vm.$el).querySelector('.nc-tower-work-cancel').click()
+		await Vue.nextTick()
+
+		card(vm.$el, 'Ship the tower').querySelector('[data-verb="approve_deploy"]').click()
+		await vi.waitFor(() => {
+			const typed = dialog(vm.$el).querySelector('.nc-tower-work-deploy')
+			expect(document.activeElement).toBe(typed)
+			expect(findNamed(vm, 'NcTextField')).toBeTruthy()
+		})
+	})
+
 	it('renders board text as text when the title looks like markup', async () => {
 		fetchBoard.mockResolvedValue(board({
 			items: [{

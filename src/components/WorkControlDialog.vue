@@ -1,116 +1,117 @@
 <template>
-	<div v-if="open" class="nc-tower-work-dialog" role="dialog" aria-modal="true" :aria-label="title">
-		<div class="nc-tower-work-dialog__panel">
-			<h2 class="nc-tower-work-dialog__title">{{ title }}</h2>
-			<p v-if="message" class="nc-tower-work-dialog__message">{{ message }}</p>
+	<NcDialog class="nc-tower-work-dialog"
+		:open="open"
+		:name="title"
+		:container="null"
+		size="normal"
+		dialog-classes="nc-tower-work-dialog"
+		content-classes="nc-tower-work-dialog__content"
+		@update:open="onDismiss">
+		<p v-if="message" class="nc-tower-work-dialog__message">{{ message }}</p>
 
-			<template v-if="kind === 'stop'">
-				<p class="nc-tower-work-dialog__job">{{ jobTitle }}</p>
-				<p class="nc-tower-work-dialog__builder">{{ builder }}</p>
-				<p class="nc-tower-work-dialog__elapsed">{{ elapsed }}</p>
-				<p class="nc-tower-work-dialog__progress">Verified progress: {{ progress }}</p>
-				<p class="nc-tower-work-dialog__warn">uncommitted work may be lost</p>
-				<label class="nc-tower-work-dialog__label">
-					Reason
-					<textarea class="nc-tower-work-reason"
-						:value="reason"
-						rows="3"
-						@input="setField('reason', $event.target.value)" />
-				</label>
-			</template>
+		<template v-if="kind === 'stop'">
+			<p class="nc-tower-work-dialog__job">{{ jobTitle }}</p>
+			<p class="nc-tower-work-dialog__builder">{{ builder }}</p>
+			<p class="nc-tower-work-dialog__elapsed">{{ elapsed }}</p>
+			<p class="nc-tower-work-dialog__progress">Verified progress: {{ progress }}</p>
+			<p class="nc-tower-work-dialog__warn">uncommitted work may be lost</p>
+			<NcTextField input-class="nc-tower-work-reason"
+				:value="reason"
+				label="Reason"
+				@update:value="setField('reason', $event)" />
+		</template>
 
-			<template v-else-if="kind === 'grade'">
-				<label class="nc-tower-work-dialog__label">
-					Grade
-					<select class="nc-tower-work-grade"
-						:value="grade"
-						@change="setField('grade', $event.target.value)">
-						<option value="">Choose</option>
-						<option v-for="letter in grades" :key="letter" :value="letter">{{ letter }}</option>
-					</select>
-				</label>
-				<label class="nc-tower-work-dialog__label">
-					Note
-					<textarea class="nc-tower-work-note"
-						:value="note"
-						rows="2"
-						@input="setField('note', $event.target.value)" />
-				</label>
-			</template>
+		<template v-else-if="kind === 'grade'">
+			<label class="nc-tower-work-dialog__label">
+				Grade
+				<select class="nc-tower-work-grade"
+					:value="grade"
+					@change="setField('grade', $event.target.value)">
+					<option value="">Choose</option>
+					<option v-for="letter in grades" :key="letter" :value="letter">{{ letter }}</option>
+				</select>
+			</label>
+			<NcTextField input-class="nc-tower-work-note"
+				:value="note"
+				label="Note"
+				@update:value="setField('note', $event)" />
+		</template>
 
-			<template v-else-if="kind === 'requeue' || kind === 'move'">
-				<p v-if="kind === 'requeue'" class="nc-tower-work-dialog__held">held until Alfred writes the prompt</p>
-				<label class="nc-tower-work-dialog__label">
-					Builder
-					<select class="nc-tower-work-builder-select"
-						:value="builderId"
-						@change="setField('builderId', $event.target.value)">
-						<option v-for="option in builders"
-							:key="option.id"
-							:value="option.id"
-							:disabled="option.disabled">{{ option.label }}</option>
-					</select>
-				</label>
-				<p v-if="kind === 'move'" class="nc-tower-work-dialog__usage">Usage: {{ usageText }}</p>
-			</template>
+		<template v-else-if="kind === 'requeue' || kind === 'move'">
+			<p v-if="kind === 'requeue'" class="nc-tower-work-dialog__held">held until Alfred writes the prompt</p>
+			<label class="nc-tower-work-dialog__label">
+				Builder
+				<select class="nc-tower-work-builder-select"
+					:value="builderId"
+					@change="setField('builderId', $event.target.value)">
+					<option v-for="option in builders"
+						:key="option.id"
+						:value="option.id"
+						:disabled="option.disabled">{{ option.label }}</option>
+				</select>
+			</label>
+			<p v-if="kind === 'move'" class="nc-tower-work-dialog__usage">Usage: {{ usageText }}</p>
+		</template>
 
-			<template v-else-if="kind === 'answer'">
-				<label class="nc-tower-work-dialog__label">
-					Answer
-					<textarea class="nc-tower-work-answer"
-						:value="answer"
-						rows="3"
-						@input="setField('answer', $event.target.value)" />
-				</label>
-				<p class="nc-tower-work-answer-preview">{{ answer }}</p>
-			</template>
+		<template v-else-if="kind === 'answer'">
+			<NcTextField input-class="nc-tower-work-answer"
+				:value="answer"
+				label="Answer"
+				@update:value="setField('answer', $event)" />
+			<p class="nc-tower-work-answer-preview">{{ answer }}</p>
+		</template>
 
-			<template v-else-if="kind === 'deploy'">
-				<p>The server refuses if anything is armed or airborne.</p>
-				<p>Alfred still runs the deploy.</p>
-				<label class="nc-tower-work-dialog__label">
-					Type {{ phrase }} to confirm
-					<input class="nc-tower-work-deploy"
-						type="text"
-						:value="typed"
-						@input="setField('typed', $event.target.value)" />
-				</label>
-			</template>
+		<template v-else-if="kind === 'deploy'">
+			<p>The server refuses if anything is armed or airborne.</p>
+			<p>Alfred still runs the deploy.</p>
+			<NcTextField ref="deployField"
+				input-class="nc-tower-work-deploy"
+				:value="typed"
+				:label="`Type ${phrase} to confirm`"
+				@update:value="setField('typed', $event)" />
+		</template>
 
-			<template v-else-if="kind === 'reorder'">
-				<p class="nc-tower-work-dialog__old">Old: {{ oldText }}</p>
-				<p class="nc-tower-work-dialog__new">New: {{ newText }}</p>
-				<p v-for="line in lines" :key="line" class="nc-tower-work-order-line">{{ line }}</p>
-			</template>
+		<template v-else-if="kind === 'reorder'">
+			<p class="nc-tower-work-dialog__old">Old: {{ oldText }}</p>
+			<p class="nc-tower-work-dialog__new">New: {{ newText }}</p>
+			<p v-for="line in lines" :key="line" class="nc-tower-work-order-line">{{ line }}</p>
+		</template>
 
-			<p v-if="error" class="nc-tower-work-dialog__error">{{ error }}</p>
+		<p v-if="error" class="nc-tower-work-dialog__error">{{ error }}</p>
 
-			<div class="nc-tower-work-dialog__actions">
-				<button type="button" class="nc-tower-work-cancel" :disabled="pending" @click="$emit('cancel')">Cancel</button>
-				<button v-if="kind === 'stop' && phone"
-					type="button"
-					class="nc-tower-work-hold"
-					:disabled="!allowed || pending"
-					@pointerdown="startHold"
-					@pointerup="endHold"
-					@pointerleave="endHold"
-					@pointercancel="endHold"
-					@click.prevent>
-					Hold to confirm
-				</button>
-				<button v-else
-					type="button"
-					class="nc-tower-work-confirm"
-					:disabled="!allowed || pending"
-					@click="submit">
-					{{ confirmLabel }}
-				</button>
-			</div>
-		</div>
-	</div>
+		<template #actions>
+			<NcButton type="tertiary"
+				class="nc-tower-work-cancel"
+				:disabled="pending"
+				@click="$emit('cancel')">
+				Cancel
+			</NcButton>
+			<NcButton v-if="kind === 'stop' && phone"
+				type="error"
+				class="nc-tower-work-hold"
+				:disabled="!allowed || pending"
+				@pointerdown="startHold"
+				@pointerup="endHold"
+				@pointerleave="endHold"
+				@pointercancel="endHold"
+				@click.prevent>
+				Hold to confirm
+			</NcButton>
+			<NcButton v-else
+				:type="confirmType"
+				class="nc-tower-work-confirm"
+				:disabled="!allowed || pending"
+				@click="submit">
+				{{ confirmLabel }}
+			</NcButton>
+		</template>
+	</NcDialog>
 </template>
 
 <script>
+import NcButton from '@nextcloud/vue/dist/Components/NcButton.js'
+import NcDialog from '@nextcloud/vue/dist/Components/NcDialog.js'
+import NcTextField from '@nextcloud/vue/dist/Components/NcTextField.js'
 import { GRADE_SCALE, HOLD_MS } from '../services/workboardCommands.js'
 
 /**
@@ -119,10 +120,11 @@ import { GRADE_SCALE, HOLD_MS } from '../services/workboardCommands.js'
  * The parent owns the draft and keys this component by the item id, so a
  * draft cannot follow the operator onto another row (trap 8). Stop on a
  * phone uses a pointer timer: letting go early cancels, and a click does
- * not send.
+ * not send. NcDialog supplies Escape, focus trap, and the themed shell.
  */
 export default {
 	name: 'WorkControlDialog',
+	components: { NcButton, NcDialog, NcTextField },
 	inheritAttrs: false,
 	props: {
 		open: { type: Boolean, default: false },
@@ -174,6 +176,12 @@ export default {
 			}
 			return true
 		},
+		confirmType() {
+			if (this.kind === 'stop' || this.kind === 'deploy') {
+				return 'error'
+			}
+			return 'primary'
+		},
 	},
 	watch: {
 		reason(value) {
@@ -182,15 +190,62 @@ export default {
 			}
 		},
 		open(value) {
-			if (!value) {
+			if (value) {
+				this.queueFocus()
+			} else {
 				this.endHold()
 			}
 		},
+	},
+	mounted() {
+		if (this.open) {
+			this.queueFocus()
+		}
 	},
 	beforeDestroy() {
 		this.endHold()
 	},
 	methods: {
+		/**
+		 * NcDialog closes on Escape and on the shell close control.
+		 * Both report here; the parent still owns the draft.
+		 */
+		onDismiss() {
+			this.endHold()
+			this.$emit('cancel')
+		},
+		/**
+		 * Land the caret in the field that gates stop, grade, or deploy.
+		 * Other kinds keep the dialog focus trap's own landing spot.
+		 */
+		queueFocus() {
+			this.$nextTick(() => {
+				this.$nextTick(() => {
+					this.focusPrimary()
+				})
+			})
+		},
+		focusPrimary() {
+			if (!this.open || this._isDestroyed || !this.$el || !this.$el.querySelector) {
+				return
+			}
+			if (this.kind === 'deploy' && this.$refs.deployField && typeof this.$refs.deployField.focus === 'function') {
+				this.$refs.deployField.focus()
+				return
+			}
+			const selector = {
+				stop: '.nc-tower-work-reason',
+				grade: '.nc-tower-work-grade',
+				deploy: '.nc-tower-work-deploy',
+			}[this.kind]
+			if (!selector) {
+				return
+			}
+			const el = this.$el.querySelector(selector)
+			if (el && typeof el.focus === 'function') {
+				el.focus()
+			}
+		},
 		/**
 		 * @param {string} field
 		 * @param {string} value
@@ -232,31 +287,11 @@ export default {
 </script>
 
 <style lang="scss" scoped>
+.nc-tower-work-dialog.modal-mask {
+	background-color: var(--color-box-shadow);
+}
+
 .nc-tower-work-dialog {
-	position: fixed;
-	inset: 0;
-	z-index: 5000;
-	display: flex;
-	align-items: center;
-	justify-content: center;
-	padding: 16px;
-	background: rgba(0, 0, 0, 0.45);
-
-	&__panel {
-		width: min(100%, 440px);
-		max-height: 90vh;
-		overflow: auto;
-		padding: 16px;
-		border-radius: var(--border-radius-large, 8px);
-		background: var(--color-main-background);
-		color: var(--color-main-text);
-	}
-
-	&__title {
-		margin: 0 0 8px;
-		font-size: 1.1em;
-	}
-
 	&__message,
 	&__warn,
 	&__usage,
@@ -277,23 +312,12 @@ export default {
 		gap: 4px;
 		margin: 8px 0;
 	}
-
-	&__actions {
-		display: flex;
-		justify-content: flex-end;
-		gap: 8px;
-		margin-top: 12px;
-	}
 }
 
-.nc-tower-work-reason,
-.nc-tower-work-note,
-.nc-tower-work-answer,
 .nc-tower-work-grade,
 .nc-tower-work-builder-select,
-.nc-tower-work-deploy,
-.nc-tower-work-confirm,
 .nc-tower-work-cancel,
+.nc-tower-work-confirm,
 .nc-tower-work-hold {
 	min-height: 44px;
 	font: inherit;

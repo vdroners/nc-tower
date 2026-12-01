@@ -16,7 +16,7 @@
 					:aria-current="tab.id === page ? 'page' : null">
 					<NcTowerIcon :name="tab.icon" :size="16" class="nc-tower-nav__tab-icon" />
 					<span class="nc-tower-nav__tab-label">{{ tab.label }}</span>
-					<span v-if="tab.id === 'work' && page === 'work' && workProblems > 0"
+					<span v-if="tab.id === 'work' && workProblems > 0"
 						class="nc-tower-nav__badge"
 						:aria-label="workProblems + ' problems'">{{ workProblems }}</span>
 				</a>
@@ -32,6 +32,8 @@
 <script>
 import { generateUrl } from '@nextcloud/router'
 import NcTowerIcon from './components/NcTowerIcon.vue'
+import Poller from './services/poll.js'
+import { fetchBoard, headerInfo } from './services/workboard.js'
 import Apps from './views/Apps.vue'
 import Home from './views/Home.vue'
 import Host from './views/Host.vue'
@@ -43,14 +45,18 @@ import Work from './views/Work.vue'
 
 const VIEWS = { home: Home, apps: Apps, system: System, users: Users, ops: Ops, host: Host, tools: Tools, work: Work }
 
+/** Same cadence as the Work page poll. Home already shows the count on its tile. */
+const WORK_PROBLEM_POLL_MS = 30000
+
 /**
  * Eight server-rendered routes each mount this one bundle and pass their
  * identity through data-page. Nav items stay plain anchors: deep links and
  * hard refresh keep working with no router and no catch-all route, and the
  * bundle is cached across tabs.
  *
- * The Work problem badge is painted only while that page is mounted. Work.vue
- * owns the poll and reports the count; other pages do not fetch the board.
+ * The Work problem badge is the reason to open Work. On the Work page,
+ * Work.vue owns the poll and reports the count. Every other page polls the
+ * board here so the badge is visible before that page is open.
  */
 export default {
 	name: 'App',
@@ -67,7 +73,7 @@ export default {
 			tabs: [
 				{ id: 'home', label: 'Home', route: '', icon: 'home' },
 				{ id: 'ops', label: 'Ops', route: 'ops', icon: 'activity' },
-				{ id: 'work', label: 'Work', route: 'work', icon: 'activity' },
+				{ id: 'work', label: 'Work', route: 'work', icon: 'clipboard' },
 				{ id: 'host', label: 'Host', route: 'host', icon: 'server' },
 				{ id: 'apps', label: 'Apps', route: 'apps', icon: 'grid' },
 				{ id: 'system', label: 'System', route: 'system', icon: 'settings' },
@@ -81,9 +87,36 @@ export default {
 			return VIEWS[this.page] || Home
 		},
 	},
+	created() {
+		// Work.vue already polls and emits problem-count. A second poll on
+		// that page would race the badge between two snapshots.
+		if (this.page === 'work') {
+			return
+		}
+		this.poller = new Poller()
+		this.poller.add('work-problems', () => this.loadWorkProblems(), WORK_PROBLEM_POLL_MS)
+		this.poller.start()
+	},
+	beforeDestroy() {
+		if (this.poller) {
+			this.poller.stop()
+		}
+	},
 	methods: {
 		url(route) {
 			return generateUrl(`/apps/nc_tower/${route}`)
+		},
+		async loadWorkProblems() {
+			try {
+				const body = await fetchBoard()
+				if (!this._isDestroyed) {
+					this.workProblems = headerInfo(body, Date.now()).problemCount
+				}
+			} catch (error) {
+				if (!this._isDestroyed) {
+					this.workProblems = 0
+				}
+			}
 		},
 	},
 }
@@ -203,9 +236,9 @@ export default {
  * shares one definition. They were previously redeclared scoped per-file, so
  * e.g. Ops' NIC-link chips and System's status text silently rendered
  * unstyled — the class existed only in another component's scope. */
-.nc-tower-chip--ok { background: var(--color-success); color: #fff; }
-.nc-tower-chip--warn { background: var(--color-warning); color: #000; }
-.nc-tower-chip--crit { background: var(--color-error); color: #fff; }
+.nc-tower-chip--ok { background: var(--color-success); color: var(--color-primary-element-text); }
+.nc-tower-chip--warn { background: var(--color-warning); color: var(--color-primary-element-text); }
+.nc-tower-chip--crit { background: var(--color-error); color: var(--color-primary-element-text); }
 .nc-tower-chip--active { outline: 2px solid var(--color-primary-element); }
 .nc-tower-chip--clickable { cursor: pointer; }
 
