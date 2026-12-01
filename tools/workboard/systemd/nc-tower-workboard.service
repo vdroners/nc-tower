@@ -1,0 +1,26 @@
+# User unit for the work board collector. Not a system (root) unit.
+# make workboard-install copies this file to
+# ~/.config/systemd/user/nc-tower-workboard.service and does not enable it.
+#
+# ExecStart is the installed copy of tools/workboard/collect.py at
+# %h/.local/bin/workboard-collect. %h is the unit user's home, so this
+# file does not name a checkout. install-collect.sh writes the checkout
+# onto PYTHONPATH in %h/.config/workboard/collect.env. Re-run that
+# installer with INSTALL_REPO set, or edit the env file, to point at
+# another worktree. A drop-in can replace the env file:
+#   ~/.config/systemd/user/nc-tower-workboard.service.d/checkout.conf
+#   [Service]
+#   EnvironmentFile=
+#   EnvironmentFile=/path/to/collect.env
+# Lab default board (overridable with WORKBOARD_BOARD_PATH):
+# /media/4TB/ops/state/workboard.json
+[Unit]
+Description=Assemble the NC Tower work board once
+
+[Service]
+Type=oneshot
+User=vdroners
+Nice=10
+IOSchedulingClass=idle
+EnvironmentFile=-%h/.config/workboard/collect.env
+ExecStart=%h/.local/bin/workboard-collect
