@@ -337,6 +337,149 @@ describe('Work view', () => {
 		expect(vm.$el.textContent).toContain('Queue row 6')
 	})
 
+	/**
+	 * Eleven busy lanes out of fourteen enabled, plus the rows the free section lists.
+	 *
+	 * @return {object}
+	 */
+	function freetierBoard() {
+		const lanes = []
+		for (let i = 0; i < 8; i++) {
+			lanes.push({ id: `b${i}`, status: 'building', enabled: true, provider: 'openrouter' })
+		}
+		for (let i = 0; i < 3; i++) {
+			lanes.push({ id: `r${i}`, status: i === 0 ? ' Reviewing ' : 'reviewing', enabled: true })
+		}
+		lanes.push({
+			id: 'cooldown-lane',
+			status: 'cooldown',
+			enabled: true,
+			trial: false,
+			model: 'grok-4.7',
+			provider: 'xai',
+		})
+		lanes.push({
+			id: 'capped-lane',
+			status: 'day-capped',
+			enabled: true,
+		})
+		lanes.push({
+			id: 'flint',
+			status: 'idle',
+			enabled: true,
+			trial: true,
+			model: 'openrouter/google/gemini-2.0-flash:free',
+			provider: 'openrouter',
+			job: 'ft-wb-ft5-vue',
+			built: 4,
+			failed: 2,
+			gate_pass: 1,
+			gate_fix: 3,
+		})
+		lanes.push({
+			id: 'old',
+			status: 'disabled',
+			enabled: false,
+			trial: true,
+		})
+		lanes.push(null)
+		return board({
+			freetier: {
+				or_remaining: 808,
+				or_limit: 1000,
+				cooldowns: [
+					{ id: 'nvidia', remaining_s: 240 },
+					{ id: 'gemini', remaining_s: 1 },
+					{ id: 'openrouter', remaining_s: 0 },
+				],
+				lanes,
+				catalog: {
+					age_s: 45,
+					new: ['a', 'b'],
+					dead: ['gone'],
+					disabled: ['off'],
+					proposed: [],
+				},
+				escalations: [{ id: 'job-esc', state: 'paid_wait' }],
+				holds: [{ id: 'job-hold', state: 'hold_ready' }],
+				digest: { line: 'lanes quiet overnight', at: '2026-11-30T08:00:00-08:00' },
+			},
+		})
+	}
+
+	it('renders free lanes, a trial badge, a status, and the OR chip', async () => {
+		fetchBoard.mockResolvedValue(freetierBoard())
+		const vm = await mount(Work)
+		expect(sectionTitles(vm.$el)[0]).toBe('Free lanes')
+		expect(vm.$el.textContent).toContain('Free 11/14 busy · OR 808/1000')
+		expect(vm.$el.textContent).toContain('nvidia 4m')
+		expect(vm.$el.textContent).toContain('google/gemini-2.0-flash:free')
+		expect(vm.$el.textContent).not.toContain('openrouter/google/gemini-2.0-flash:free')
+
+		const trial = vm.$el.querySelector('[data-badge="trial"]')
+		expect(trial).toBeTruthy()
+		expect(trial.textContent.trim()).toBe('trial')
+		expect(vm.$el.querySelector('[data-badge="promoted"]')).toBeTruthy()
+		expect(vm.$el.querySelector('[data-status="building"]')).toBeTruthy()
+		expect(vm.$el.querySelector('[data-status="reviewing"]')).toBeTruthy()
+		expect(vm.$el.querySelector('[data-status="idle"]')).toBeTruthy()
+		expect(vm.$el.querySelector('[data-status="disabled"]')).toBeTruthy()
+		expect(vm.$el.querySelector('[data-status="cooldown"]')).toBeTruthy()
+		expect(vm.$el.querySelector('[data-status="day-capped"]')).toBeTruthy()
+
+		const orChip = [...vm.$el.querySelectorAll('.nc-tower-chip')].find((el) => el.textContent.trim() === 'OR 808/1000')
+		expect(orChip).toBeTruthy()
+		expect(vm.$el.textContent).toContain('ft-wb-ft5-vue')
+		expect(vm.$el.textContent).toContain('4 built')
+		expect(vm.$el.textContent).toContain('2 failed')
+		expect(vm.$el.textContent).toContain('1 gate pass')
+		expect(vm.$el.textContent).toContain('3 fix')
+		expect(vm.$el.textContent).toContain('catalog: +2 new, 1 dead, 1 disabled, 0 proposed')
+		expect(vm.$el.textContent).toContain('age 45s')
+		expect(vm.$el.textContent).toContain('job-esc · paid_wait')
+		expect(vm.$el.textContent).toContain('job-hold · hold_ready')
+		expect(vm.$el.textContent).toContain('lanes quiet overnight · 2026-11-30T08:00:00-08:00')
+
+		const free = [...vm.$el.querySelectorAll('.nc-tower-section')].find((el) => {
+			return el.querySelector('.nc-tower-section__title').textContent.trim() === 'Free lanes'
+		})
+		expect(free.classList.contains('nc-tower-section--open')).toBe(true)
+		expect(free.querySelector('[data-verb]')).toBeNull()
+		expect(free.querySelector('button[data-verb="fu_queue_pause"]')).toBeNull()
+	})
+
+	it('appends the free-lane summary on the phone header', async () => {
+		setWidth(375)
+		fetchBoard.mockResolvedValue(freetierBoard())
+		const vm = await mount(Work)
+		const line = vm.$el.querySelector('.nc-tower-work-header--compact')
+		expect(line).toBeTruthy()
+		expect(line.textContent).toContain('Slots 2/3')
+		expect(line.textContent).toContain('Claude wk 92%')
+		expect(line.textContent).toContain('2 problems')
+		expect(line.textContent).toContain('Free 11/14 busy · OR 808/1000')
+		expect(vm.$el.querySelector('.nc-tower-work-meter')).toBeNull()
+	})
+
+	it('still renders the page when freetier is missing', async () => {
+		const vm = await mount(Work)
+		expect(sectionTitles(vm.$el)).not.toContain('Free lanes')
+		expect(vm.$el.textContent).toContain('Needs Sarge')
+		expect(vm.$el.textContent).toContain('Slots 2/3')
+		expect(vm.$el.querySelector('.nc-tower-work-card')).toBeTruthy()
+
+		fetchBoard.mockResolvedValue(board({ freetier: null }))
+		const empty = await mount(Work)
+		expect(sectionTitles(empty.$el)).toEqual([
+			'Needs Sarge',
+			'Problems',
+			'Active',
+			'Queued',
+			'Done today',
+		])
+		expect(empty.$el.textContent).toContain('Fix the doubled name on card 166')
+	})
+
 	it('uses the phone layout at 375 px', async () => {
 		setWidth(375)
 		const vm = await mount(Work)

@@ -16,6 +16,8 @@
 				<span class="nc-tower-work-reset">resets {{ header.claude.resetText }}</span>
 				<span class="nc-tower-work-age">data {{ ageLabel }}</span>
 				<span v-for="(chip, index) in header.queueChips" :key="'queue-' + index" class="nc-tower-chip">{{ chip }}</span>
+				<span v-if="freePanel.show" class="nc-tower-chip">{{ freePanel.freeLine }}</span>
+				<span v-if="freePanel.show" class="nc-tower-chip">{{ freePanel.orText }}</span>
 			</div>
 			<p v-else class="nc-tower-work-header nc-tower-work-header--compact" :class="levelClass">{{ phoneHeader }}</p>
 
@@ -43,6 +45,46 @@
 				:count="1"
 				:facts="[staleText]"
 				@refresh="load" />
+
+			<Section v-if="freePanel.show"
+				id="work-free-lanes"
+				title="Free lanes"
+				:summary="freePanel.summary"
+				:severity="freePanel.severity"
+				:default-open="freePanel.defaultOpen"
+				@refresh="load">
+				<p class="nc-tower-work-free-summary">
+					<span>{{ freePanel.freeLine }}</span>
+					<span class="nc-tower-chip">{{ freePanel.orText }}</span>
+					<span v-if="freePanel.cooldownLabel" class="nc-tower-chip nc-tower-chip--warn">{{ freePanel.cooldownLabel }}</span>
+				</p>
+				<div class="nc-tower-work-list">
+					<article v-for="lane in freePanel.lanes" :key="lane.key" class="nc-tower-work-lane">
+						<div class="nc-tower-work-lane__head">
+							<span class="nc-tower-work-lane__id">{{ lane.id }}</span>
+							<span v-if="lane.model" class="nc-tower-muted">{{ lane.model }}</span>
+							<span class="nc-tower-chip" :data-badge="lane.badge">{{ lane.badge }}</span>
+							<span v-if="lane.status" class="nc-tower-chip" :class="lane.statusClass" :data-status="lane.status">{{ lane.status }}</span>
+							<span v-if="lane.job" class="nc-tower-work-lane__job">{{ lane.job }}</span>
+						</div>
+						<p v-if="lane.counts" class="nc-tower-muted nc-tower-work-lane__counts">{{ lane.counts }}</p>
+					</article>
+				</div>
+				<p v-if="freePanel.catalog" class="nc-tower-work-catalog">catalog: +{{ freePanel.catalog.newCount }} new, <span class="nc-tower-warn">{{ freePanel.catalog.deadCount }} dead</span>, <span class="nc-tower-muted">{{ freePanel.catalog.disabledCount }} disabled</span>, {{ freePanel.catalog.proposedCount }} proposed<span v-if="freePanel.catalog.age"> · age {{ freePanel.catalog.age }}</span></p>
+				<div v-if="freePanel.escalations.length">
+					<h4 class="nc-tower-work-detail__title">Escalations</h4>
+					<ul class="nc-tower-work-free-list">
+						<li v-for="(row, index) in freePanel.escalations" :key="'esc-' + index">{{ row.id }} · {{ row.state }}</li>
+					</ul>
+				</div>
+				<div v-if="freePanel.holds.length">
+					<h4 class="nc-tower-work-detail__title">Holds</h4>
+					<ul class="nc-tower-work-free-list">
+						<li v-for="(row, index) in freePanel.holds" :key="'hold-' + index">{{ row.id }} · {{ row.state }}</li>
+					</ul>
+				</div>
+				<p v-if="freePanel.digest" class="nc-tower-muted nc-tower-work-digest">{{ freePanel.digest }}</p>
+			</Section>
 
 			<div class="nc-tower-work-filters">
 				<label class="nc-tower-work-filter">
@@ -283,6 +325,340 @@ function writeFilters(value) {
 	}
 }
 
+const FREE_HOT = new Set(['building', 'reviewing', 'disabled', 'dead'])
+const FREE_WARN = new Set(['disabled', 'dead', 'cooldown', 'day-capped'])
+
+/**
+ * Finite quota or duration. A boolean is not a number.
+ *
+ * @param {*} value
+ * @return {number|null}
+ */
+function finiteNumber(value) {
+	if (typeof value === 'boolean' || value == null || value === '') {
+		return null
+	}
+	const n = typeof value === 'number' ? value : Number(value)
+	return Number.isFinite(n) ? n : null
+}
+
+/**
+ * @param {...*} values
+ * @return {string}
+ */
+function firstText(...values) {
+	for (const value of values) {
+		if (typeof value === 'string' && value.trim()) {
+			return value.trim()
+		}
+	}
+	return ''
+}
+
+/**
+ * ftq treats a missing enabled key as on. An explicit false or null is off.
+ *
+ * @param {object} lane
+ * @return {boolean}
+ */
+function laneIsEnabled(lane) {
+	if (!Object.prototype.hasOwnProperty.call(lane, 'enabled')) {
+		return true
+	}
+	return lane.enabled === true
+}
+
+/**
+ * @param {*} status
+ * @return {string}
+ */
+function laneStatus(status) {
+	return typeof status === 'string' ? status.trim().toLowerCase() : ''
+}
+
+/**
+ * Short model name. Drops a leading "<provider>/" prefix when the lane names one.
+ *
+ * @param {*} model
+ * @param {*} provider
+ * @return {string}
+ */
+function shortModel(model, provider) {
+	if (typeof model !== 'string') {
+		return ''
+	}
+	let text = model.trim()
+	const prov = typeof provider === 'string' ? provider.trim() : ''
+	if (prov && text.toLowerCase().startsWith(`${prov.toLowerCase()}/`)) {
+		text = text.slice(prov.length + 1)
+	}
+	return text
+}
+
+/**
+ * @param {number} seconds
+ * @return {string}
+ */
+function formatSpan(seconds) {
+	const s = Math.max(0, Math.round(seconds))
+	if (s >= 86400) {
+		const days = Math.floor(s / 86400)
+		const hours = Math.round((s % 86400) / 3600)
+		return hours > 0 ? `${days}d ${hours}h` : `${days}d`
+	}
+	if (s >= 3600) {
+		const hours = Math.floor(s / 3600)
+		const minutes = Math.round((s % 3600) / 60)
+		return minutes > 0 ? `${hours}h ${minutes}m` : `${hours}h`
+	}
+	if (s >= 60) {
+		return `${Math.round(s / 60)}m`
+	}
+	return `${s}s`
+}
+
+/**
+ * @param {*} value
+ * @return {number}
+ */
+function listCount(value) {
+	if (Array.isArray(value)) {
+		return value.length
+	}
+	const n = finiteNumber(value)
+	if (n == null || n < 0) {
+		return 0
+	}
+	return Math.round(n)
+}
+
+/**
+ * Today's counts. A lane with only zeros stays quiet.
+ *
+ * @param {object} lane
+ * @return {string}
+ */
+function countLine(lane) {
+	const specs = [
+		['built', 'built'],
+		['failed', 'failed'],
+		['gate_pass', 'gate pass'],
+		['gate_fix', 'fix'],
+	]
+	const parts = []
+	let any = false
+	for (const [key, label] of specs) {
+		if (!Object.prototype.hasOwnProperty.call(lane, key)) {
+			continue
+		}
+		const n = finiteNumber(lane[key])
+		if (n == null || n < 0) {
+			continue
+		}
+		const shown = Math.round(n)
+		if (shown > 0) {
+			any = true
+		}
+		parts.push(`${shown} ${label}`)
+	}
+	return any ? parts.join(' · ') : ''
+}
+
+/**
+ * @param {*} value
+ * @return {Array<{id: string, state: string}>}
+ */
+function pairList(value) {
+	if (!Array.isArray(value)) {
+		return []
+	}
+	const out = []
+	for (const row of value) {
+		if (!row || typeof row !== 'object' || Array.isArray(row)) {
+			continue
+		}
+		const id = typeof row.id === 'string' ? row.id.trim() : ''
+		const state = typeof row.state === 'string' ? row.state.trim() : ''
+		if (!id && !state) {
+			continue
+		}
+		out.push({ id, state })
+	}
+	return out
+}
+
+/**
+ * Cooldowns whose remaining_s is greater than 0. Names render as "nvidia 4m".
+ *
+ * @param {*} list
+ * @return {string}
+ */
+function cooldownText(list) {
+	if (!Array.isArray(list)) {
+		return ''
+	}
+	const names = []
+	let count = 0
+	for (const row of list) {
+		if (!row || typeof row !== 'object' || Array.isArray(row)) {
+			continue
+		}
+		const remaining = finiteNumber(row.remaining_s)
+		if (remaining == null || remaining <= 0) {
+			continue
+		}
+		count += 1
+		const name = firstText(row.id, row.provider, row.name)
+		if (name) {
+			names.push(`${name} ${formatSpan(remaining)}`)
+		}
+	}
+	if (!count) {
+		return ''
+	}
+	const head = count === 1 ? '1 cooldown' : `${count} cooldowns`
+	return names.length ? `${head} · ${names.join(' · ')}` : head
+}
+
+/**
+ * @param {*} digest
+ * @return {string}
+ */
+function digestLine(digest) {
+	if (typeof digest === 'string') {
+		return digest.trim()
+	}
+	if (!digest || typeof digest !== 'object' || Array.isArray(digest)) {
+		return ''
+	}
+	const line = typeof digest.line === 'string' ? digest.line.trim() : ''
+	const at = typeof digest.at === 'string' ? digest.at.trim() : ''
+	if (line && at) {
+		return `${line} · ${at}`
+	}
+	return line || at
+}
+
+/**
+ * @param {*} catalog
+ * @return {object|null}
+ */
+function catalogView(catalog) {
+	if (!catalog || typeof catalog !== 'object' || Array.isArray(catalog)) {
+		return null
+	}
+	const age = finiteNumber(catalog.age_s)
+	return {
+		newCount: listCount(catalog.new),
+		deadCount: listCount(catalog.dead),
+		disabledCount: listCount(catalog.disabled),
+		proposedCount: listCount(catalog.proposed),
+		age: age == null ? '' : formatSpan(Math.max(0, age)),
+	}
+}
+
+/**
+ * Read-only free-tier panel. The busy/total/OR line is the FT4 header chip.
+ * A missing freetier object hides the section. No start or stop controls.
+ *
+ * @param {object|null} board
+ * @param {object} [header] headerInfo() result
+ * @return {object}
+ */
+function buildFreePanel(board, header) {
+	const empty = {
+		show: false,
+		freeLine: '',
+		orText: '',
+		summary: '',
+		cooldownLabel: '',
+		lanes: [],
+		catalog: null,
+		escalations: [],
+		holds: [],
+		digest: '',
+		severity: 'ok',
+		defaultOpen: true,
+	}
+	const ft = board && board.freetier
+	if (!ft || typeof ft !== 'object' || Array.isArray(ft)) {
+		return empty
+	}
+	const orRemaining = finiteNumber(ft.or_remaining)
+	const orLimit = finiteNumber(ft.or_limit)
+	const fallbackOr = orRemaining == null || orLimit == null
+		? 'OR —'
+		: `OR ${orRemaining}/${orLimit}`
+
+	let laneBusy = 0
+	let laneTotal = 0
+	let hotLane = false
+	const lanes = []
+	const rawLanes = Array.isArray(ft.lanes) ? ft.lanes : []
+	rawLanes.forEach((lane, index) => {
+		if (!lane || typeof lane !== 'object' || Array.isArray(lane)) {
+			return
+		}
+		const status = laneStatus(lane.status)
+		if (laneIsEnabled(lane)) {
+			laneTotal += 1
+		}
+		if (status === 'building' || status === 'reviewing') {
+			laneBusy += 1
+		}
+		if (FREE_HOT.has(status)) {
+			hotLane = true
+		}
+		const id = firstText(lane.id, lane.lane)
+		if (!id) {
+			return
+		}
+		const trial = lane.trial === true
+		lanes.push({
+			key: `${id}-${index}`,
+			id,
+			model: shortModel(lane.model, lane.provider),
+			badge: trial ? 'trial' : 'promoted',
+			status,
+			statusClass: FREE_WARN.has(status) ? 'nc-tower-chip--warn' : '',
+			job: typeof lane.job === 'string' ? lane.job.trim() : '',
+			counts: countLine(lane),
+		})
+	})
+
+	const headerLine = header && typeof header.freeLine === 'string' ? header.freeLine : ''
+	const headerOr = header && typeof header.orText === 'string' ? header.orText : ''
+	const freeLine = headerLine || `Free ${laneBusy}/${laneTotal} busy · ${fallbackOr}`
+	const orText = headerOr || fallbackOr
+	const cooling = cooldownText(ft.cooldowns)
+	const summary = cooling ? `${freeLine} · ${cooling}` : freeLine
+	const catalog = catalogView(ft.catalog)
+	const escalations = pairList(ft.escalations)
+	const holds = pairList(ft.holds)
+	const catalogHot = catalog != null && (catalog.deadCount > 0 || catalog.disabledCount > 0)
+	const attention = hotLane || catalogHot || escalations.length > 0 || holds.length > 0
+	const warn = lanes.some((lane) => lane.status === 'disabled' || lane.status === 'dead')
+		|| catalogHot
+		|| escalations.length > 0
+		|| holds.length > 0
+
+	return {
+		show: true,
+		freeLine,
+		orText,
+		summary,
+		cooldownLabel: cooling,
+		lanes,
+		catalog,
+		escalations,
+		holds,
+		digest: digestLine(ft.digest),
+		severity: warn ? 'warn' : 'ok',
+		// Building, reviewing, disabled, or dead lanes, plus escalations and holds, start open.
+		defaultOpen: attention,
+	}
+}
+
 /**
  * Work board. Polls the schema-1 view-model every 30 seconds.
  * Controls only request a command. The runner re-checks before it runs one.
@@ -321,6 +697,9 @@ export default {
 		header() {
 			return headerInfo(this.board, Date.now())
 		},
+		freePanel() {
+			return buildFreePanel(this.sourceBoard, this.header)
+		},
 		sections() {
 			return buildSections(this.board, Date.now())
 		},
@@ -357,7 +736,11 @@ export default {
 			const weekly = this.header.claude.sevenDay == null
 				? '—'
 				: `${Math.round(this.header.claude.sevenDay * 100)}%`
-			return `Slots ${this.header.slotsText} · Claude wk ${weekly} · ${this.header.problemCount} problems`
+			const base = `Slots ${this.header.slotsText} · Claude wk ${weekly} · ${this.header.problemCount} problems`
+			if (!this.freePanel.show) {
+				return base
+			}
+			return `${base} · ${this.freePanel.freeLine}`
 		},
 		staleText() {
 			const age = this.header.dataAgeS == null ? 'unknown age' : `${this.header.dataAgeS} s old`
@@ -1213,9 +1596,7 @@ export default {
 
 .nc-tower-work-header--compact {
 	margin: 0 0 8px;
-	white-space: nowrap;
-	overflow: hidden;
-	text-overflow: ellipsis;
+	overflow-wrap: anywhere;
 }
 
 .nc-tower-work-level--amber {
@@ -1259,6 +1640,47 @@ export default {
 	display: flex;
 	flex-direction: column;
 	gap: 8px;
+}
+
+.nc-tower-work-free-summary {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 6px 8px;
+	margin: 0 0 8px;
+	overflow-wrap: anywhere;
+}
+
+.nc-tower-work-lane {
+	border: 1px solid var(--color-border);
+	border-radius: var(--border-radius-large, 8px);
+	padding: 8px 10px;
+	min-width: 0;
+}
+
+.nc-tower-work-lane__head {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 6px 8px;
+	min-width: 0;
+}
+
+.nc-tower-work-lane__id {
+	font-weight: 600;
+}
+
+.nc-tower-work-catalog,
+.nc-tower-work-digest,
+.nc-tower-work-lane__counts,
+.nc-tower-work-lane__job {
+	margin: 4px 0 0;
+	overflow-wrap: anywhere;
+}
+
+.nc-tower-work-free-list {
+	margin: 0;
+	padding-inline-start: 1.2em;
 }
 
 .nc-tower-work-card,
