@@ -267,6 +267,190 @@ class TestBuildGrades(unittest.TestCase):
         self.assertTrue(by_id["flint"]["disabled"])
         self.assertEqual(by_id["flint"]["disabled_reason"], "quota")
 
+    def test_unknown_success_is_u_and_zero_built_is_f(self):
+        self.assertEqual(grade_lane({
+            "attempts_reached": 5, "built": 4, "success": None,
+        }), "U")
+        self.assertEqual(grade_lane({
+            "attempts_reached": 5, "built": 0, "success": None,
+        }), "F")
+        self.assertEqual(grade_lane({
+            "attempts_reached": 5, "built": 4, "success": float("nan"),
+        }), "U")
+
+    def test_real_build_outcomes(self):
+        # built counts. tests_failed and failed/no_commits reached the model
+        # and do not count as built. context_overflow reached and missed.
+        rows = [
+            _row("2026-12-01 10:00:00", "nemovl", "build", "built"),
+            _row("2026-12-01 10:01:00", "nemovl", "build", "tests_failed", "tests_failed"),
+            _row("2026-12-01 10:02:00", "nemovl", "build", "failed", "no_commits"),
+            _row("2026-12-01 10:03:00", "free-a", "build", "context_overflow", "context_overflow"),
+            _row("2026-12-01 10:04:00", "free-a", "build", "context_overflow", "context_overflow"),
+            _row("2026-12-01 10:05:00", "free-a", "build", "context_overflow", "context_overflow"),
+        ]
+        out = build_grades(rows, LANES, {}, NOW)
+        by_id = {r["id"]: r for r in out}
+        self.assertEqual(by_id["nemovl"]["attempts"], 3)
+        self.assertEqual(by_id["nemovl"]["built"], 1)
+        self.assertEqual(by_id["nemovl"]["success_text"], "1/3 built (33%)")
+        self.assertEqual(by_id["nemovl"]["grade"], "C")
+        self.assertEqual(by_id["nemovl"]["last_error"], "no_commits")
+        self.assertEqual(by_id["free-a"]["attempts"], 3)
+        self.assertEqual(by_id["free-a"]["built"], 0)
+        self.assertEqual(by_id["free-a"]["grade"], "F")
+        self.assertEqual(by_id["free-a"]["last_error"], "context_overflow")
+
+    def test_waits_and_blocks_stay_out_of_the_rate(self):
+        rows = [
+            _row("2026-12-01 09:00:00", "nemovl", "build", "provider_wait", "rate_limit"),
+            _row("2026-12-01 09:10:00", "nemovl", "build", "provider_wait", "rate_limit"),
+            _row("2026-12-01 10:00:00", "nemovl", "build", "built"),
+            _row("2026-12-01 10:01:00", "nemovl", "build", "built"),
+            _row("2026-12-01 10:02:00", "nemovl", "build", "built"),
+            _row("2026-12-01 11:00:00", "free-a", "build", "blocked_input", "by_guard"),
+            _row("2026-12-01 11:05:00", "free-a", "build", "harness_refused", "clawjob_no_record"),
+            _row("2026-12-01 11:10:00", "flint", "build", "blocked_input", "clawjob_refused_model"),
+        ]
+        out = build_grades(rows, LANES, {}, NOW)
+        by_id = {r["id"]: r for r in out}
+        self.assertEqual(by_id["nemovl"]["attempts"], 3)
+        self.assertEqual(by_id["nemovl"]["built"], 3)
+        self.assertEqual(by_id["nemovl"]["grade"], "A-")
+        self.assertEqual(by_id["nemovl"]["last_error"], "rate_limit")
+        self.assertEqual(by_id["free-a"]["attempts"], 0)
+        self.assertEqual(by_id["free-a"]["grade"], "U")
+        self.assertEqual(by_id["free-a"]["success_text"], "no attempts reached")
+        self.assertEqual(by_id["free-a"]["last_error"], "clawjob_no_record")
+        self.assertTrue(by_id["flint"]["disabled"])
+        self.assertEqual(by_id["flint"]["attempts"], 0)
+        self.assertEqual(by_id["flint"]["grade"], "U")
+        self.assertEqual(by_id["flint"]["last_error"], "clawjob_refused_model")
+
+    def test_pass_with_notes_counts_and_merge_does_not(self):
+        rows = [
+            _row("2026-12-01 10:00:00", "nemovl", "build", "built"),
+            _row("2026-12-01 10:01:00", "nemovl", "build", "built"),
+            _row("2026-12-01 10:02:00", "nemovl", "build", "built"),
+            _row("2026-12-01 10:03:00", "nemovl", "gate", "PASS WITH NOTES",
+                 gate_verdict="PASS WITH NOTES"),
+            _row("2026-12-01 10:04:00", "nemovl", "gate", "PASS", gate_verdict="PASS"),
+            _row("2026-12-01 10:05:00", "nemovl", "gate", "FIX NEEDED",
+                 gate_verdict="FIX NEEDED"),
+            _row("2026-12-01 10:06:00", "nemovl", "gate", "NO_VERDICT",
+                 gate_verdict="NO_VERDICT"),
+            _row("2026-12-01 10:07:00", "nemovl", "gate", "GATE_FAILED",
+                 "aborted_denied_execs", gate_verdict="GATE_FAILED"),
+            _row("2026-12-01 10:08:00", "nemovl", "merge", "hold_ready",
+                 gate_verdict="PASS WITH NOTES"),
+            _row("2026-12-01 10:09:00", "nemovl", "paid", "built"),
+        ]
+        out = build_grades(rows, LANES, {}, NOW)
+        by_id = {r["id"]: r for r in out}
+        self.assertEqual(by_id["nemovl"]["attempts"], 3)
+        self.assertEqual(by_id["nemovl"]["built"], 3)
+        # PASS and PASS WITH NOTES pass. FIX NEEDED does not.
+        # GATE_FAILED, NO_VERDICT, and the copied merge verdict do not count.
+        self.assertEqual(by_id["nemovl"]["verdict_text"], "2/3 pass")
+        self.assertEqual(by_id["nemovl"]["grade"], "A-")
+        self.assertEqual(by_id["nemovl"]["last_error"], "aborted_denied_execs")
+
+    def test_window_boundary_and_future(self):
+        inside = datetime.fromtimestamp(NOW - 86400, PT).strftime("%Y-%m-%d %H:%M:%S")
+        outside = datetime.fromtimestamp(NOW - 86400 - 1, PT).strftime("%Y-%m-%d %H:%M:%S")
+        future = datetime.fromtimestamp(NOW + 60, PT).strftime("%Y-%m-%d %H:%M:%S")
+        rows = [
+            _row(inside, "nemovl", "build", "built"),
+            _row(outside, "nemovl", "build", "built"),
+            _row(future, "nemovl", "build", "built"),
+        ]
+        out = build_grades(rows, LANES, {}, NOW)
+        by_id = {r["id"]: r for r in out}
+        self.assertEqual(by_id["nemovl"]["attempts"], 1)
+        self.assertEqual(by_id["nemovl"]["built"], 1)
+
+    def test_only_old_rows_say_outside_the_window(self):
+        rows = [_row("2026-11-29 10:00:00", "nemovl", "build", "built")]
+        out = build_grades(rows, LANES, {}, NOW)
+        by_id = {r["id"]: r for r in out}
+        self.assertEqual(by_id["nemovl"]["attempts"], 0)
+        self.assertEqual(by_id["nemovl"]["grade"], "U")
+        self.assertEqual(by_id["nemovl"]["success_text"], "no attempts in window")
+
+    def test_epoch_and_utc_timestamps(self):
+        epoch = datetime(2026, 12, 1, 10, 0, 0, tzinfo=PT).timestamp()
+        rows = [
+            _row(epoch, "nemovl", "build", "built"),
+            _row("2026-12-01T18:00:00Z", "free-a", "build", "built"),
+            _row(str(int(epoch)), "flint", "build", "failed", "boom"),
+        ]
+        out = build_grades(rows, LANES, {}, NOW)
+        by_id = {r["id"]: r for r in out}
+        self.assertEqual(by_id["nemovl"]["attempts"], 1)
+        # 18:00 UTC is 10:00 PT on this date, inside the window.
+        self.assertEqual(by_id["free-a"]["attempts"], 1)
+        self.assertEqual(by_id["flint"]["attempts"], 1)
+        self.assertEqual(by_id["flint"]["last_error"], "boom")
+
+    def test_bad_timestamp_is_unknown(self):
+        rows = [
+            _row("not-a-time", "nemovl", "build", "built"),
+            _row("", "nemovl", "build", "built"),
+        ]
+        out = build_grades(rows, LANES, {}, NOW)
+        by_id = {r["id"]: r for r in out}
+        self.assertEqual(by_id["nemovl"]["attempts"], 0)
+        self.assertEqual(by_id["nemovl"]["grade"], "U")
+        self.assertEqual(by_id["nemovl"]["success_text"], "unknown (bad timestamp)")
+        self.assertNotEqual(by_id["nemovl"]["success_text"], "0/0 built (0%)")
+
+    def test_bad_clock_is_unknown(self):
+        rows = [_row("2026-12-01 10:00:00", "nemovl", "build", "built")]
+        out = build_grades(rows, LANES, {}, None)
+        by_id = {r["id"]: r for r in out}
+        self.assertEqual(by_id["nemovl"]["grade"], "U")
+        self.assertEqual(by_id["nemovl"]["attempts"], 0)
+        self.assertEqual(by_id["nemovl"]["success_text"], "unknown (bad clock)")
+
+    def test_flint_disabled_note(self):
+        lanes = [{
+            "lane": "flint",
+            "model": "openrouter/recursive/flint-v1.0:free",
+            "provider": "openrouter",
+            "enabled": False,
+            "disabled_note": "FLINT_BLOCKED in clawjob on purpose (loops on denied execs); stays off",
+        }]
+        out = build_grades([], lanes, None, NOW)
+        self.assertEqual(len(out), 1)
+        self.assertTrue(out[0]["disabled"])
+        self.assertFalse(out[0]["probation"])
+        self.assertIn("FLINT_BLOCKED", out[0]["disabled_reason"])
+        self.assertNotIn("secret", out[0]["disabled_reason"].lower())
+
+    def test_full_probation_state_has_no_badge(self):
+        prob = {"nemovl": {"state": "full", "probes_today": 0, "clean_streak": 5}}
+        out = build_grades([], LANES, prob, NOW)
+        by_id = {r["id"]: r for r in out}
+        self.assertFalse(by_id["nemovl"]["probation"])
+
+    def test_secret_reason_is_withheld(self):
+        rows = [_row(
+            "2026-12-01 10:00:00", "nemovl", "build", "failed",
+            "sk-antSDK03-skia908skia908leak secret here",
+        )]
+        out = build_grades(rows, LANES, {}, NOW)
+        by_id = {r["id"]: r for r in out}
+        self.assertEqual(by_id["nemovl"]["last_error"], "reason withheld")
+        self.assertNotIn("sk-", by_id["nemovl"]["last_error"])
+
+    def test_summer_pt_timestamp_is_pdt(self):
+        # 2026-07-01 is PDT (UTC-7). 11:00 PT is one hour before noon PT.
+        summer = datetime(2026, 7, 1, 12, 0, 0, tzinfo=PT).timestamp()
+        rows = [_row("2026-07-01 11:00:00", "nemovl", "build", "built")]
+        out = build_grades(rows, LANES, {}, summer)
+        by_id = {r["id"]: r for r in out}
+        self.assertEqual(by_id["nemovl"]["attempts"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()
