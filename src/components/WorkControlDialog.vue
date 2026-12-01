@@ -287,6 +287,10 @@ export default {
 </script>
 
 <style lang="scss" scoped>
+.nc-tower-work-dialog.modal-mask {
+	background-color: var(--color-box-shadow);
+}
+
 .nc-tower-work-dialog {
 	&__message,
 	&__warn,

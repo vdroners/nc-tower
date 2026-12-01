@@ -73,7 +73,7 @@ export default {
 			tabs: [
 				{ id: 'home', label: 'Home', route: '', icon: 'home' },
 				{ id: 'ops', label: 'Ops', route: 'ops', icon: 'activity' },
-				{ id: 'work', label: 'Work', route: 'work', icon: 'activity' },
+				{ id: 'work', label: 'Work', route: 'work', icon: 'clipboard' },
 				{ id: 'host', label: 'Host', route: 'host', icon: 'server' },
 				{ id: 'apps', label: 'Apps', route: 'apps', icon: 'grid' },
 				{ id: 'system', label: 'System', route: 'system', icon: 'settings' },
@@ -236,9 +236,9 @@ export default {
  * shares one definition. They were previously redeclared scoped per-file, so
  * e.g. Ops' NIC-link chips and System's status text silently rendered
  * unstyled — the class existed only in another component's scope. */
-.nc-tower-chip--ok { background: var(--color-success); color: #fff; }
-.nc-tower-chip--warn { background: var(--color-warning); color: #000; }
-.nc-tower-chip--crit { background: var(--color-error); color: #fff; }
+.nc-tower-chip--ok { background: var(--color-success); color: var(--color-primary-element-text); }
+.nc-tower-chip--warn { background: var(--color-warning); color: var(--color-primary-element-text); }
+.nc-tower-chip--crit { background: var(--color-error); color: var(--color-primary-element-text); }
 .nc-tower-chip--active { outline: 2px solid var(--color-primary-element); }
 .nc-tower-chip--clickable { cursor: pointer; }
 
