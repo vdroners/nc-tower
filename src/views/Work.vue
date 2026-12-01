@@ -13,6 +13,7 @@
 					<span>weekly</span>
 					<UsageBar :percent="weeklyPercent" :warn="85" :crit="98" />
 				</span>
+				<span v-if="usageAgeText" class="nc-tower-work-usage-age">{{ usageAgeText }}</span>
 				<span class="nc-tower-work-reset">resets {{ header.claude.resetText }}</span>
 				<span class="nc-tower-work-age">data {{ ageLabel }}</span>
 				<span v-for="(chip, index) in header.queueChips" :key="'queue-' + index" class="nc-tower-chip">{{ chip }}</span>
@@ -729,6 +730,20 @@ export default {
 		},
 		weeklyPercent() {
 			return this.fractionPercent(this.header.claude.sevenDay)
+		},
+		/**
+		 * Claude usage age from the view-model. Empty when the field is missing
+		 * so the header does not invent a stamp.
+		 *
+		 * @return {string}
+		 */
+		usageAgeText() {
+			const claude = this.header && this.header.claude
+			const text = claude && typeof claude.ageText === 'string' ? claude.ageText.trim() : ''
+			if (!text || text === '—') {
+				return ''
+			}
+			return text
 		},
 		ageLabel() {
 			if (this.header.dataAgeS == null) {

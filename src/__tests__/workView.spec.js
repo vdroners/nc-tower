@@ -224,6 +224,38 @@ describe('Work view', () => {
 		expect(stop).toHaveBeenCalled()
 	})
 
+	it('renders the Claude usage age next to the meters and omits it when missing', async () => {
+		const vm = await mount(Work)
+		const header = vm.$el.querySelector('.nc-tower-work-header:not(.nc-tower-work-header--compact)')
+		const age = header.querySelector('.nc-tower-work-usage-age')
+		expect(age).toBeTruthy()
+		expect(age.textContent.trim()).toBe('0 min')
+		expect(header.querySelector('.nc-tower-work-meter')).toBeTruthy()
+		expect(age.compareDocumentPosition(header.querySelector('.nc-tower-work-reset')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+
+		fetchBoard.mockResolvedValue(board({
+			claude: {
+				five_hour: 0.20,
+				seven_day: 0.92,
+				resets: { seven_day: '2026-12-03T04:00:00-08:00' },
+			},
+		}))
+		const missing = await mount(Work)
+		expect(missing.$el.querySelector('.nc-tower-work-usage-age')).toBeNull()
+		expect(missing.$el.textContent).toContain('resets Thu 4:00 AM PT')
+
+		fetchBoard.mockResolvedValue(board({
+			claude: {
+				five_hour: 0.20,
+				seven_day: 0.92,
+				resets: { seven_day: '2026-12-03T04:00:00-08:00' },
+				age_s: 1800,
+			},
+		}))
+		const stamped = await mount(Work)
+		expect(stamped.$el.querySelector('.nc-tower-work-usage-age').textContent.trim()).toBe('30 min')
+	})
+
 	it('shows a problem card title and stage, est and verified bars, and claimed text', async () => {
 		const vm = await mount(Work)
 		const card = [...vm.$el.querySelectorAll('.nc-tower-work-card')].find((el) => {
