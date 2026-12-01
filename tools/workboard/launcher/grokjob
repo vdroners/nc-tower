@@ -1,7 +1,7 @@
 #!/bin/bash
 # grokjob <name> <prompt-file> [dir] : headless Grok Build CLI in tmux, logged
-# Slot locks (Sarge OK 2026-11-15 09:16 PT): up to JOB_MAX_SLOTS (default 3) parallel jobs shared
-# with ccjob/cursorjob; slot 1 = ~/claude-jobs/.lock, 2 = .lock.s2, 3 = .lock.s3 (+ .name, .dir).
+# Slot locks (Sarge 2026-11-30 12:36 PT, raised 2026-12-01): family caps grok=20, cursor=5, claude=0
+# (until Thu Dec 3) via joblock.sh; physical slots .lock, .lock.s2 .. (+ .name, .dir).
 # The launcher picks the slot (~/.local/bin/joblock.sh) and hands it to --_run as JOB_LOCK.
 # Shared grok state (serena/codegraph enable flags in ~/.grok/config.toml, ~/.grok/hooks/rtk-job.json)
 # is only switched off when no other grok: job is still running.

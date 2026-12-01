@@ -8,6 +8,8 @@ PY=/usr/bin/python3
 home=$(mktemp -d /tmp/rr-cccur.XXXXXX)
 echo "temp $home"
 export HOME="$home"
+# The live claude family cap is 0 until Thu Dec 3; the ccjob fixture needs one slot.
+export JOB_MAX_CLAUDE=1
 mkdir -p "$HOME/.local/bin" "$HOME/claude-jobs" "$HOME/bin"
 cp "$ROOT_LAUNCH/joblock.sh" "$HOME/.local/bin/joblock.sh"
 chmod 755 "$HOME/.local/bin/joblock.sh"
