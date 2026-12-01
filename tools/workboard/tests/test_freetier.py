@@ -6,7 +6,10 @@ Run from repo root: python3 -m unittest tools/workboard/tests/test_freetier.py
 
 import json
 import os
+import shutil
+import subprocess
 import sys
+import tempfile
 import unittest
 from datetime import datetime, timezone
 
@@ -371,6 +374,123 @@ class TestFreetier(unittest.TestCase):
             ],
         )
         self.assertEqual(_by_id(out)["kimi"]["status"], "idle")
+
+    def test_rebase_and_alfred_are_holds_and_paid_wait_stays(self):
+        out = build_freetier(
+            _cfg(_lane("kimi")),
+            {
+                "jobs": [
+                    {"id": "wait-1", "state": "paid_wait"},
+                    {"id": "run-1", "state": "paid_running"},
+                    {"id": "hold-1", "state": "hold_ready"},
+                    {"id": "rebase-1", "state": "needs_rebase", "branch": "feat/rebase-1", "base": "main"},
+                    {"id": "alfred-1", "state": "needs_alfred"},
+                    {"id": "ordinary", "state": "pending"},
+                    {"id": "done", "state": "merged"},
+                ]
+            },
+            {},
+            {},
+            {},
+            [],
+            {},
+            None,
+            now=NOW,
+        )
+        self.assertEqual(
+            out["escalations"],
+            [
+                {"id": "wait-1", "state": "paid_wait"},
+                {"id": "run-1", "state": "paid_running"},
+            ],
+        )
+        self.assertEqual(
+            out["holds"],
+            [
+                {"id": "hold-1", "state": "hold_ready"},
+                {"id": "rebase-1", "state": "needs_rebase"},
+                {"id": "alfred-1", "state": "needs_alfred"},
+            ],
+        )
+
+    def test_on_default_branch_clears_hold_in_the_view_only(self):
+        root = tempfile.mkdtemp(prefix="ft-hold-")
+        try:
+            self._git(root, "init", "-b", "main")
+            self._git(root, "config", "user.email", "test@example.com")
+            self._git(root, "config", "user.name", "Test")
+            with open(os.path.join(root, "readme.txt"), "w", encoding="utf-8") as handle:
+                handle.write("landed\n")
+            self._git(root, "add", "readme.txt")
+            self._git(root, "commit", "-m", "landed")
+            self._git(root, "branch", "feat/already")
+            self._git(root, "checkout", "-b", "feat/still-out")
+            with open(os.path.join(root, "readme.txt"), "w", encoding="utf-8") as handle:
+                handle.write("still out\n")
+            self._git(root, "add", "readme.txt")
+            self._git(root, "commit", "-m", "still out")
+            out = build_freetier(
+                _cfg(),
+                {
+                    "jobs": [
+                        {
+                            "id": "landed",
+                            "state": "needs_rebase",
+                            "repo": root,
+                            "branch": "feat/already",
+                            "base": "main",
+                        },
+                        {
+                            "id": "still-out",
+                            "state": "needs_alfred",
+                            "repo": root,
+                            "branch": "feat/still-out",
+                            "base": "main",
+                        },
+                        {
+                            "id": "wait-1",
+                            "state": "paid_wait",
+                            "repo": root,
+                            "branch": "feat/already",
+                            "base": "main",
+                        },
+                        {
+                            "id": "no-repo",
+                            "state": "needs_rebase",
+                            "repo": os.path.join(root, "missing"),
+                            "branch": "feat/already",
+                            "base": "main",
+                        },
+                    ]
+                },
+                {},
+                {},
+                {},
+                [],
+                {},
+                None,
+                now=NOW,
+            )
+        finally:
+            shutil.rmtree(root)
+        self.assertEqual(out["escalations"], [{"id": "wait-1", "state": "paid_wait"}])
+        self.assertEqual(
+            out["holds"],
+            [
+                {"id": "still-out", "state": "needs_alfred"},
+                {"id": "no-repo", "state": "needs_rebase"},
+            ],
+        )
+        blob = json.dumps(out)
+        self.assertNotIn("landed", blob)
+
+    def _git(self, root, *args):
+        subprocess.run(
+            ["git", "-C", root, *args],
+            check=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
 
     def test_digest_line_is_scrubbed_and_capped(self):
         long_line = "merged " * 40

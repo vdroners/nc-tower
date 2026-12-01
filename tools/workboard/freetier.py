@@ -2,9 +2,13 @@
 """
 Work board FT1: free-tier view-model.
 
-Pure module. Callers pass already-loaded lanes, queue, cooldown, quota,
-lane-day counts, grade rows, catalog, and digest. This module never opens
-files, environment variables, prompts, or credentials.
+Callers pass already-loaded lanes, queue, cooldown, quota, lane-day counts,
+grade rows, catalog, and digest. This module does not read environment
+variables, prompts, or credentials, and it never writes the queue. A
+``needs_rebase`` or ``needs_alfred`` row is a hold. When that row's branch
+is already contained in the job's base ref, the view shows ``merged``
+instead. That check is one read-only git query and leaves the hold in
+place when git cannot answer.
 
 Every string it returns is scrubbed and capped at 140 characters. When
 ``scrub.scrub_line`` is importable it does that work. Otherwise a drop-word
@@ -15,7 +19,9 @@ either way so a short planted key cannot leave the module raw.
 Run from repo root: python3 -m unittest tools/workboard/tests/test_freetier.py
 """
 
+import os
 import re
+import subprocess
 import time
 from datetime import datetime, timezone
 
@@ -43,7 +49,10 @@ _FLOAT_TEXT = re.compile(r"-?\d+(?:\.\d+)?")
 _GRADE_KEYS = ("built", "failed", "gate_pass", "gate_fix")
 _FAIL_OUTCOMES = ("failed", "tests_failed", "no_commits")
 _ESCALATION_STATES = ("paid_wait", "paid_running")
-_HOLD_STATE = "hold_ready"
+_HOLD_STATES = ("hold_ready", "needs_rebase", "needs_alfred")
+# View-only. The queue file stays as the caller loaded it.
+_ON_DEFAULT_HOLDS = ("needs_rebase", "needs_alfred")
+_REF_NAME = re.compile(r"\A(?!.*\.\.)[A-Za-z0-9][A-Za-z0-9._/-]{0,199}\Z")
 
 _scrub_line = None
 _scrub_checked = False
@@ -448,6 +457,66 @@ def lane_row(lane, job=None, kind=None, day_used=None, cooldown_s=0, grades=None
     return row
 
 
+def _ref_name(value):
+    """A branch or base name git may resolve. Rejects options and ``..``."""
+    if not isinstance(value, str):
+        return None
+    name = value.strip()
+    if not name or not _REF_NAME.match(name):
+        return None
+    return name
+
+
+def _branch_on_default(job):
+    """True when ``branch`` is already contained in the job's base ref.
+
+    Read-only. A missing repo, a bad ref, or any git failure returns False
+    so the row stays a hold. This does not write the queue.
+    """
+    repo = job.get("repo")
+    branch = _ref_name(job.get("branch"))
+    base = _ref_name(job.get("base")) or "main"
+    if branch is None or not isinstance(repo, str):
+        return False
+    repo = repo.strip()
+    if not repo.startswith("/") or len(repo) > 512 or not os.path.isdir(repo):
+        return False
+    try:
+        done = subprocess.run(
+            [
+                "git",
+                "-c",
+                "safe.directory=*",
+                "-C",
+                repo,
+                "merge-base",
+                "--is-ancestor",
+                branch,
+                base,
+            ],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=2,
+            check=False,
+            env={
+                "PATH": "/usr/local/bin:/usr/bin:/bin",
+                "GIT_TERMINAL_PROMPT": "0",
+                "HOME": os.environ.get("HOME", ""),
+            },
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return done.returncode == 0
+
+
+def _view_state(job):
+    """Queue state as the free-tier view should show it. Does not write."""
+    state = job.get("state")
+    if state in _ON_DEFAULT_HOLDS and _branch_on_default(job):
+        return "merged"
+    return state
+
+
 def _running(queue):
     """lane -> {kind: first job id}, plus escalation and hold pairs in queue order."""
     by_lane = {}
@@ -459,10 +528,10 @@ def _running(queue):
     for job in jobs:
         if not isinstance(job, dict):
             continue
-        state = job.get("state")
+        state = _view_state(job)
         if state in _ESCALATION_STATES:
             escalations.append((job.get("id"), state))
-        elif state == _HOLD_STATE:
+        elif state in _HOLD_STATES:
             holds.append((job.get("id"), state))
         run = job.get("run")
         if not isinstance(run, dict):

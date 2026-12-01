@@ -53,8 +53,93 @@ test_launcher_call_sites() {
     "$HERE/../grokjob" "$HERE/../cursorjob" "$HERE/../ccjob"
 }
 
+# A held flock must not look like a successful release while the lock file remains.
+test_flock_failure() {
+  local lock="$ROOT/busy.lock" holder rc=0
+  make_lock "$lock" 12345
+  (
+    flock -w 2 9 || exit 1
+    sleep 8
+  ) 9>>"$lock.flock" &
+  holder=$!
+  sleep 0.3
+  JOBLOCK_RELEASE_WAIT=1 JOBLOCK_RELEASE_TRIES=2 \
+    joblock_release "$lock" 12345 2>"$ROOT/busy.err" || rc=$?
+  kill "$holder" 2>/dev/null || true
+  wait "$holder" 2>/dev/null || true
+  [ "$rc" -ne 0 ] || return 1
+  [ -f "$lock" ] && [ -f "$lock.name" ] && [ -f "$lock.dir" ]
+}
+
+# The pane may exec bash after a real release. The lock file must already be gone.
+test_exec_bash() {
+  local lock="$ROOT/pane.lock" script="$ROOT/inner.sh" pidfile="$ROOT/pane.pid" i pane
+  make_lock "$lock" 1
+  cat > "$script" <<EOF
+#!/bin/bash
+lock=$(printf '%q' "$lock")
+# shellcheck disable=SC1090
+. $(printf '%q' "$HERE/../joblock.sh")
+echo \$\$ > "\$lock"
+echo test:name > "\$lock.name"
+printf '/test/dir\n' > "\$lock.dir"
+joblock_release "\$lock" "\$\$" || exit 1
+echo \$\$ > $(printf '%q' "$pidfile")
+exec bash -c 'exec sleep 30'
+EOF
+  bash "$script" &
+  for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 25 30 35 40; do
+    [ -s "$pidfile" ] && [ ! -e "$lock" ] && break
+    sleep 0.1
+  done
+  [ ! -e "$lock" ] && [ ! -e "$lock.name" ] && [ ! -e "$lock.dir" ] || return 1
+  pane=$(cat "$pidfile")
+  kill -0 "$pane" 2>/dev/null || return 1
+  kill "$pane" 2>/dev/null || true
+  wait "$pane" 2>/dev/null || true
+}
+
+# A killed pane releases only while its pid is still the one in the lock.
+test_killed_pane() {
+  local lock="$ROOT/kill.lock" script="$ROOT/kill.sh" pid
+  make_lock "$lock" 1
+  cat > "$script" <<EOF
+#!/bin/bash
+lock=$(printf '%q' "$lock")
+# shellcheck disable=SC1090
+. $(printf '%q' "$HERE/../joblock.sh")
+echo \$\$ > "\$lock"
+trap 'joblock_release "\$lock" "\$\$" || true; exit 129' HUP INT TERM
+while :; do read -t 30 _ || true; done
+EOF
+  bash "$script" &
+  pid=$!
+  sleep 0.3
+  kill -TERM "$pid" 2>/dev/null || true
+  wait "$pid" 2>/dev/null || true
+  [ ! -e "$lock" ] && [ ! -e "$lock.name" ] && [ ! -e "$lock.dir" ] || return 1
+
+  lock="$ROOT/kill-other.lock"
+  script="$ROOT/kill-other.sh"
+  make_lock "$lock" 99999
+  cat > "$script" <<EOF
+#!/bin/bash
+lock=$(printf '%q' "$lock")
+# shellcheck disable=SC1090
+. $(printf '%q' "$HERE/../joblock.sh")
+trap 'joblock_release "\$lock" "\$\$" || true; exit 129' HUP INT TERM
+while :; do read -t 30 _ || true; done
+EOF
+  bash "$script" &
+  pid=$!
+  sleep 0.3
+  kill -TERM "$pid" 2>/dev/null || true
+  wait "$pid" 2>/dev/null || true
+  [ -f "$lock" ] && [ -f "$lock.name" ] && [ -f "$lock.dir" ]
+}
+
 failed=0
-for case_name in own_pid other_pid missing_lock concurrent launcher_call_sites; do
+for case_name in own_pid other_pid missing_lock concurrent launcher_call_sites flock_failure exec_bash killed_pane; do
   if "test_$case_name"; then
     echo "PASS: $case_name"
   else

@@ -106,8 +106,6 @@ classify_status() {
   local rc=$1 runlog=$2
   if grep -qE '^Error: max turns reached$|^\{"type":"max_turns_reached"\}|"stopReason":"max_turn_requests"' "$runlog"; then
     echo maxturns
-  elif grep -qE 'Error: max turns reached' "$runlog"; then
-    echo maxturns
   elif [ "$rc" -ne 0 ]; then
     echo error
   else
@@ -211,6 +209,10 @@ if [ "${1:-}" = "--_run" ]; then
   lock="${JOB_LOCK:-${jobs_dir}/.lock}"
   echo $$ > "$lock"
   echo "grok:${name}" > "${lock}.name"
+  # The window shell execs bash after --_run and does not own this pid.
+  # A signal to this child still has to drop the lock when we still own it.
+  trap 'joblock_release "$lock" "$$" || true' EXIT
+  trap 'joblock_release "$lock" "$$" || true; exit 129' HUP INT TERM
 
   grok_bin="${GROK_BIN:-$grok_default}"
   turns="${GROK_MAX_TURNS:-300}"
