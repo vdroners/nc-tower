@@ -101,6 +101,15 @@ def _stale(as_of_epoch, now, window):
     return (now - stamp) > window
 
 
+def _reading_text(as_of, stale):
+    """as-of text for a reading; a missing stamp is never filled with `now`."""
+    stamp = _as_float(as_of)
+    if stamp is None:
+        return "as of unknown age (stale)"
+    tail = " (stale)" if stale else ""
+    return "as of %s%s" % (_pt(stamp), tail)
+
+
 def _slots(slots, key):
     if not isinstance(slots, dict):
         return None
@@ -122,21 +131,28 @@ def _slot_texts(slot):
 
 
 def _cost(cli_cost, key):
-    """(cost_text, runs_today) for one cli_cost entry, labelled CLI-reported."""
+    """(cost_text, runs_today) for one cli_cost entry, labelled CLI-reported.
+
+    `runs_today` is None when no entry was read, so callers never show a
+    fabricated 0 run count (T-a).
+    """
     if not isinstance(cli_cost, dict):
-        return "", 0
+        return "", None
     entry = cli_cost.get(key)
     if not isinstance(entry, dict):
-        return "", 0
+        return "", None
     today = _as_float(entry.get("today"))
     week = _as_float(entry.get("week"))
-    runs = _as_int(entry.get("runs_today")) or 0
+    runs = _as_int(entry.get("runs_today"))
     parts = ["CLI-reported"]
     if today is not None:
         parts.append("$%.2f today" % today)
     if week is not None:
         parts.append("$%.2f wk" % week)
-    parts.append("%d runs" % runs)
+    if runs is None:
+        parts.append("unknown runs")
+    else:
+        parts.append("%d runs" % runs)
     return ", ".join(parts), runs
 
 
@@ -164,9 +180,7 @@ def _paid_route(route_id, label, slots_key, cost_key, inp, now):
                     texts = ("%g%%" % pct, "unknown")
                 if _stale(as_of, now, SNAPSHOT_WINDOW):
                     stale = True
-                    as_of_text = "as of %s (stale)" % _pt(_as_float(as_of) or now)
-                else:
-                    as_of_text = "as of %s" % _pt(_as_float(as_of))
+                as_of_text = _reading_text(as_of, stale)
     elif route_id == "cursor":
         pool = inp.get("cursor_pool")
         if isinstance(pool, dict):
@@ -176,12 +190,11 @@ def _paid_route(route_id, label, slots_key, cost_key, inp, now):
             if pct is not None and texts is None:
                 limit = "unknown" if cap_pct is None else "%g%% cap" % cap_pct
                 texts = ("%g%%" % pct, limit)
-            if as_of is not None:
-                if _stale(as_of, now, CURSOR_POOL_WINDOW):
-                    stale = True
-                    as_of_text = "as of %s (stale)" % _pt(_as_float(as_of) or now)
-                else:
-                    as_of_text = "as of %s" % _pt(_as_float(as_of))
+            # No `as_of is not None` guard: a reading with no timestamp is
+            # never silently fresh (T-a/E14).
+            if _stale(as_of, now, CURSOR_POOL_WINDOW):
+                stale = True
+            as_of_text = _reading_text(as_of, stale)
 
     if texts is None and route_id != "claude":
         state = "unknown"
@@ -221,14 +234,16 @@ def _free_route(provider, inp, now):
     enabled = [ln for ln in mine if ln.get("enabled", True)]
 
     lane_day = inp.get("lane_day")
-    lane_day = lane_day if isinstance(lane_day, dict) else {}
+    lane_day = lane_day if isinstance(lane_day, dict) else None
     used = 0
+    counted = 0
     for ln in mine:
         lane_id = ln.get("lane")
-        if isinstance(lane_id, str):
+        if lane_day is not None and isinstance(lane_id, str):
             count = _as_int(lane_day.get(lane_id))
-            if count is not None and count > 0:
+            if count is not None and count >= 0:
                 used += count
+                counted += 1
 
     caps = []
     for ln in mine:
@@ -274,13 +289,25 @@ def _free_route(provider, inp, now):
     limit_text = "unknown"
     if mine:
         if day_cap is not None:
-            used_text = "%d/%d" % (used, day_cap)
             limit_text = str(day_cap)
-            if used >= day_cap:
-                state = "crit" if state != "unknown" else state
-                reasons.append("day cap reached")
+            if counted == 0:
+                # No builds-today counts were read: never claim 0 (T-a).
+                used_text = "unknown"
+                reasons.append("no builds-today counts read")
+            else:
+                used_text = "%d/%d" % (used, day_cap)
+                if counted < len(mine):
+                    reasons.append("counts for %d/%d lanes" % (counted, len(mine)))
+                if used >= day_cap:
+                    state = "crit" if state != "unknown" else state
+                    reasons.append("day cap reached")
+        elif counted == 0:
+            used_text = "unknown"
+            reasons.append("no builds-today counts read")
         else:
             used_text = "%d today" % used
+            if counted < len(mine):
+                reasons.append("counts for %d/%d lanes" % (counted, len(mine)))
 
     if provider == "openrouter":
         or_quota = inp.get("or_quota")
@@ -289,14 +316,19 @@ def _free_route(provider, inp, now):
             at = or_quota.get("at")
             remaining = _as_int(or_quota.get("remaining"))
             limit = _as_int(or_quota.get("limit"))
+            quota_missing = False
+            if remaining is None:
+                quota_missing = True
+                reasons.append("quota reading incomplete: no remaining count")
+            elif limit is None:
+                quota_missing = True
+                reasons.append("quota reading incomplete: no limit")
             if remaining is not None and limit is not None:
                 used_text = "%d/%d left" % (remaining, limit)
                 limit_text = str(limit)
                 if _stale(at, now, OR_QUOTA_WINDOW):
                     stale = True
-                    as_of_text = "as of %s (stale)" % _pt(_as_float(at) or now)
-                else:
-                    as_of_text = "as of %s" % _pt(_as_float(at))
+                as_of_text = _reading_text(at, stale)
                 if remaining <= 0:
                     state = "crit"
                     reasons.append("quota exhausted")
@@ -304,12 +336,13 @@ def _free_route(provider, inp, now):
                     if state != "crit":
                         state = "warn"
                     reasons.append("at/below daily floor %d" % floor)
-            else:
-                if state != "unknown":
-                    state = "unknown" if not mine else state
-                reasons.append("quota reading incomplete")
+            if quota_missing and state == "ok":
+                # A reading we never took is not "ok" (T-a/E14).
+                state = "unknown"
         else:
             reasons.append("no quota reading")
+            if state == "ok":
+                state = "unknown"
 
     if stale and state not in ("unknown",):
         if state == "ok":
@@ -348,15 +381,31 @@ def _segment(route):
     label = route.get("label") or route.get("id") or "?"
     state = route.get("state")
     used = route.get("used_text")
+    limit = route.get("limit_text")
     if state == "paused":
         return "%s paused" % label
     if state == "unknown":
         return "%s unknown" % label
-    text = "%s %s" % (label, used) if used else label
+    used_seg = used
+    if (
+        route.get("kind") == "paid"
+        and isinstance(used, str) and used.isdigit()
+        and isinstance(limit, str) and limit.isdigit()
+    ):
+        # 'SuperGrok 3/20' per the strip contract; free routes already fold
+        # their limit into used_text ('800/1000 left').
+        used_seg = "%s/%s" % (used, limit)
+    text = "%s %s" % (label, used_seg) if used_seg else label
+    marks = []
     if state == "crit":
-        text += " crit"
-    elif route.get("stale") and state == "warn":
-        text += " (stale)"
+        marks.append("crit")
+    elif state == "warn":
+        marks.append("warn")
+    if route.get("stale"):
+        marks.append("stale")
+    if marks:
+        # Warnings stay visible on the phone line (E17).
+        text += " [%s]" % "/".join(marks)
     return text
 
 

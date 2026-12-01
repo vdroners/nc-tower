@@ -185,16 +185,104 @@ class TestMissingInputs(unittest.TestCase):
         self.assertEqual(len(routes), 10)
 
 
+class TestNoCountsRead(unittest.TestCase):
+    """Lanes exist but no builds-today counts were read: never show 0 (T-a)."""
+
+    def test_lanes_but_no_lane_day_is_unknown(self):
+        inp = base_input()
+        del inp["lane_day"]
+        r = [x for x in build_routes(inp, NOW) if x["id"] == "zai"][0]
+        self.assertEqual(r["used_text"], "unknown")
+        self.assertNotIn("0/10", r["used_text"])
+        self.assertIn("no builds-today counts read", r["reason"])
+
+    def test_partial_lane_day_flags_missing_lanes(self):
+        inp = base_input()
+        inp["lane_day"] = {"zai-a": 2}  # zai-b count unread
+        r = [x for x in build_routes(inp, NOW) if x["id"] == "zai"][0]
+        self.assertEqual(r["used_text"], "2/10")
+        self.assertIn("counts for 1/2 lanes", r["reason"])
+
+
+class TestMissingTimestamps(unittest.TestCase):
+    """A reading with no timestamp is stale, never stamped with `now` (E14)."""
+
+    def test_cursor_pool_without_as_of_is_stale_not_now(self):
+        inp = base_input()
+        del inp["cursor_pool"]["as_of_epoch"]
+        r = build_routes(inp, NOW)[1]
+        self.assertTrue(r["stale"])
+        self.assertEqual(r["state"], "warn")
+        self.assertIn("unknown age", r["as_of_text"])
+        self.assertNotIn("13:00", r["as_of_text"])
+
+    def test_or_quota_without_at_is_stale_not_now(self):
+        inp = base_input()
+        del inp["or_quota"]["at"]
+        r = [x for x in build_routes(inp, NOW) if x["id"] == "openrouter"][0]
+        self.assertTrue(r["stale"])
+        self.assertIn("unknown age", r["as_of_text"])
+
+
+class TestOpenRouterUnknownStates(unittest.TestCase):
+    """Unread quota is unknown, never ok (T-a)."""
+
+    def test_no_quota_reading_is_unknown(self):
+        inp = base_input()
+        del inp["or_quota"]
+        r = [x for x in build_routes(inp, NOW) if x["id"] == "openrouter"][0]
+        self.assertEqual(r["state"], "unknown")
+        self.assertEqual(r["used_text"], "unknown")
+        self.assertIn("no quota reading", r["reason"])
+
+    def test_incomplete_quota_reading_is_unknown(self):
+        inp = base_input()
+        inp["or_quota"] = {"at": NOW - 300, "remaining": 800}  # no limit
+        r = [x for x in build_routes(inp, NOW) if x["id"] == "openrouter"][0]
+        self.assertEqual(r["state"], "unknown")
+        self.assertIn("quota reading incomplete", r["reason"])
+
+
+class TestCostReporting(unittest.TestCase):
+    """Costs are CLI-reported; unknown run counts are never 0 (T-a)."""
+
+    def test_runs_today_none_when_not_read(self):
+        inp = base_input()
+        del inp["cli_cost"]
+        for r in build_routes(inp, NOW):
+            self.assertIsNone(r["runs_today"])
+            if r["cost_text"]:
+                self.assertIn("CLI-reported", r["cost_text"])
+
+    def test_partial_entry_says_unknown_runs(self):
+        inp = base_input()
+        inp["cli_cost"] = {"claude": {"today": 1.0}}  # no week, no runs_today
+        r = build_routes(inp, NOW)[2]
+        self.assertIn("unknown runs", r["cost_text"])
+        self.assertIn("$1.00 today", r["cost_text"])
+        self.assertIsNone(r["runs_today"])
+
+
 class TestStripText(unittest.TestCase):
     def test_strip_compact(self):
         line = strip_text(build_routes(base_input(), NOW))
-        self.assertIn("SuperGrok 3", line)
-        self.assertIn("Cursor 1", line)
+        self.assertIn("SuperGrok 3/20", line)
+        self.assertIn("Cursor 1/5", line)
+        self.assertIn("Claude 0/10", line)
         self.assertIn("Claude 0", line)
         self.assertIn("OR 800/1000 left", line)
         self.assertIn("Nvidia 1/4", line)
         self.assertIn("\u00b7", line)
         self.assertLess(len(line), 200)
+
+    def test_strip_keeps_warn_and_stale_visible(self):
+        # nvidia is in cooldown -> warn must stay on the phone line (E17).
+        line = strip_text(build_routes(base_input(), NOW))
+        self.assertIn("Nvidia 1/4 [warn]", line)
+        inp = base_input()
+        inp["or_quota"]["remaining"] = 0  # crit, and quota still fresh
+        line = strip_text(build_routes(inp, NOW))
+        self.assertIn("OR 0/1000 left [crit]", line)
 
     def test_strip_paused(self):
         inp = base_input()
@@ -204,6 +292,11 @@ class TestStripText(unittest.TestCase):
 
     def test_strip_non_list(self):
         self.assertEqual(strip_text(None), "")
+
+    def test_strip_never_shows_zero_for_unknown(self):
+        line = strip_text(build_routes({}, NOW))
+        self.assertNotIn(" 0 ", line)
+        self.assertIn("unknown", line)
 
 
 if __name__ == "__main__":
