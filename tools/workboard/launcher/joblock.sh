@@ -1,25 +1,55 @@
 #!/bin/bash
 # joblock.sh : slot locks for ccjob / grokjob / cursorjob (Sarge OK 2026-11-15 09:16 PT:
-# "Parallel, up to 3 jobs on separate branches").
+# "Parallel, up to 3 jobs on separate branches"; raised 2026-11-30 12:36 PT to
+# grok=5, cursor=3, claude=0 until Thu Dec 3).
 # Source it (functions below) or run it: joblock.sh rtk-add|rtk-del <pid> <tool> | status
 #
 # Slots: 1 = ~/claude-jobs/.lock (legacy path), 2 = .lock.s2, 3 = .lock.s3 ...
 # Each slot: <lock> (pid), <lock>.name ("tool:name"), <lock>.dir (worktree dirs, one per line).
 # A slot is free if its lock file is missing or its pid is dead.
-# JOB_MAX_SLOTS (default 3) = max concurrent jobs; 1 restores the old one-job behaviour.
-# Guards: BLOCKED if all slots are busy, if a live job uses the same worktree/dir
-# (from <lock>.dir, else /proc/<pid>/cwd), or if a live job already has the same name.
+# Family caps (defaults): JOB_MAX_GROK=20, JOB_MAX_CURSOR=5, JOB_MAX_CLAUDE=0.
+# JOB_MAX_SLOTS default is the sum of those (25) and is the number of physical slot
+# files; a 21st grok job is blocked even if cursor slots are free.
+# JOB_MAX_SLOTS=1 still restores a single shared slot if set explicitly.
+# Guards: BLOCKED if all physical slots are busy, if the family cap is reached, if a
+# live job uses the same worktree/dir (from <lock>.dir, else /proc/<pid>/cwd), or if
+# a live job already has the same name.
 # JOBLOCK_DIR overrides ~/claude-jobs (tests only).
 
+
 joblock_jobs_dir() { printf '%s\n' "${JOBLOCK_DIR:-$HOME/claude-jobs}"; }
+joblock_family_max() {
+  local fam=$1 m
+  case "$fam" in
+    grok) m=${JOB_MAX_GROK:-20} ;;  # Sarge 2026-12-01 8:25 AM PT: raise to 20 (was 14; 7:49 AM PT lift from 5)
+    cursor) m=${JOB_MAX_CURSOR:-5} ;;  # Sarge pre-approved up to 5 when gates back up (2026-12-01 7:57 AM PT; was 3)
+    claude) m=${JOB_MAX_CLAUDE:-0} ;;
+    *) m="" ;;
+  esac
+  case "$m" in ''|*[!0-9]*) m=0 ;; esac
+  echo "$m"
+}
+joblock_tag_family() {
+  case "$1" in
+    grok:*) echo grok ;;
+    cursor:*) echo cursor ;;
+    claude:*) echo claude ;;
+    *) echo other ;;
+  esac
+}
 joblock_max() {
-  local m=${JOB_MAX_SLOTS:-3}
-  case "$m" in ''|*[!0-9]*|0) m=3 ;; esac
+  local m=${JOB_MAX_SLOTS:-} g c l
+  if [ -z "$m" ]; then
+    g=$(joblock_family_max grok); c=$(joblock_family_max cursor); l=$(joblock_family_max claude)
+    m=$((g + c + l))
+  fi
+  case "$m" in ''|*[!0-9]*|0) m=8 ;; esac
   echo "$m"
 }
 # Slots scanned for liveness: at least 3 so a lower JOB_MAX_SLOTS still sees every running job,
-# and up to the highest existing .lock.sN so a default-3 launcher/status still sees a slot-4+ job
-# started with JOB_MAX_SLOTS>3 (2026-11-15 4th slot).
+# and up to the highest existing .lock.sN so a default launcher/status still sees a slot-4+ job
+# started with JOB_MAX_SLOTS>3 (2026-11-15 4th slot). Also at least joblock_max so new
+# grok/cursor slots 4..8 are visible.
 joblock_scan() {
   local m f k; m=$(joblock_max); [ "$m" -lt 3 ] && m=3
   for f in "$(joblock_jobs_dir)"/.lock.s*; do
@@ -66,9 +96,11 @@ joblock_count_prefix() {
 joblock_acquire() {
   local owner=$1 tag=$2; shift 2
   local d jd max scan i l live=0 free="" names="" want=() x y nm
+  local fam fmax flive=0
   jd=$(joblock_jobs_dir); mkdir -p "$jd"
   for d in "$@"; do [ -n "$d" ] && want+=("$(joblock_norm "$d")"); done
   max=$(joblock_max); scan=$(joblock_scan)
+  fam=$(joblock_tag_family "$tag"); fmax=$(joblock_family_max "$fam")
   exec 8>>"$jd/.lock.select"; flock -w 15 8 || true
   for i in $(seq 1 "$scan"); do
     l=$(joblock_slot_path "$i")
@@ -76,6 +108,7 @@ joblock_acquire() {
       live=$((live + 1))
       nm=$(cat "$l.name" 2>/dev/null || echo '?')
       names="${names:+$names, }slot$i=$nm"
+      case "$nm" in "$fam":*) flive=$((flive + 1)) ;; esac
       if [ "${nm#*:}" = "${tag#*:}" ]; then
         echo "BLOCKED: a job named '${tag#*:}' is already running (slot$i=$nm)"; flock -u 8; exec 8>&-; return 2
       fi
@@ -91,6 +124,9 @@ joblock_acquire() {
       free=$l
     fi
   done
+  if [ "$fam" != other ] && [ "$flive" -ge "$fmax" ]; then
+    echo "BLOCKED: all $fmax $fam job slots busy ($names)"; flock -u 8; exec 8>&-; return 2
+  fi
   if [ "$live" -ge "$max" ] || [ -z "$free" ]; then
     echo "BLOCKED: all $max job slots busy ($names)"; flock -u 8; exec 8>&-; return 2
   fi
@@ -168,7 +204,10 @@ if [ "${BASH_SOURCE[0]}" = "$0" ]; then
     rtk-add) joblock_rtk_add "$2" "$3" ;;
     rtk-del) joblock_rtk_del "$2" "$3" ;;
     release) joblock_release "$2" ;;
-    status|"") echo "max slots: $(joblock_max)"; joblock_list_live ;;
+    status|"")
+      echo "max slots: $(joblock_max) (grok=$(joblock_family_max grok) cursor=$(joblock_family_max cursor) claude=$(joblock_family_max claude))"
+      joblock_list_live
+      ;;
     *) echo "usage: joblock.sh status | rtk-add <pid> <tool> | rtk-del <pid> <tool> | release <lock>"; exit 1 ;;
   esac
 fi

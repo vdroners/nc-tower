@@ -9,8 +9,8 @@
 set -e
 name=$1; pf=$2; dir=${3:-/media/4TB/nc-gcs}
 [ -n "$name" ] && [ -f "$pf" ] || { echo "usage: ccjob <name> <prompt-file> [dir]"; exit 1; }
-# Slot locks (Sarge OK 2026-11-15 09:16 PT): up to JOB_MAX_SLOTS (default 3) parallel jobs across
-# ccjob/grokjob/cursorjob; slot 1 = ~/claude-jobs/.lock, 2 = .lock.s2, 3 = .lock.s3 (+ .name, .dir).
+# Slot locks (Sarge 2026-11-30 12:36 PT): family caps grok=20, cursor=5, claude=0 (until Thu Dec 3)
+# via joblock.sh; slot 1 = ~/claude-jobs/.lock, 2 = .lock.s2, ... (+ .name, .dir).
 # BLOCKED if all slots busy, same worktree/dir as a live job, or same job name. See ~/.local/bin/joblock.sh.
 . ~/.local/bin/joblock.sh
 pwt=$(grep -o '/media/4TB/nc-gcs/\.claude/worktrees/[A-Za-z0-9._-]*' "$pf" | while read -r d; do [ -d "$d" ] && { echo "$d"; break; }; done) || true
