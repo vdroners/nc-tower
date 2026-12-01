@@ -156,29 +156,57 @@ _SMART_SAMPLER: SmartTrendSampler | None = None
 _TEMP_SAMPLER: TempHistorySampler | None = None
 _META_RE = re.compile(r"[;|&$`]")
 _SAFE_EVENT_SINCE_RE = re.compile(r"^[0-9]{1,7}(?:s|m|h|d)?$")
-_FORBIDDEN_EXEC = {
-    "bash",
-    "sh",
-    "dash",
-    "zsh",
-    "ash",
-    "rm",
-    "rmdir",
-    "mkfs",
-    "dd",
-    "reboot",
-    "shutdown",
-    "poweroff",
-    "halt",
-    "kill",
-    "pkill",
-    "killall",
-    "mount",
-    "umount",
-    "iptables",
-    "nft",
-    "docker",
-    "systemctl",
+# argv0 allowlist for container exec (final path component, case-insensitive).
+# Shells, interpreters, fetchers, package managers, and anything that can run
+# another program (env, find, xargs, sort, awk, sed, busybox) are omitted.
+_EXEC_ALLOW = {
+    "ls",
+    "cat",
+    "head",
+    "tail",
+    "stat",
+    "wc",
+    "du",
+    "df",
+    "readlink",
+    "realpath",
+    "basename",
+    "dirname",
+    "file",
+    "pwd",
+    "ps",
+    "pgrep",
+    "pstree",
+    "free",
+    "uptime",
+    "uname",
+    "hostname",
+    "id",
+    "whoami",
+    "date",
+    "printenv",
+    "grep",
+    "egrep",
+    "fgrep",
+    "cut",
+    "uniq",
+    "tr",
+    "comm",
+    "paste",
+    "od",
+    "hexdump",
+    "strings",
+    "cmp",
+    "diff",
+    "md5sum",
+    "sha1sum",
+    "sha256sum",
+    "cksum",
+    "echo",
+    "printf",
+    "ss",
+    "netstat",
+    "findmnt",
 }
 
 
@@ -1653,7 +1681,7 @@ def container_exec(name: str, body: dict[str, Any]) -> dict[str, Any]:
         return {"ok": False, "error": "cmd_must_be_nonempty_argv_list", "http": 400}
     if any(not arg or _META_RE.search(arg) for arg in command):
         return {"ok": False, "error": "unsafe_argument", "http": 400}
-    if Path(command[0]).name.lower() in _FORBIDDEN_EXEC:
+    if Path(command[0]).name.lower() not in _EXEC_ALLOW:
         return {"ok": False, "error": "forbidden_command", "http": 403}
     try:
         timeout = max(1, min(int(body.get("timeout", 30)), 60))
