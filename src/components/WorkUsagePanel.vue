@@ -20,7 +20,7 @@
 		</div>
 		<p v-else class="nc-tower-muted">No provider health on this board</p>
 
-		<div class="nc-tower-work-usage__ledger">
+		<div v-if="panel.hasLedger" class="nc-tower-work-usage__ledger">
 			<span class="nc-tower-work-usage__fact">Today {{ panel.ledger.todayText }}</span>
 			<span class="nc-tower-work-usage__fact">This week {{ panel.ledger.weekText }}</span>
 			<span v-if="panel.ledger.partial"
@@ -85,7 +85,9 @@ import SeverityDot from './SeverityDot.vue'
  * Work tab usage panel: provider health strip, the usage ledger, and the
  * per-slice cost roll-up. Every figure comes from the board the page already
  * fetched; nothing here polls, polls slower, or buttons a new command. A
- * missing field renders the em dash the view-model chose for it.
+ * missing field renders the em dash the view-model chose for it. The ledger
+ * block is omitted when the board has no ledger, so that absence is not a
+ * row of em dashes.
  */
 export default {
 	name: 'WorkUsagePanel',
