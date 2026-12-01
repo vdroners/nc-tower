@@ -55,11 +55,18 @@
 			<div v-for="group in containerGroups"
 				:key="group.project"
 				class="nc-tower-container-group">
-				<header class="nc-tower-container-group__head" @click="toggleProjectCollapse(group.project)">
-					<NcTowerIcon :name="isProjectCollapsed(group.project) ? 'chevron-right' : 'chevron-down'" :size="16" />
-					<strong>{{ group.project }}</strong>
-					<span class="nc-tower-muted">{{ group.running }}/{{ group.total }} running</span>
-					<span v-if="group.unhealthy" class="nc-tower-bad">{{ group.unhealthy }} unhealthy</span>
+				<div class="nc-tower-container-group__head">
+					<button type="button"
+						class="nc-tower-container-group__toggle"
+						:aria-expanded="isProjectCollapsed(group.project) ? 'false' : 'true'"
+						:aria-label="`${isProjectCollapsed(group.project) ? 'Expand' : 'Collapse'} ${group.project}`"
+						@click="toggleProjectCollapse(group.project)"
+						@keydown="onProjectHeaderKey($event, group.project)">
+						<NcTowerIcon :name="isProjectCollapsed(group.project) ? 'chevron-right' : 'chevron-down'" :size="16" />
+						<strong>{{ group.project }}</strong>
+						<span class="nc-tower-muted">{{ group.running }}/{{ group.total }} running</span>
+						<span v-if="group.unhealthy" class="nc-tower-bad">{{ group.unhealthy }} unhealthy</span>
+					</button>
 					<div v-if="group.stack" class="nc-tower-container-group__stack" @click.stop>
 						<NcActions :aria-label="`Stack actions for ${group.project}`">
 							<NcActionButton @click="askStack('up', group.stack)">
@@ -84,7 +91,7 @@
 							</NcActionButton>
 						</NcActions>
 					</div>
-				</header>
+				</div>
 				<div v-show="!isProjectCollapsed(group.project)" class="nc-tower-container-group__body">
 					<DataTable :columns="containerColumns"
 						:rows="group.rows"
@@ -2002,6 +2009,15 @@ export default {
 				/* ignore quota */
 			}
 		},
+		onProjectHeaderKey(event, project) {
+			if (event.repeat || (event.key !== 'Enter' && event.key !== ' ' && event.key !== 'Spacebar')) {
+				return
+			}
+			// A native button also clicks on Enter/Space. Cancel that so the
+			// row toggles once. happy-dom does not synthesize the click.
+			event.preventDefault()
+			this.toggleProjectCollapse(project)
+		},
 		isProjectCollapsed(project) {
 			return !!this.collapsedProjects[project]
 		},
@@ -2245,8 +2261,23 @@ export default {
 		gap: 8px;
 		padding: 8px 10px;
 		background: var(--color-background-dark);
-		cursor: pointer;
 		flex-wrap: wrap;
+	}
+
+	&__toggle {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		flex: 1 1 auto;
+		min-width: 0;
+		margin: 0;
+		padding: 0;
+		border: 0;
+		background: transparent;
+		color: inherit;
+		font: inherit;
+		text-align: start;
+		cursor: pointer;
 	}
 
 	&__stack {

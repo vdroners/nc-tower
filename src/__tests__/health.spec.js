@@ -234,6 +234,33 @@ describe('assess — ops inbox and backups', () => {
 	it('warns when the backup is stale even if it reported ok', () => {
 		const result = assess({ inbox: { backup: { ok: true, stale: true, name: 'backup.json' } } })
 		expect(result.level).toBe(WARN)
+		expect(find(result, 'Backup is stale')).toBeTruthy()
+	})
+
+	it('keeps one warning when the inbox backup is stale and the inventory row is fresh', () => {
+		const result = assess({
+			inbox: { backup: { ok: true, stale: true, name: 'backup.json' } },
+			backup: {
+				items: [{ name: 'fresh.tgz', age_hours: 2 }],
+				newest: { name: 'fresh.tgz', age_hours: 2 },
+			},
+		})
+		expect(result.items).toHaveLength(1)
+		expect(result.items[0].title).toBe('Backup is stale')
+		expect(find(result, 'older than 48')).toBeFalsy()
+	})
+
+	it('does not also emit inbox backup.stale when the inventory newest row is past 48 h', () => {
+		const result = assess({
+			inbox: { backup: { ok: true, stale: true, name: 'old.tgz' } },
+			backup: {
+				items: [{ name: 'old.tgz', age_hours: 60 }],
+				newest: { name: 'old.tgz', age_hours: 60 },
+			},
+		})
+		expect(result.items).toHaveLength(1)
+		expect(result.items[0].title).toBe('Newest backup older than 48 h')
+		expect(find(result, 'Backup is stale')).toBeFalsy()
 	})
 })
 
