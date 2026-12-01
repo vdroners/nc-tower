@@ -8,6 +8,7 @@ mode: it neither creates nor requires the ops output directory.
 from __future__ import annotations
 
 import argparse
+import csv
 import json
 import os
 import re
@@ -49,6 +50,20 @@ _TERMINAL_STATUS = frozenset({
     "ok", "failed", "error", "maxturns", "throttled", "cancelled", "merged",
     "aborted_denied_execs", "import_failed", "blocked-secret-scan",
 })
+# Free-tier inputs stay bounded. queue.json is the large one; grades are small.
+_FT_MAX_BYTES = 2 * 1024 * 1024
+_FT_DIGEST_TAIL = 64 * 1024
+_FT_FORBIDDEN = frozenset({".secrets", ".openclaw", ".grok"})
+_ONE_LINE_HEADING = re.compile(
+    r"^##\s+One-line for Sarge\b(?:\s*\([^)]*\))?\s*:?\s*(.*)$",
+    re.IGNORECASE,
+)
+_STATUS_DIGEST = re.compile(r"\bstatus=digest\b\s*(.*)$")
+_DIGEST_STAMP = re.compile(r"^digest-(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})")
+_DIGEST_SUMMARY_KEYS = (
+    "merged", "built", "failed", "gate_pass", "gate_fix", "escalated",
+    "hold", "blocked", "running", "lanes_active",
+)
 
 
 _BUILDER_IDS = {
@@ -606,6 +621,276 @@ def _ledger(config, cache, now):
             "saved_usd": saved, "saved_basis": "ledger", "partial": any(v.get("partial") for v in totals.values())}
 
 
+def _freetier_allowed(path):
+    """True when path is not a secret, env, prompt, or home-agent file.
+
+    Symlinks are resolved before the check so a free-tier name cannot point
+    at ~/.secrets, ~/.openclaw, or an env file.
+    """
+    try:
+        path = Path(path).expanduser()
+    except (TypeError, ValueError):
+        return False
+    if _blocked(path) or any(part in _FT_FORBIDDEN for part in path.parts):
+        return False
+    try:
+        resolved = path.resolve()
+    except OSError:
+        return False
+    if _blocked(resolved) or any(part in _FT_FORBIDDEN for part in resolved.parts):
+        return False
+    return True
+
+
+def _freetier_paths(config):
+    claw = config.home / "claw" / "freetier"
+    state = claw / "state"
+    return {
+        "lanes": claw / "lanes.json",
+        "queue": claw / "queue.json",
+        "cooldown": state / "cooldown.json",
+        "or_quota": state / "or-quota.json",
+        "lane_day": state / "lane-day.json",
+        "grades": config.jobs_dir / "freetier-grades.csv",
+        "catalog": state / "catalog.json",
+        "digests": config.jobs_dir / "freetier" / "digests",
+    }
+
+
+def _load_ft_json(path, cache):
+    """Load one free-tier JSON object. Missing or unreadable returns None."""
+    path = Path(path)
+    if not _freetier_allowed(path) or not path.is_file():
+        return None
+
+    def load(target):
+        try:
+            if target.stat().st_size > _FT_MAX_BYTES or not _freetier_allowed(target):
+                return None
+            data = json.loads(target.read_text(encoding="utf-8"))
+        except (OSError, ValueError, UnicodeError):
+            return None
+        return data if isinstance(data, dict) else None
+
+    value = cache.get(path, load)
+    return value if isinstance(value, dict) else None
+
+
+def _load_grades(path, cache):
+    """CSV grade rows. A missing file is an empty list, not a collect failure."""
+    path = Path(path)
+    if not _freetier_allowed(path) or not path.is_file():
+        return []
+
+    def load(target):
+        try:
+            if target.stat().st_size > _FT_MAX_BYTES or not _freetier_allowed(target):
+                return []
+            with target.open(newline="", encoding="utf-8", errors="replace") as handle:
+                rows = []
+                for row in csv.DictReader(handle):
+                    if not isinstance(row, dict):
+                        continue
+                    rows.append({key: value for key, value in row.items() if isinstance(key, str)})
+                    if len(rows) >= 20000:
+                        break
+            return rows
+        except (OSError, UnicodeError, csv.Error):
+            return []
+
+    value = cache.get(path, load)
+    return value if isinstance(value, list) else []
+
+
+def _newest_digest(directory):
+    directory = Path(directory)
+    if not _freetier_allowed(directory) or not directory.is_dir():
+        return None
+    newest = None
+    newest_key = None
+    try:
+        candidates = list(directory.glob("digest-*.md"))
+    except OSError:
+        return None
+    for path in candidates:
+        if not path.is_file() or path.suffix != ".md" or not path.name.startswith("digest-"):
+            continue
+        if not _freetier_allowed(path):
+            continue
+        try:
+            key = (path.stat().st_mtime, path.name)
+        except OSError:
+            continue
+        if newest_key is None or key > newest_key:
+            newest_key = key
+            newest = path
+    return newest
+
+
+def _read_digest_tail(path):
+    """Tail of the digest file. Callers keep one summary line and drop the rest."""
+    if not _freetier_allowed(path):
+        return ""
+    try:
+        with path.open("rb") as handle:
+            handle.seek(0, os.SEEK_END)
+            size = handle.tell()
+            handle.seek(max(0, size - _FT_DIGEST_TAIL))
+            data = handle.read(_FT_DIGEST_TAIL)
+        if size > _FT_DIGEST_TAIL:
+            data = data.partition(b"\n")[2]
+        return data.decode("utf-8", errors="replace")
+    except OSError:
+        return ""
+
+
+def _one_line_for_sarge(text):
+    if not isinstance(text, str) or not text:
+        return None
+    lines = text.splitlines()
+    for index, raw in enumerate(lines):
+        match = _ONE_LINE_HEADING.match(raw.strip())
+        if not match:
+            continue
+        inline = match.group(1).strip()
+        if inline:
+            return inline
+        for follow in lines[index + 1:]:
+            follow = follow.strip()
+            if not follow:
+                continue
+            if follow.startswith("#"):
+                return None
+            return follow
+        return None
+    return None
+
+
+def _status_digest_summary(text):
+    """key=value tail of a status=digest line. Prose around it is not kept."""
+    if not isinstance(text, str) or not text:
+        return None
+    for raw in text.splitlines():
+        match = _STATUS_DIGEST.search(raw.strip())
+        if not match:
+            continue
+        tokens = []
+        for token in match.group(1).split():
+            if "=" not in token or token.lower().startswith("status="):
+                continue
+            tokens.append(token)
+        if tokens:
+            return " ".join(tokens)
+    return None
+
+
+def _digest_stamp(path):
+    match = _DIGEST_STAMP.match(path.name)
+    if not match:
+        return ""
+    year, month, day, hour, minute = match.groups()
+    return "%s-%s-%s %s:%s" % (year, month, day, hour, minute)
+
+
+def _same_digest(log, path):
+    if not isinstance(log, str) or not log:
+        return False
+    try:
+        other = Path(log).expanduser()
+    except (TypeError, ValueError):
+        return False
+    if str(other) == str(path):
+        return True
+    try:
+        return other.resolve() == path.resolve()
+    except OSError:
+        return False
+
+
+def _summary_from_done(records, path):
+    """status=digest summary already parsed from done.log. Does not open the log."""
+    if not isinstance(records, list):
+        return None, None
+    found = None
+    for record in records:
+        if not isinstance(record, dict) or record.get("status") != "digest":
+            continue
+        if _same_digest(record.get("log"), path):
+            found = record
+    if found is None:
+        return None, None
+    extra = found.get("extra") if isinstance(found.get("extra"), dict) else {}
+    parts = []
+    seen = set()
+    for key in _DIGEST_SUMMARY_KEYS:
+        value = extra.get(key)
+        if isinstance(key, str) and isinstance(value, str) and value:
+            parts.append("%s=%s" % (key, value))
+            seen.add(key)
+    for key in sorted(extra):
+        if key in seen or not isinstance(key, str):
+            continue
+        value = extra.get(key)
+        if isinstance(value, str) and value and "=" not in key:
+            parts.append("%s=%s" % (key, value))
+    if not parts:
+        return None, None
+    stamp = found.get("ts") if isinstance(found.get("ts"), str) else None
+    return " ".join(parts), stamp
+
+
+def _digest_input(config, done_records):
+    """Newest digest summary: the Sarge one-line, else a status=digest summary."""
+    path = _newest_digest(_freetier_paths(config)["digests"])
+    if path is None:
+        return None
+    text = _read_digest_tail(path)
+    line = _one_line_for_sarge(text) or _status_digest_summary(text)
+    at = _digest_stamp(path)
+    if line is None:
+        summary, stamp = _summary_from_done(done_records, path)
+        if summary:
+            line = summary
+            if stamp:
+                at = stamp
+    if not isinstance(line, str) or not line.strip():
+        return None
+    return {"at": at or "", "line": line.strip()}
+
+
+def _attach_freetier(board, config, cache, now, done_records):
+    """Add board['freetier']. A failure here leaves the key off and collect continues.
+
+    Files that are missing become empty defaults so the key is still written.
+    Secret, env, prompt, and ~/.openclaw paths are not opened.
+    """
+    try:
+        import tools.workboard.freetier as freetier
+
+        paths = _freetier_paths(config)
+        lanes = _load_ft_json(paths["lanes"], cache)
+        queue = _load_ft_json(paths["queue"], cache)
+        cooldown = _load_ft_json(paths["cooldown"], cache)
+        or_quota = _load_ft_json(paths["or_quota"], cache)
+        lane_day = _load_ft_json(paths["lane_day"], cache)
+        catalog = _load_ft_json(paths["catalog"], cache)
+        payload = freetier.build_freetier(
+            lanes if isinstance(lanes, dict) else {},
+            queue if isinstance(queue, dict) else {},
+            cooldown if isinstance(cooldown, dict) else {},
+            or_quota if isinstance(or_quota, dict) else {},
+            lane_day if isinstance(lane_day, dict) else None,
+            _load_grades(paths["grades"], cache),
+            catalog if isinstance(catalog, dict) else {},
+            _digest_input(config, done_records),
+            now=now,
+        )
+        if isinstance(payload, dict):
+            board["freetier"] = payload
+    except Exception as exc:
+        print("workboard-collect: freetier skipped (%s)" % type(exc).__name__, file=sys.stderr)
+
+
 def collect_board(config=None, now=None):
     config = config or Config.from_env()
     now = float(now if now is not None else datetime.now(timezone.utc).timestamp())
@@ -689,6 +974,7 @@ def collect_board(config=None, now=None):
              "slots": {"used": locks.builder_count(slots, claw_jobs), "max": config.max_slots},
              "queues": queues, "items": items, "providers": providers,
              "needs_sarge": needs, "ledger": ledger_summary}
+    _attach_freetier(board, config, cache, now, done_records)
     cache.save()
     return sanitize_workboard(board)
 

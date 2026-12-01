@@ -72,7 +72,9 @@ class CollectorTest(unittest.TestCase):
             board = collect.collect_board(self.config(), now=self.now)
         self.assertEqual(board["schema"], 1)
         self.assertEqual(set(board), {"schema", "generated_at", "collector", "claude", "slots",
-                                      "queues", "items", "providers", "needs_sarge", "ledger"})
+                                      "queues", "items", "providers", "needs_sarge", "ledger",
+                                      "freetier"})
+        self.assertEqual(board["freetier"]["lanes"], [])
         demo = next(item for item in board["items"] if item["id"] == "demo")
         self.assertEqual(demo["stage"], "failed")
         self.assertEqual(demo["problem"], "failed")
@@ -194,6 +196,117 @@ class CollectorTest(unittest.TestCase):
         item = next(row for row in board["items"] if row["id"] == "secret-job")
         self.assertEqual(item["now"], "Working (no detail)")
         self.assertNotEqual(item["now"], "Waiting on rate limit (1/9 s)")
+
+    def _freetier_tree(self):
+        claw = self.home / "claw" / "freetier"
+        state = claw / "state"
+        state.mkdir(parents=True)
+        digests = self.jobs / "freetier" / "digests"
+        digests.mkdir(parents=True)
+        return claw, state, digests
+
+    def test_freetier_lanes_from_fixtures(self):
+        claw, state, digests = self._freetier_tree()
+        (claw / "lanes.json").write_text(json.dumps({
+            "lanes": [{
+                "lane": "glm53",
+                "model": "example/glm",
+                "provider": "nvidia",
+                "family": "glm",
+                "max_jobs_per_day": 4,
+            }],
+            "providers": {"openrouter": {"daily_floor": 80}},
+        }))
+        (claw / "queue.json").write_text(json.dumps({
+            "jobs": [{
+                "id": "job-glm",
+                "state": "building",
+                "run": {"lane": "glm53", "kind": "build"},
+            }],
+        }))
+        (state / "cooldown.json").write_text("{}\n")
+        (state / "or-quota.json").write_text(json.dumps({"remaining": 808, "limit": 1000}))
+        (state / "lane-day.json").write_text(json.dumps({"glm53": 1}))
+        (state / "catalog.json").write_text(json.dumps({"added": ["flint"]}))
+        (self.jobs / "freetier-grades.csv").write_text(
+            "ts,job,step,lane,model,provider,family,attempt,outcome\n"
+            "2026-11-30 08:00:00,demo,build,glm53,example/glm,nvidia,glm,1,built\n"
+        )
+        older = digests / "digest-20261130-1200.md"
+        newer = digests / "digest-20261130-1455.md"
+        older.write_text("## One-line for Sarge\nolder line that must not win\n")
+        newer.write_text(
+            "# Free-tier digest\n\n## Failures\n- RAW-JOB-LOG should not be copied\n\n"
+            "## One-line for Sarge (draft)\nFree tier, last 30 min: 1 built.\n"
+        )
+        os.utime(older, (self.now - 3600, self.now - 3600))
+        os.utime(newer, (self.now, self.now))
+        board = collect.collect_board(self.config(), now=self.now)
+        lanes = board["freetier"]["lanes"]
+        self.assertTrue(lanes)
+        row = next(item for item in lanes if item["id"] == "glm53")
+        self.assertEqual(row["status"], "building")
+        self.assertEqual(row["job"], "job-glm")
+        self.assertEqual(row["built"], 1)
+        self.assertEqual(row["day_used"], 1)
+        self.assertEqual(row["day_cap"], 4)
+        self.assertEqual(board["freetier"]["or_remaining"], 808)
+        self.assertEqual(board["freetier"]["or_limit"], 1000)
+        self.assertEqual(board["freetier"]["or_floor"], 80)
+        self.assertEqual(board["freetier"]["catalog"]["new"], ["flint"])
+        self.assertEqual(board["freetier"]["digest"]["line"], "Free tier, last 30 min: 1 built.")
+        self.assertEqual(board["freetier"]["digest"]["at"], "2026-11-30 14:55")
+        blob = json.dumps(board)
+        self.assertNotIn("RAW-JOB-LOG", blob)
+        self.assertNotIn("older line that must not win", blob)
+
+    def test_freetier_digest_status_summary(self):
+        _, _, digests = self._freetier_tree()
+        path = digests / "digest-20261130-1455.md"
+        path.write_text("# Free-tier digest\n\n## Failures\n- RAW-JOB-LOG line\n")
+        (self.jobs / "done.log").write_text(
+            "2026-11-30 14:55:00 openclaw ft-digest-1455 %s status=digest merged=1 built=2 failed=0\n" % path)
+        board = collect.collect_board(self.config(), now=self.now)
+        self.assertEqual(board["freetier"]["lanes"], [])
+        self.assertEqual(board["freetier"]["digest"]["line"], "merged=1 built=2 failed=0")
+        self.assertNotIn("RAW-JOB-LOG", json.dumps(board["freetier"]))
+
+    def test_freetier_call_error_omits_key(self):
+        self.fixture()
+        with mock.patch("tools.workboard.freetier.build_freetier", side_effect=RuntimeError("boom")), \
+             mock.patch("sys.stderr", new=io.StringIO()) as stderr:
+            board = collect.collect_board(self.config(), now=self.now)
+        self.assertNotIn("freetier", board)
+        self.assertEqual(board["schema"], 1)
+        self.assertIn("freetier skipped", stderr.getvalue())
+        self.assertTrue(any(item["id"] == "demo" for item in board["items"]))
+
+    def test_freetier_secret_symlink_is_not_opened(self):
+        secret = self.home / ".secrets" / "lanes.json"
+        secret.parent.mkdir(parents=True)
+        secret.write_text(json.dumps({
+            "lanes": [{"lane": "hidden-lane", "model": "secret-model", "provider": "nvidia", "family": "x"}],
+        }))
+        openclaw = self.home / ".openclaw" / "queue.json"
+        openclaw.parent.mkdir(parents=True)
+        openclaw.write_text(json.dumps({
+            "jobs": [{"id": "openclaw-secret-job", "state": "paid_wait"}],
+        }))
+        env = self.home / ".env"
+        env.write_text(json.dumps({"ENV-SECRET-TOKEN": 9999999999}))
+        claw, state, _digests = self._freetier_tree()
+        (claw / "lanes.json").symlink_to(secret)
+        (claw / "queue.json").symlink_to(openclaw)
+        (state / "cooldown.json").symlink_to(env)
+        board = collect.collect_board(self.config(), now=self.now)
+        blob = json.dumps(board)
+        self.assertNotIn("hidden-lane", blob)
+        self.assertNotIn("secret-model", blob)
+        self.assertNotIn("openclaw-secret-job", blob)
+        self.assertNotIn("ENV-SECRET-TOKEN", blob)
+        self.assertEqual(board["freetier"]["lanes"], [])
+        self.assertEqual(board["freetier"]["escalations"], [])
+        self.assertEqual(board["freetier"]["cooldowns"], [])
 
 
 if __name__ == "__main__":
