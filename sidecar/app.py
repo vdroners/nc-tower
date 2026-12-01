@@ -2951,7 +2951,7 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(404, {"ok": False, "error": "not_found"})
         except Exception as exc:  # defensive HTTP boundary
             audit(f"GET path={path} exception={type(exc).__name__}:{exc}")
-            self._send(500, {"ok": False, "error": str(exc)})
+            self._send(500, {"ok": False, "error": "internal"})
 
     def do_POST(self) -> None:  # noqa: N802
         if not self._post_authorized():
