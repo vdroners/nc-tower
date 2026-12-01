@@ -85,7 +85,6 @@ class TowerController extends Controller {
 		$respBody = curl_exec($ch);
 		$code = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
 		$err = curl_error($ch);
-		curl_close($ch);
 
 		if ($respBody === false || $code < 200 || $code >= 300) {
 			$this->logger->warning('NC Tower sidecar error', [
