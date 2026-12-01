@@ -224,6 +224,38 @@ describe('Work view', () => {
 		expect(stop).toHaveBeenCalled()
 	})
 
+	it('renders the Claude usage age next to the meters and omits it when missing', async () => {
+		const vm = await mount(Work)
+		const header = vm.$el.querySelector('.nc-tower-work-header:not(.nc-tower-work-header--compact)')
+		const age = header.querySelector('.nc-tower-work-usage-age')
+		expect(age).toBeTruthy()
+		expect(age.textContent.trim()).toBe('0 min')
+		expect(header.querySelector('.nc-tower-work-meter')).toBeTruthy()
+		expect(age.compareDocumentPosition(header.querySelector('.nc-tower-work-reset')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+
+		fetchBoard.mockResolvedValue(board({
+			claude: {
+				five_hour: 0.20,
+				seven_day: 0.92,
+				resets: { seven_day: '2026-12-03T04:00:00-08:00' },
+			},
+		}))
+		const missing = await mount(Work)
+		expect(missing.$el.querySelector('.nc-tower-work-usage-age')).toBeNull()
+		expect(missing.$el.textContent).toContain('resets Thu 4:00 AM PT')
+
+		fetchBoard.mockResolvedValue(board({
+			claude: {
+				five_hour: 0.20,
+				seven_day: 0.92,
+				resets: { seven_day: '2026-12-03T04:00:00-08:00' },
+				age_s: 1800,
+			},
+		}))
+		const stamped = await mount(Work)
+		expect(stamped.$el.querySelector('.nc-tower-work-usage-age').textContent.trim()).toBe('30 min')
+	})
+
 	it('shows a problem card title and stage, est and verified bars, and claimed text', async () => {
 		const vm = await mount(Work)
 		const card = [...vm.$el.querySelectorAll('.nc-tower-work-card')].find((el) => {
@@ -245,6 +277,14 @@ describe('Work view', () => {
 		expect(verified.textContent).not.toMatch(/~33% est\./)
 		expect(verified.textContent).toContain('1 claimed')
 		expect(verified.textContent).toContain('Now: Editing the checklist')
+
+		const estBar = card.querySelector('[role="progressbar"]')
+		expect(estBar.getAttribute('aria-label')).toBe('Fix the doubled name on card 166, ~40% est.')
+		expect(estBar.getAttribute('aria-valuenow')).toBe('40')
+		const verifiedBar = verified.querySelector('[role="progressbar"]')
+		expect(verifiedBar.getAttribute('aria-label')).toBe('Let a signed preflight be amended, 33%')
+		expect(verifiedBar.getAttribute('aria-valuemin')).toBe('0')
+		expect(verifiedBar.getAttribute('aria-valuemax')).toBe('100')
 	})
 
 	it('opens details with checklist states and a commit link only for a valid hash', async () => {
@@ -478,6 +518,72 @@ describe('Work view', () => {
 			'Done today',
 		])
 		expect(empty.$el.textContent).toContain('Fix the doubled name on card 166')
+	})
+
+	it('switches the compact header when the window is resized', async () => {
+		setWidth(1200)
+		const vm = await mount(Work)
+		expect(vm.$el.classList.contains('nc-tower-work--phone')).toBe(false)
+		expect(vm.$el.querySelector('.nc-tower-work-header--compact')).toBeNull()
+		expect(vm.$el.querySelector('.nc-tower-work-meter')).toBeTruthy()
+
+		setWidth(599)
+		window.dispatchEvent(new Event('resize'))
+		await Vue.nextTick()
+		expect(vm.$el.classList.contains('nc-tower-work--phone')).toBe(true)
+		const compact = vm.$el.querySelector('.nc-tower-work-header--compact')
+		expect(compact).toBeTruthy()
+		expect(compact.textContent).toContain('Slots 2/3')
+		expect(compact.textContent).toContain('Claude wk 92%')
+		expect(vm.$el.querySelector('.nc-tower-work-meter')).toBeNull()
+
+		setWidth(600)
+		window.dispatchEvent(new Event('resize'))
+		await Vue.nextTick()
+		expect(vm.$el.classList.contains('nc-tower-work--phone')).toBe(false)
+		expect(vm.$el.querySelector('.nc-tower-work-header--compact')).toBeNull()
+		expect(vm.$el.querySelector('.nc-tower-work-meter')).toBeTruthy()
+
+		const work = findNamed(vm, 'Work')
+		const remove = vi.spyOn(window, 'removeEventListener')
+		vm.$destroy()
+		expect(remove).toHaveBeenCalledWith('resize', work.onResize)
+		remove.mockRestore()
+	})
+
+	it('hides an empty section and leaves Needs Sarge and Problems open when they have rows', async () => {
+		const populated = await mount(Work)
+		for (const title of ['Needs Sarge', 'Problems']) {
+			const section = [...populated.$el.querySelectorAll('.nc-tower-section')].find((el) => {
+				return el.querySelector('.nc-tower-section__title').textContent.trim() === title
+			})
+			expect(section).toBeTruthy()
+			expect(section.classList.contains('nc-tower-section--open')).toBe(true)
+		}
+
+		fetchBoard.mockResolvedValue(board({
+			needs_sarge: [],
+			items: [{
+				id: 'only-active',
+				title: 'Only the active card',
+				stage: 'building',
+				builder_label: 'SuperGrok',
+				model: 'grok-4.7',
+				percent: 10,
+				percent_kind: 'verified',
+				elapsed_s: 60,
+			}],
+		}))
+		const vm = await mount(Work)
+		expect(sectionTitles(vm.$el)).toEqual(['Active'])
+		expect(vm.$el.querySelector('#work-needs')).toBeNull()
+		expect(vm.$el.querySelector('#work-problems')).toBeNull()
+		expect(vm.$el.querySelector('#work-queued')).toBeNull()
+		expect(vm.$el.querySelector('#work-done')).toBeNull()
+		expect(vm.$el.textContent).toContain('Only the active card')
+		const active = vm.$el.querySelector('#work-active')
+		expect(active).toBeTruthy()
+		expect(active.classList.contains('nc-tower-section--open')).toBe(true)
 	})
 
 	it('uses the phone layout at 375 px', async () => {

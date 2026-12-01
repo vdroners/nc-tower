@@ -13,6 +13,7 @@
 					<span>weekly</span>
 					<UsageBar :percent="weeklyPercent" :warn="85" :crit="98" />
 				</span>
+				<span v-if="usageAgeText" class="nc-tower-work-usage-age">{{ usageAgeText }}</span>
 				<span class="nc-tower-work-reset">resets {{ header.claude.resetText }}</span>
 				<span class="nc-tower-work-age">data {{ ageLabel }}</span>
 				<span v-for="(chip, index) in header.queueChips" :key="'queue-' + index" class="nc-tower-chip">{{ chip }}</span>
@@ -168,6 +169,7 @@
 							<div class="nc-tower-work-percent" :class="percentClass(row)">
 								<div class="nc-tower-work-percent__track"
 									role="progressbar"
+									:aria-label="progressName(row)"
 									:aria-valuenow="barNumber(row)"
 									aria-valuemin="0"
 									aria-valuemax="100">
@@ -730,6 +732,20 @@ export default {
 		weeklyPercent() {
 			return this.fractionPercent(this.header.claude.sevenDay)
 		},
+		/**
+		 * Claude usage age from the view-model. Empty when the field is missing
+		 * so the header does not invent a stamp.
+		 *
+		 * @return {string}
+		 */
+		usageAgeText() {
+			const claude = this.header && this.header.claude
+			const text = claude && typeof claude.ageText === 'string' ? claude.ageText.trim() : ''
+			if (!text || text === '—') {
+				return ''
+			}
+			return text
+		},
 		ageLabel() {
 			if (this.header.dataAgeS == null) {
 				return '—'
@@ -811,7 +827,10 @@ export default {
 					severity: 'ok',
 					defaultOpen: false,
 				},
-			]
+			].filter((section) => {
+				const rows = this.sections[section.name]
+				return Array.isArray(rows) && rows.length > 0
+			})
 		},
 	},
 	watch: {
@@ -962,6 +981,17 @@ export default {
 				return `~${body} est.`
 			}
 			return body
+		},
+		/**
+		 * Accessible name for the percent track: the card title plus its label.
+		 *
+		 * @param {object} row card
+		 * @return {string}
+		 */
+		progressName(row) {
+			const title = row && typeof row.title === 'string' ? row.title.trim() : ''
+			const label = this.percentLabel(row)
+			return title ? `${title}, ${label}` : label
 		},
 		/**
 		 * @param {object} attempt
