@@ -1,7 +1,7 @@
 # wb-d1-home progress
 STARTED 2026-11-30T16:31:11-08:00  CAP 80
 - [x] D1-1 — done — 5af8d74 — turns≈1
-- [x] D1-2 — done — this commit — turns≈1
+- [x] D1-2 — done — 5c7f453 — turns≈1
 ## Found, not fixed
 - src/views/Home.vue:30 the work-board link's accessible name is the problem count; the "Work board" heading sits outside the anchor.
 STATUS: DONE
