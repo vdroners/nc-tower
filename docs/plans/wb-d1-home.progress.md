@@ -1,19 +1,16 @@
 # wb-d1-home progress
-STARTED 2026-11-30T13:05:00-08:00  CAP 80
-- [x] D1-1 — done — 283b538 — turns≈N
-- [x] D1-2 — done — 283b538 — turns≈N
+STARTED 2026-11-30T16:31:11-08:00  CAP 80
+- [x] D1-1 — done — 5af8d74 — turns≈1
+- [x] D1-2 — done — this commit — turns≈1
 ## Found, not fixed
-- src/views/Home.vue:31 the work-board tile link has no aria-label, so a screen reader reads the problem count without saying it links to the Work tab.
+- src/views/Home.vue:30 the work-board link's accessible name is the problem count; the "Work board" heading sits outside the anchor.
 STATUS: DONE
 
 ## Test evidence
-`npx vitest run src/__tests__/homeWorkTile.spec.js` could not run in this sandbox: no
-node_modules and no network (npm EAI_AGAIN), so vitest, eslint and
-scripts/check-template-refs.mjs all fail to resolve. Verified instead with plain node
-checks against the same fixtures:
-- src/services/workboardTile.js + the Home `work` computed: 34/34 assertions pass
-  (healthy, problems-by-reason, dots red/amber/green/idle, no_data, null, string,
-  wrapper) and all six error payloads render a reason without throwing.
-- script/template syntax: node --check clean for workboardTile.js,
-  homeWorkTile.spec.js and Home.vue's script block.
-The spec itself is committed and should be run where node_modules exist.
+`npx vitest run src/__tests__/homeWorkTile.spec.js` on 5af8d74:
+Test Files 1 passed (1). Tests 9 passed (9).
+Fixtures: healthy board, problems grouped by reason, green/amber/red/idle dots,
+backoff amber over a red ratio, `{ok:false, error:no_data}`, poll rejection,
+sidecar-down banner, and the `{ok:true, data}` wrapper.
+The tile first landed in 283b538. 5af8d74 makes the mount wait for the poll
+and aligns backoff with provider health.
