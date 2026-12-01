@@ -5,7 +5,7 @@ STARTED 2026-11-30T16:33:38-08:00
 Branch: feat/wb-ft3-hook. Push: no. Schema stays 1.
 
 - [x] FT3-1 — hook `freetier` into `tools/workboard/collect.py` — done — 04929aa
-- [ ] FT3-2 — this progress file — in progress
+- [x] FT3-2 — this progress file — done — 356d27e
 
 After the schema-1 dict is built (providers and ledger already included), `collect_board` calls `tools.workboard.freetier.build_freetier(...)` and stores the result on `board["freetier"]` before `sanitize_workboard`.
 
@@ -33,7 +33,7 @@ Paths that resolve into `~/.secrets`, `~/.openclaw`, `~/.grok`, env files, or pr
 | `tools/workboard/collect.py` | 04929aa |
 | `tools/workboard/tests/test_collect.py` | 04929aa |
 | `tools/workboard/tests/test_collect_freetier.py` | 04929aa |
-| `docs/plans/wb-ft3-hook.progress.md` | this commit |
+| `docs/plans/wb-ft3-hook.progress.md` | 356d27e |
 
 ## Tests
 
@@ -58,4 +58,4 @@ No UI change. After the collector runs, `workboard.json` includes `freetier`. Th
 
 - none
 
-STATUS: IN PROGRESS
+STATUS: DONE
