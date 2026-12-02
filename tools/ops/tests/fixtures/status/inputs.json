@@ -1,0 +1,29 @@
+{
+  "board": {
+    "schema": 1,
+    "generated_at": "2026-12-01T20:50:00+00:00",
+    "items": [
+      {"id": "alf28-g4", "title": "Status rollup", "running": true, "stage": "building", "builder_label": "OpenClaw"},
+      {"id": "a08in-broken", "title": "Broken fixture", "stage": "failed", "problem": "tests failed"}
+    ],
+    "needs_sarge": [
+      {"id": "ask-1", "type": "ask", "item": "a08in-broken", "question": "Review the fixture?"},
+      {"id": "ask-2", "type": "ask", "item": "closed", "question": "Already answered?"},
+      {"id": "ask-2", "type": "answer", "answer": "Done"}
+    ]
+  },
+  "queue": {
+    "jobs": [
+      {"id": "alf28-g4", "state": "running", "title": "Status rollup", "area": "ops", "updated": "2026-12-01T20:55:00Z"},
+      {"id": "a08in-1", "state": "hold_ready", "title": "First hold", "area": "ops", "updated": "2026-12-01T20:55:00Z"},
+      {"id": "a08in-2", "state": "hold_ready", "title": "Second hold", "area": "ops", "updated": "2026-12-01T20:55:00Z"},
+      {"id": "b09-1", "state": "queued", "title": "Queued", "area": "ops", "updated": "2026-12-01T20:55:00Z"}
+    ]
+  },
+  "versions": {
+    "nc_gcs": "5.0.118",
+    "nc_tower": "1.19.0",
+    "gateway": "2026.12.01",
+    "as_of": "2026-12-01T19:00:00+00:00"
+  }
+}

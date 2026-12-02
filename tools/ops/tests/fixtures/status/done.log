@@ -1,0 +1,6 @@
+2026-11-30 23:59:59 openclaw yesterday /synthetic/yesterday.log status=merged
+2026-12-01 00:00:00 openclaw boundary /synthetic/boundary.log status=merged
+2026-12-01 09:15:00 openclaw dedup /synthetic/dedup.log status=ok
+2026-12-01 09:45:00 openclaw dedup /synthetic/dedup.log status=shipped
+2026-12-01 10:00:00 grok deployed-job /synthetic/deployed.log status=deployed
+2026-12-01 11:00:00 cursor failed-job /synthetic/failed.log status=failed

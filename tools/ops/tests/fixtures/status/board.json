@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "generated_at": "2026-12-01T20:50:00+00:00",
+  "items": [
+    {"id": "alf28-g4", "title": "Status rollup", "running": true, "stage": "building", "builder_label": "OpenClaw"},
+    {"id": "a08in-broken", "title": "Broken fixture", "stage": "failed", "problem": "tests failed"}
+  ],
+  "needs_sarge": [
+    {"id": "ask-1", "type": "ask", "item": "a08in-broken", "question": "Review the fixture?"},
+    {"id": "ask-2", "type": "ask", "item": "closed", "question": "Already answered?"},
+    {"id": "ask-2", "type": "answer", "answer": "Done"}
+  ]
+}

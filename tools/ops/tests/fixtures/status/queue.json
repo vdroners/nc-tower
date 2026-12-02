@@ -1,0 +1,8 @@
+{
+  "jobs": [
+    {"id": "alf28-g4", "state": "running", "title": "Status rollup", "area": "ops", "updated": "2026-12-01T20:55:00Z"},
+    {"id": "a08in-1", "state": "hold_ready", "title": "First hold", "area": "ops", "updated": "2026-12-01T20:55:00Z"},
+    {"id": "a08in-2", "state": "hold_ready", "title": "Second hold", "area": "ops", "updated": "2026-12-01T20:55:00Z"},
+    {"id": "b09-1", "state": "queued", "title": "Queued", "area": "ops", "updated": "2026-12-01T20:55:00Z"}
+  ]
+}
