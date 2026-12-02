@@ -1,0 +1,146 @@
+#!/usr/bin/env python3
+"""jobprompt : render ~/claude-jobs/templates/builder-prompt.md into ~/claude-jobs/CLAUDE_PROMPT_<job>.md
+(efficiency item 2, Sarge OK 2026-11-19 8:39 AM PT).
+
+  jobprompt <job> <slice-section> [--rulings maint|conn|both|none] [--slim|--full] [--force] [--stdout]
+
+<job>            queue entry name; output goes to the entry's "prompt" path (else CLAUDE_PROMPT_<job>.md).
+                 Refuses *-resume.md targets and queued/launched entries.
+                 Also the in ~/claude-jobs/queue/queue.json (worktree, branch, base, type and the
+                 routed builder/model/max_turns are read from it; see routing.json).
+<slice-section>  one of:
+                   maint:S7      the S7 row of section 6 of the maintenance plan (git ref plan/maint-workflow)
+                   conn:P-5      the "### P-5" section of docs/plans/connection-ux-review-20261118.md (plan/connection-ux)
+                   <file.md>     a hand-written slice brief (Scope / Tests / Context), pasted verbatim
+                   -             the brief on stdin
+--rulings        which quoted rulings blocks to include (default: maint for maint-* jobs, conn for conn-*/p-* jobs, else both)
+--slim           default: render with slimbrief (only this slice's section + the KNOWN-TRAPS that match --paths/--tags;
+                 no template, no full rulings unless --rulings is given explicitly). --paths a,b  --tags x,y feed the matcher.
+                 Mandatory lines (own branch, Co-authored-by, Push allowed: NO) are always kept.
+--full           opt out of slim: render the full builder-prompt.md template (previous default).
+--force          overwrite an existing prompt (default: refuse, so resume prompts are never clobbered)
+--stdout         print instead of writing
+
+Rulings are quoted from the source docs at render time (never retyped), so they follow the docs.
+"""
+import json, os, re, subprocess, sys, importlib.machinery, importlib.util
+from datetime import datetime
+HOME = os.path.expanduser("~"); JOBS = f"{HOME}/claude-jobs"; REPO = "/media/4TB/nc-gcs"
+TPL = f"{JOBS}/templates/builder-prompt.md"
+MAINT = ("plan/maint-workflow", "docs/plans/maintenance-workflow-plan-20261118.md")
+CONN = ("plan/connection-ux", "docs/plans/connection-ux-review-20261118.md")
+
+def doc(src):
+    for ref in ("main", src[0]):  # prefer main once the plan is merged there
+        r = subprocess.run(["git", "-C", REPO, "show", f"{ref}:{src[1]}"], capture_output=True, text=True)
+        if r.returncode == 0: return r.stdout, ref
+    sys.exit(f"jobprompt: cannot read {src[1]} from main or {src[0]}")
+
+def section(text, start_re, level):
+    """Lines from the heading matching start_re up to the next heading of the same or higher level."""
+    out, on = [], False
+    for line in text.splitlines():
+        m = re.match(r"^(#+) ", line)
+        if on and m and len(m.group(1)) <= level: break
+        if not on and re.match(start_re, line): on = True
+        if on: out.append(line)
+    return "\n".join(out).rstrip()
+
+def rev(ref, path):
+    return subprocess.run(["git", "-C", REPO, "log", "-1", "--format=%h", ref, "--", path], capture_output=True, text=True).stdout.strip()
+
+def maint_rulings():
+    t, ref = doc(MAINT)
+    body = section(t, r"^## 0\. Sarge's rulings", 2)
+    body = re.sub(r"^## 0\.", "### Maintenance rulings, quoted from section 0", body, count=1, flags=re.M)
+    later = ("Later ruling (quoted from Alfred's maint-s7 brief): **Sign-tech route:** Sarge ruled (2026-11-19 5:02 AM PT) "
+             "that the service-token route `POST /api/internal/maintenance/items/{id}/sign-tech` will be retired entirely "
+             "in a separate job after S7. Deck's Mark as done is the only maintenance hand-in.")
+    return (f"## Maintenance rulings (Sarge) — do not re-decide these\nSource: `git -C {REPO} show {ref}:{MAINT[1]}` "
+            f"(commit {rev(ref, MAINT[1])}). Quoted verbatim; if your slice text disagrees with a ruling, the ruling wins and you note it.\n\n"
+            + body + "\n\n" + later)
+
+def conn_rulings():
+    t, ref = doc(CONN)
+    body = section(t, r"^## 5\. Rulings", 2)
+    body = re.sub(r"^## 5\.", "### Connection rulings, quoted from section 5", body, count=1, flags=re.M)
+    return (f"## Connection rulings (Sarge) — do not re-decide these\nSource: `git -C {REPO} show {ref}:{CONN[1]}` "
+            f"(commit {rev(ref, CONN[1])}). Quoted verbatim.\n\n" + body)
+
+def slice_text(arg):
+    if arg == "-": return sys.stdin.read().rstrip(), "stdin"
+    m = re.fullmatch(r"maint:(S\d+)", arg, re.I)
+    if m:
+        t, ref = doc(MAINT); sid = m.group(1).upper()
+        sec6 = section(t, r"^## 6\. PR slices", 2).splitlines()
+        hdr = [l for l in sec6 if l.startswith("| # |")]
+        row = [l for l in sec6 if l.startswith(f"| {sid} |")]
+        if not row: sys.exit(f"jobprompt: no row {sid} in section 6")
+        order = [l for l in sec6 if l.startswith("Order:")]
+        tail = "\n".join(sec6[sec6.index(order[0]):]).rstrip("-\n ") if order else ""
+        return (f"# Slice {sid} (quoted from section 6 of the maintenance plan, {ref})\n"
+                f"Read the plan once (it is not in your worktree): `git -C {REPO} show {ref}:{MAINT[1]}`. "
+                f"Read the sections this row cites. Line pointers were written against an earlier commit; verify at your commit.\n\n"
+                + "\n".join(hdr[:1] + ["|---|---|---|---|---|---|---|---|"] + row) + "\n\n" + tail), f"{ref}:{MAINT[1]} §6 {sid}"
+    m = re.fullmatch(r"conn:(P-\d+)", arg, re.I)
+    if m:
+        t, ref = doc(CONN); pid = m.group(1).upper()
+        body = section(t, rf"^### {re.escape(pid)} ", 3)
+        if not body: sys.exit(f"jobprompt: no section {pid}")
+        return (f"# Slice {pid} (quoted from {CONN[1]}, {ref})\nRead the review once: `git -C {REPO} show {ref}:{CONN[1]}` "
+                f"(sections 1-2 for evidence, section 5 for rulings).\n\n" + body), f"{ref}:{CONN[1]} {pid}"
+    if os.path.isfile(arg): return open(arg).read().rstrip(), arg
+    sys.exit(f"jobprompt: slice section '{arg}' is not maint:S#, conn:P-#, a file, or -")
+
+def main():
+    a = sys.argv[1:]
+    if len(a) < 2 or a[0] in ("-h", "--help"): print(__doc__); return 1
+    job, sec = a[0], a[1]
+    force, to_stdout = "--force" in a, "--stdout" in a
+    slim = "--full" not in a   # slim is the default; --full is the opt-out (Sarge 2026-12-02)
+    rul = a[a.index("--rulings") + 1] if "--rulings" in a else \
+          ("maint" if job.startswith("maint") else "conn" if re.match(r"(conn|p-?\d)", job, re.I) else "both")
+    l = importlib.machinery.SourceFileLoader("jq", f"{HOME}/.local/bin/jobqueue")
+    spec = importlib.util.spec_from_loader("jq", l); jq = importlib.util.module_from_spec(spec)
+    sys.dont_write_bytecode = True; l.exec_module(jq)
+    q = jq.load(); e = next((x for x in q["jobs"] if x["name"] == job), None)
+    if not e: sys.exit(f"jobprompt: no queue entry '{job}' (add it to queue.json first, status held)")
+    r = jq.resolve(e)
+    wt = r.get("worktree") or f"{REPO}/.claude/worktrees/{job}"
+    turns = int(r.get("max_turns") or 150)
+    label = {"cc": f"ccjob (Claude {str(r.get('model','opus')).capitalize()}, effort {r.get('effort','xhigh')})",
+             "grok": f"grokjob ({r.get('model','grok-4.7')})", "cursor": f"cursorjob ({r.get('model','auto')})"}.get(r.get("builder"), r.get("builder"))
+    blocks = []
+    if rul in ("maint", "both"): blocks.append(maint_rulings())
+    if rul in ("conn", "both"): blocks.append(conn_rulings())
+    body, src = slice_text(sec)
+    if slim:
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import slimbrief
+        opt = lambda k: a[a.index(k) + 1] if k in a else ""
+        rul_txt = "\n\n".join(blocks) if "--rulings" in a and blocks else ""
+        traps = open(slimbrief.DEFAULT_TRAPS).read() if os.path.isfile(slimbrief.DEFAULT_TRAPS) else ""
+        out, _info = slimbrief.render(job, wt, r.get("branch") or f"fix/{job}", r.get("base") or "main", str(r.get("builder") or label), str(r.get("model", "unknown")),
+                                      turns, body, [x for x in opt("--paths").split(",") if x], [x for x in opt("--tags").split(",") if x], traps, rul_txt)
+    else:
+        out = open(TPL).read()
+    vals = {} if slim else {"JOB": job, "TYPE": r.get("type") or "default", "BUILDER_LABEL": label, "WORKTREE": wt,
+            "BRANCH": r.get("branch") or f"fix/{job}", "BASE": r.get("base") or "main", "TURNS": str(turns),
+            "WRAPUP": str(int(turns * 0.85)), "PROGRESS": f"{wt}/docs/plans/{job}.progress.md",
+            "RENDERED_AT": datetime.now().strftime("%Y-%m-%d %H:%M"), "SECTION_SRC": src,
+            "RULINGS": "\n\n".join(blocks) if blocks else "", "SECTION": body}
+    for k, v in vals.items(): out = out.replace("{{" + k + "}}", v)
+    left = re.findall(r"\{\{[A-Z_]+\}\}", out)
+    if left: sys.exit(f"jobprompt: unfilled placeholders {left}")
+    if to_stdout: sys.stdout.write(out); return 0
+    dst = e.get("prompt") or f"{JOBS}/CLAUDE_PROMPT_{job}.md"
+    if re.search(r"-resume\.md$", dst): sys.exit(f"jobprompt: {dst} is a resume prompt; never rendered over (use --stdout)")
+    if e.get("status") in ("queued", "launched"): sys.exit(f"jobprompt: {job} is {e.get('status')}; set it to held before re-rendering (use --stdout to preview)")
+    if os.path.exists(dst) and not force: sys.exit(f"jobprompt: {dst} exists; use --force to overwrite (a .bak copy is kept)")
+    if os.path.exists(dst):
+        os.replace(dst, dst + ".bak-" + datetime.now().strftime("%Y%m%d-%H%M%S"))
+    with open(dst, "w") as f: f.write(out)
+    print(f"wrote {dst} ({len(out.splitlines())} lines; rulings={rul}; section={src}; builder={label}; turns={turns})")
+    return 0
+
+if __name__ == "__main__": sys.exit(main())
