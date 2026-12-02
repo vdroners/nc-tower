@@ -1,10 +1,12 @@
+import json
 import os
 import sys
+import tempfile
 import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from finish_triage import job_key, parse_line, parse_notify, parse_verdict, triage
+from finish_triage import job_key, parse_line, parse_notify, parse_verdict, run, triage
 
 FIX = os.path.join(os.path.dirname(__file__), "fixtures")
 
@@ -148,24 +150,72 @@ class TriageTests(unittest.TestCase):
 
 class RunTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = os.path.join(FIX, "run_tmp")
-        os.makedirs(self.tmp, exist_ok=True)
+        # Leave the directory in place (trap 33: do not delete /tmp trees).
+        self.tmp = tempfile.mkdtemp(prefix="finish-triage-")
+
+    def _run(self, log_text, notify_dir=None, reviews_dir=None, cursor="0"):
+        done = os.path.join(self.tmp, "done.log")
+        with open(done, "w") as f:
+            f.write(log_text)
+        cur = os.path.join(self.tmp, "cursor")
+        with open(cur, "w") as f:
+            f.write(cursor)
+        out = os.path.join(self.tmp, "out")
+        nd = notify_dir or os.path.join(self.tmp, "notify")
+        rd = reviews_dir or os.path.join(self.tmp, "reviews")
+        os.makedirs(nd, exist_ok=True)
+        os.makedirs(rd, exist_ok=True)
+        counts = run(done, nd, rd, cur, out)
+        return counts, cur, out
 
     def test_writes_outputs_and_advances_cursor(self):
         done_log = os.path.join(FIX, "done.log")
         cursor = os.path.join(self.tmp, "cursor")
         out = os.path.join(self.tmp, "out")
+        notify = os.path.join(self.tmp, "notify")
+        reviews = os.path.join(self.tmp, "reviews")
+        os.makedirs(notify)
+        os.makedirs(reviews)
         with open(cursor, "w") as f:
             f.write("0")
-        counts = __import__("finish_triage").run(
-            done_log, FIX, FIX, cursor, out)
-        self.assertIn("OK", counts)
-        self.assertIn("ACT", counts)
-        self.assertIn("PROBLEM", counts)
+        counts = run(done_log, notify, reviews, cursor, out)
+        self.assertEqual(counts, {"OK": 4, "ACT": 6, "PROBLEM": 2})
         self.assertTrue(os.path.exists(os.path.join(out, "counts.json")))
-        self.assertTrue(os.path.exists(os.path.join(out, "triage.log")))
+        with open(os.path.join(out, "counts.json")) as f:
+            self.assertEqual(json.load(f), counts)
+        with open(os.path.join(out, "triage.log")) as f:
+            log = f.read()
+        self.assertEqual(log.count("\n"), 12)
+        self.assertIn("ACT alf28-g2a ok", log)
+        self.assertIn("PROBLEM nemovl-w3 failed", log)
+        self.assertIn("launch gate", log)
         with open(cursor) as f:
-            self.assertNotEqual(f.read().strip(), "0")
+            self.assertEqual(f.read().strip(), str(os.path.getsize(done_log)))
+
+    def test_run_ok_without_later_gate_is_act(self):
+        # The row must not count itself as the later gate.
+        log = "2026-12-01 09:00:00 cc ft-solo-job /tmp/solo.log status=ok\n"
+        counts, _cur, out = self._run(log)
+        self.assertEqual(counts, {"OK": 0, "ACT": 1, "PROBLEM": 0})
+        with open(os.path.join(out, "solo-job.md")) as f:
+            md = f.read()
+        self.assertLessEqual(len(md.splitlines()), 5)
+        self.assertIn("level: ACT", md)
+        self.assertIn("next: launch gate", md)
+
+    def test_run_fix_needed_does_not_treat_self_as_later(self):
+        # A FIX NEEDED review stays PROBLEM when no later line exists.
+        log = "2026-12-01 09:00:00 cc ft-needs-fix /tmp/needs-fix.log status=ok\n"
+        reviews = os.path.join(self.tmp, "reviews")
+        os.makedirs(reviews)
+        with open(os.path.join(reviews, "ft-needs-fix.1.md"), "w") as f:
+            f.write("VERDICT: FIX NEEDED\n")
+        counts, _cur, out = self._run(log, reviews_dir=reviews)
+        self.assertEqual(counts["PROBLEM"], 1)
+        with open(os.path.join(out, "triage.log")) as f:
+            log_out = f.read()
+        self.assertIn("PROBLEM needs-fix ok", log_out)
+        self.assertIn("review fix needed", log_out)
 
 
 class ScrubTests(unittest.TestCase):

@@ -283,14 +283,14 @@ def run(done_log: str, notify_dir: str, reviews_dir: str, cursor_path: str,
 
     lines, new_cursor = _read_new_lines(done_log, cursor)
     entries = []
-    for line in lines:
+    for i, line in enumerate(lines):
         if not line.strip():
             continue
         parsed = parse_line(line)
         name = parsed["name"] if parsed else ""
         notify_text = None
         nt_path = os.path.join(notify_dir, f"{name}.md")
-        if os.path.exists(nt_path):
+        if name and os.path.exists(nt_path):
             with open(nt_path, "r") as f:
                 notify_text = f.read()
         review_text = None
@@ -299,7 +299,9 @@ def run(done_log: str, notify_dir: str, reviews_dir: str, cursor_path: str,
             if rp:
                 with open(rp, "r") as f:
                     review_text = f.read()
-        res = triage(line, notify_text, review_text, lines)
+        # Only rows after this one can be a later gate or a later fix.
+        # The current row is not evidence that a gate or a fix already ran.
+        res = triage(line, notify_text, review_text, lines[i + 1:])
         counts[res["level"]] = counts.get(res["level"], 0) + 1
         entries.append((parsed, res))
 
