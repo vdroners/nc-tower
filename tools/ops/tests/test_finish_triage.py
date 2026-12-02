@@ -144,6 +144,17 @@ class TriageTests(unittest.TestCase):
                    review="PASS\n")
         self.assertEqual(r["level"], "OK")
 
+    def test_act_cc_ok_with_stale_pass_review_no_later_lines(self):
+        r = self.L("2026-12-01 09:00:00 cc ft-x nemovl ok status=ok",
+                   review="PASS\n")
+        self.assertEqual(r["level"], "ACT")
+        self.assertEqual(r["next"], "launch gate")
+
+    def test_act_grok_ok_with_stale_pass_with_notes_review(self):
+        r = self.L("2026-12-01 09:00:00 grok ft-x abc status=ok",
+                   review="PASS WITH NOTES\n")
+        self.assertEqual(r["level"], "ACT")
+
     def test_ok_ok_with_later_gate(self):
         later = ["2026-12-01 09:05:00 cc ft-x nemovl ok status=ok"]
         r = self.L("2026-12-01 09:00:00 cc ft-x nemovl ok status=ok", later=later)

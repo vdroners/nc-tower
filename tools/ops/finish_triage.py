@@ -286,7 +286,7 @@ def triage(line: str, notify_text: Optional[str], review_text: Optional[str],
     if status == "hold_ready":
         result.update(level="OK", why="hold_ready (log-only)", next="log-only")
         return result
-    if verdict in ("PASS", "PASS WITH NOTES"):
+    if verdict in ("PASS", "PASS WITH NOTES") and parsed["source"] == "cursor":
         result.update(level="OK", why="cursor review PASS", next="none")
         return result
     if status == "ok" and later_terminal:
