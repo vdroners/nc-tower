@@ -3,24 +3,7 @@
 		<NcNoteCard v-if="error" type="error">{{ error }}</NcNoteCard>
 		<NcLoadingIcon v-else-if="loading" :size="32" />
 		<template v-else>
-			<div v-if="!phone" class="nc-tower-work-header" :class="levelClass" :data-level="header.claude.level">
-				<span class="nc-tower-work-slots">Slots {{ header.slotsText }}</span>
-				<span class="nc-tower-work-meter">
-					<span>Claude 5 h</span>
-					<UsageBar :percent="fiveHourPercent" :warn="85" :crit="98" />
-				</span>
-				<span class="nc-tower-work-meter">
-					<span>weekly</span>
-					<UsageBar :percent="weeklyPercent" :warn="85" :crit="98" />
-				</span>
-				<span v-if="usageAgeText" class="nc-tower-work-usage-age">{{ usageAgeText }}</span>
-				<span class="nc-tower-work-reset">resets {{ header.claude.resetText }}</span>
-				<span class="nc-tower-work-age">data {{ ageLabel }}</span>
-				<span v-for="(chip, index) in header.queueChips" :key="'queue-' + index" class="nc-tower-chip">{{ chip }}</span>
-				<span v-if="freePanel.show" class="nc-tower-chip">{{ freePanel.freeLine }}</span>
-				<span v-if="freePanel.show" class="nc-tower-chip">{{ freePanel.orText }}</span>
-			</div>
-			<p v-else class="nc-tower-work-header nc-tower-work-header--compact" :class="levelClass">{{ phoneHeader }}</p>
+			<WorkHeader :phone="phone" :header="header" :free-panel="freePanel" />
 
 			<WorkUsagePanel :board="sourceBoard" :phone="phone" />
 
@@ -49,45 +32,7 @@
 				:facts="[staleText]"
 				@refresh="load" />
 
-			<Section v-if="freePanel.show"
-				id="work-free-lanes"
-				title="Free lanes"
-				:summary="freePanel.summary"
-				:severity="freePanel.severity"
-				:default-open="freePanel.defaultOpen"
-				@refresh="load">
-				<p class="nc-tower-work-free-summary">
-					<span>{{ freePanel.freeLine }}</span>
-					<span class="nc-tower-chip">{{ freePanel.orText }}</span>
-					<span v-if="freePanel.cooldownLabel" class="nc-tower-chip nc-tower-chip--warn">{{ freePanel.cooldownLabel }}</span>
-				</p>
-				<div class="nc-tower-work-list">
-					<article v-for="lane in freePanel.lanes" :key="lane.key" class="nc-tower-work-lane">
-						<div class="nc-tower-work-lane__head">
-							<span class="nc-tower-work-lane__id">{{ lane.id }}</span>
-							<span v-if="lane.model" class="nc-tower-muted">{{ lane.model }}</span>
-							<span class="nc-tower-chip" :data-badge="lane.badge">{{ lane.badge }}</span>
-							<span v-if="lane.status" class="nc-tower-chip" :class="lane.statusClass" :data-status="lane.status">{{ lane.status }}</span>
-							<span v-if="lane.job" class="nc-tower-work-lane__job">{{ lane.job }}</span>
-						</div>
-						<p v-if="lane.counts" class="nc-tower-muted nc-tower-work-lane__counts">{{ lane.counts }}</p>
-					</article>
-				</div>
-				<p v-if="freePanel.catalog" class="nc-tower-work-catalog">catalog: +{{ freePanel.catalog.newCount }} new, <span class="nc-tower-warn">{{ freePanel.catalog.deadCount }} dead</span>, <span class="nc-tower-muted">{{ freePanel.catalog.disabledCount }} disabled</span>, {{ freePanel.catalog.proposedCount }} proposed<span v-if="freePanel.catalog.age"> · age {{ freePanel.catalog.age }}</span></p>
-				<div v-if="freePanel.escalations.length">
-					<h4 class="nc-tower-work-detail__title">Escalations</h4>
-					<ul class="nc-tower-work-free-list">
-						<li v-for="(row, index) in freePanel.escalations" :key="'esc-' + index">{{ row.id }} · {{ row.state }}</li>
-					</ul>
-				</div>
-				<div v-if="freePanel.holds.length">
-					<h4 class="nc-tower-work-detail__title">Holds</h4>
-					<ul class="nc-tower-work-free-list">
-						<li v-for="(row, index) in freePanel.holds" :key="'hold-' + index">{{ row.id }} · {{ row.state }}</li>
-					</ul>
-				</div>
-				<p v-if="freePanel.digest" class="nc-tower-muted nc-tower-work-digest">{{ freePanel.digest }}</p>
-			</Section>
+			<FreeLanesPanel :free-panel="freePanel" @refresh="load" />
 
 			<div class="nc-tower-work-filters">
 				<label class="nc-tower-work-filter">
@@ -254,8 +199,9 @@ import NcTowerIcon from '../components/NcTowerIcon.vue'
 import Section from '../components/Section.vue'
 import SeverityDot from '../components/SeverityDot.vue'
 import StatusBanner from '../components/StatusBanner.vue'
-import UsageBar from '../components/UsageBar.vue'
+import FreeLanesPanel from '../components/work/FreeLanesPanel.vue'
 import WorkControlDialog from '../components/WorkControlDialog.vue'
+import WorkHeader from '../components/work/WorkHeader.vue'
 import WorkUsagePanel from '../components/WorkUsagePanel.vue'
 import Poller from '../services/poll.js'
 import {
@@ -672,14 +618,15 @@ function buildFreePanel(board, header) {
 export default {
 	name: 'Work',
 	components: {
+		FreeLanesPanel,
 		NcLoadingIcon,
 		NcNoteCard,
 		NcTowerIcon,
 		Section,
 		SeverityDot,
 		StatusBanner,
-		UsageBar,
 		WorkControlDialog,
+		WorkHeader,
 		WorkUsagePanel,
 	},
 	data() {
@@ -721,46 +668,6 @@ export default {
 				return board.data
 			}
 			return board
-		},
-		levelClass() {
-			const level = this.header.claude.level
-			return level ? `nc-tower-work-level--${level}` : 'nc-tower-work-level--none'
-		},
-		fiveHourPercent() {
-			return this.fractionPercent(this.header.claude.fiveHour)
-		},
-		weeklyPercent() {
-			return this.fractionPercent(this.header.claude.sevenDay)
-		},
-		/**
-		 * Claude usage age from the view-model. Empty when the field is missing
-		 * so the header does not invent a stamp.
-		 *
-		 * @return {string}
-		 */
-		usageAgeText() {
-			const claude = this.header && this.header.claude
-			const text = claude && typeof claude.ageText === 'string' ? claude.ageText.trim() : ''
-			if (!text || text === '—') {
-				return ''
-			}
-			return text
-		},
-		ageLabel() {
-			if (this.header.dataAgeS == null) {
-				return '—'
-			}
-			return `${this.header.dataAgeS} s old`
-		},
-		phoneHeader() {
-			const weekly = this.header.claude.sevenDay == null
-				? '—'
-				: `${Math.round(this.header.claude.sevenDay * 100)}%`
-			const base = `Slots ${this.header.slotsText} · Claude wk ${weekly} · ${this.header.problemCount} problems`
-			if (!this.freePanel.show) {
-				return base
-			}
-			return `${base} · ${this.freePanel.freeLine}`
 		},
 		staleText() {
 			const age = this.header.dataAgeS == null ? 'unknown age' : `${this.header.dataAgeS} s old`
@@ -859,17 +766,6 @@ export default {
 		}
 	},
 	methods: {
-		/**
-		 * @param {number|null} value fraction 0..1
-		 * @return {number} 0..100
-		 */
-		fractionPercent(value) {
-			const n = Number(value)
-			if (!Number.isFinite(n)) {
-				return 0
-			}
-			return Math.max(0, Math.min(100, n * 100))
-		},
 		async load() {
 			try {
 				const body = await fetchBoard()
