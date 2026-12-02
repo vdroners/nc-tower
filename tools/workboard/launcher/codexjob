@@ -428,6 +428,13 @@ if [ "$mode" = build ]; then
   fi
 fi
 
+# Cheap pre-gate checks on the BUILD worktree before a paid review (and before
+# a detached review worktree is created). Exit 10: skip the gate, go to the fix round.
+if [ "$mode" = review ] && [ -f "$HOME/.local/bin/gatehook.sh" ]; then
+  . "$HOME/.local/bin/gatehook.sh"
+  gatehook_maybe_pregate_for_launch "$name" "$dir" || exit $?
+fi
+
 model=${CODEX_MODEL:-gpt-6.2-sol}
 if [ -n "${CODEX_EFFORT:-}" ]; then
   effort=$CODEX_EFFORT
@@ -520,6 +527,12 @@ wrapped="${jobs_dir}/.wrap-codex-${name}.txt"
 progress="${jobs_dir}/${name}.progress.md"
 mkdir -p "$jobs_dir"
 write_wrapped_prompt "$wrapped" "$pf" "$model" "$effort" "$mode" "$progress" "$report"
+if [ "$mode" = review ] && [ -f "$HOME/.local/bin/gatehook.sh" ]; then
+  . "$HOME/.local/bin/gatehook.sh" 2>/dev/null || true
+  if type gatehook_append_findings_block >/dev/null 2>&1; then
+    gatehook_append_findings_block "$wrapped" "$(gatehook_slice_name "$name")"
+  fi
+fi
 if [ -f "$rr_hook" ]; then
   bash "$rr_hook" warn --prompt "$pf" --log "$log" || true
 fi

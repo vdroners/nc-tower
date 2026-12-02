@@ -5,6 +5,12 @@
 set -e
 name=$1; pf=$2; dir=${3:-/media/4TB/nc-gcs}
 [ -n "$name" ] && [ -f "$pf" ] || { echo "usage: cursorjob <name> <prompt-file> [dir]"; exit 1; }
+# Cheap pre-gate checks before any paid review (Sarge 2026-12-02). Exit 10: skip the gate, go to the fix round.
+# SKIP_PREGATE=1 if a watcher already ran pregate (auto-gate-merge / Track A launch_gate).
+if [ -f "$HOME/.local/bin/gatehook.sh" ]; then
+  . "$HOME/.local/bin/gatehook.sh"
+  gatehook_maybe_pregate_for_launch "$name" "$dir" || exit $?
+fi
 # Slot locks (Sarge OK 2026-11-15 09:16 PT): see ccjob / ~/.local/bin/joblock.sh.
 . ~/.local/bin/joblock.sh
 pwt=$(grep -o '/media/4TB/nc-gcs/\.claude/worktrees/[A-Za-z0-9._-]*' "$pf" | while read -r d; do [ -d "$d" ] && { echo "$d"; break; }; done) || true
@@ -41,6 +47,12 @@ wrapped=~/claude-jobs/.wrap-cursor-$name.txt
   echo "--- task ---"
   cat "$pf"
 } > "$wrapped"
+if [ -f "$HOME/.local/bin/gatehook.sh" ] && type gatehook_is_gate_name >/dev/null 2>&1; then
+  if gatehook_is_gate_name "$name"; then
+    slice=$(gatehook_slice_name "$name")
+    gatehook_append_findings_block "$wrapped" "$slice"
+  fi
+fi
 # CURSOR_FOREGROUND=1 runs the job in this shell. Default 0 keeps the tmux cc window.
 inner="echo \$\$ > $lock; echo cursor:$name > $lock.name; rr_id=\$(bash \"$rr_hook\" begin --builder cursor --item \"$name\" --kind build --model \"$model\" --family $family --provider cursor --dir \"$dir\" --log \"$log\" --prompt \"$pf\" --progress \"$progress\" --quiet-warn) || true; $rtk_on cd $dir && $agent -p \"\$(cat $wrapped)\" --model $model --output-format stream-json --trust --force --workspace $dir 2>&1 | tee $log; bash \"$rr_hook\" warn --prompt \"$pf\" --log \"$log\" --log-only || true; rr_out=\$(bash \"$rr_hook\" close --run-id \"\$rr_id\" --status auto --style plain --dir \"$dir\" --log \"$log\" --progress \"$progress\" --provider cursor --usage cursor) || true; . ~/.local/bin/joblock.sh; joblock_release $lock \$\$; rm -f \$wrapped; $rtk_off echo DONE >> $log; echo \"\$(date '+%F %T') cursor $name $log\${rr_out} model=$model family=$family\" >> ~/claude-jobs/done.log; setsid -f $HOME/.local/bin/jobqueue finish cursor $name $log >/dev/null 2>&1; exec bash"
 if [ "${CURSOR_FOREGROUND:-0}" = 1 ]; then
