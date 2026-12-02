@@ -1,24 +1,48 @@
 #!/bin/bash
 # ccjob <name> <prompt-file> [dir] : headless Claude Code in tmux, logged, usage-guarded
 # Guards: up to 3 parallel jobs via slot locks (~/claude-jobs/.lock, .lock.s2, .lock.s3; joblock.sh; shared with cursorjob/grokjob),
-# --max-turns cap (CC_MAX_TURNS, default 60), model default opus xhigh (CC_MODEL=sonnet|fable, CC_EFFORT to override; fable draws usage credits),
+# --max-turns cap (CC_MAX_TURNS, default 60), model default opus, effort default medium (never xhigh). CC_MODEL=sonnet|fable, CC_EFFORT to override. Sarge 2026-12-02 8:57 AM PT: Opus high only for safety/seat/arm/gateway/migration; Sonnet medium for clear slices.,
 # usage appended to ~/claude-jobs/usage.csv
 # In-job guard (ccguard.py): SIGINT the job at five_hour >= 98% (CC_GUARD_LIMIT; Sarge 2026-11-19) or any overage / non-allowed status.
 # On exit the job runs ~/.local/bin/jobqueue finish (notify/<job>.md + launch the next queued job).
 # Binary: standalone Claude Code 2.1.316 (not the Cursor extension copy).
+# CC_PROFILE=1|2|auto (default auto). Profile 2 sets CLAUDE_CONFIG_DIR=~/.claude-profile2.
+# Auto picks profile 2 while profile 1 is on hold or capped (ccprofile.py). The launch gate
+# (5-hour < 85%, no overage, status allowed, weekly < 98%) is applied per profile. The 98%
+# in-job stop stays in ccguard.py. Job log and done.log record profile= (after the log path).
 set -e
 name=$1; pf=$2; dir=${3:-/media/4TB/nc-gcs}
 [ -n "$name" ] && [ -f "$pf" ] || { echo "usage: ccjob <name> <prompt-file> [dir]"; exit 1; }
-# Slot locks (Sarge 2026-11-30 12:36 PT): family caps grok=20, cursor=5, claude=0 (until Thu Dec 3)
-# via joblock.sh; slot 1 = ~/claude-jobs/.lock, 2 = .lock.s2, ... (+ .name, .dir).
+# Profile picker (ALF-49, Sarge 2026-12-02 7:23 AM PT): CC_PROFILE=1|2|auto (default auto).
+# Resolve + per-profile 85% launch gate before taking a slot, so a blocked job does not hold a lock.
+# Profile 2: CLAUDE_CONFIG_DIR=~/.claude-profile2. Profile 1: unset CLAUDE_CONFIG_DIR (default ~/.claude).
+cc_profile_want=${CC_PROFILE:-auto}
+case "$cc_profile_want" in 1|2|auto) ;; *) echo "ccjob: invalid CC_PROFILE=$cc_profile_want (use 1, 2, or auto)"; exit 1 ;; esac
+cc_rc=0
+cc_profile_out=$(python3 ~/.local/bin/ccprofile.py resolve "$cc_profile_want") || cc_rc=$?
+eval "$cc_profile_out"
+if [ "$cc_rc" -ne 0 ] || [ "${cc_profile_gate:-}" = blocked ] || [ -z "${cc_profile:-}" ]; then
+  echo "BLOCKED: Claude profile ${cc_profile:-?} launch gate: ${cc_profile_reason:-usage unreadable}"
+  exit 3
+fi
+if [ "$cc_profile" = 2 ]; then
+  export CLAUDE_CONFIG_DIR="${cc_profile_config_dir:-$HOME/.claude-profile2}"
+  cc_env_prefix="export CLAUDE_CONFIG_DIR=$(printf %q "$CLAUDE_CONFIG_DIR"); "
+else
+  unset CLAUDE_CONFIG_DIR
+  cc_env_prefix="unset CLAUDE_CONFIG_DIR; "
+fi
+# Slot locks: family caps from joblock.sh. Claude: 1 job per profile (p1/p2), any model
+# (Sarge 2026-12-02 8:11 AM PT). Profile 1 remains on hold until Thu Dec 3 4 AM PT.
+# via joblock.sh; slot 1 = ~/claude-jobs/.lock, 2 = .lock.s2, ... .lock.s8 (+ .name, .dir).
 # BLOCKED if all slots busy, same worktree/dir as a live job, or same job name. See ~/.local/bin/joblock.sh.
 . ~/.local/bin/joblock.sh
 pwt=$(grep -o '/media/4TB/nc-gcs/\.claude/worktrees/[A-Za-z0-9._-]*' "$pf" | while read -r d; do [ -d "$d" ] && { echo "$d"; break; }; done) || true
-lock=$(joblock_acquire $$ "claude:$name" "$dir" $pwt) || { echo "$lock"; exit 2; }
+lock=$(joblock_acquire $$ "claude:p${cc_profile}:$name" "$dir" $pwt) || { echo "$lock"; exit 2; }
 slot=$(joblock_slot_no "$lock")
 # Cut 2 (Sarge 2026-11-23 6:27 PM PT): NO_WEBHOOK=1 marks a chained job; jobqueue finish then skips the webhook on a normal finish (notify file still written; guard/overage/error still post).
 mkdir -p ~/claude-jobs/notify/.nowebhook; if [ "${NO_WEBHOOK:-0}" = 1 ]; then touch ~/claude-jobs/notify/.nowebhook/"$name"; else rm -f ~/claude-jobs/notify/.nowebhook/"$name"; fi
-model=${CC_MODEL:-opus}; effort=${CC_EFFORT:-xhigh}; turns=${CC_MAX_TURNS:-60}
+model=${CC_MODEL:-opus}; effort=${CC_EFFORT:-medium}; turns=${CC_MAX_TURNS:-60}
 log=~/claude-jobs/$(date +%Y%m%d-%H%M)-$name.log
 # Code index (Sarge OK 2026-11-14 10:38): Serena MCP (lookup-only, via ~/.local/bin/serena-mcp)
 # + repo map (~/.local/bin/repomap -> /media/4TB/nc-gcs/.claude/plans/REPO_MAP.tags). CC_INDEX=0 disables both.
@@ -55,7 +79,8 @@ claude_bin=${CC_BIN:-/home/vdroners/.nvm/versions/node/v24.18.0/lib/node_modules
 if [ "${CC_FOREGROUND:-0}" != 1 ]; then
   tmux has-session -t cc 2>/dev/null || tmux new-session -d -s cc -n home
 fi
-echo "===== ccjob code index: kind=${ikind:-off} project=${iproj:-off} =====" > "$log"
+echo "===== ccjob profile=$cc_profile config_dir=${CLAUDE_CONFIG_DIR:-default ~/.claude} reason=${cc_profile_reason:-} =====" > "$log"
+echo "===== ccjob code index: kind=${ikind:-off} project=${iproj:-off} =====" >> "$log"
 rr_here=$(dirname "$(readlink -f "$0" 2>/dev/null || realpath "$0" 2>/dev/null || echo "$0")")
 rr_hook="$rr_here/runrecord_hook.sh"
 progress="${HOME}/claude-jobs/${name}.progress.md"
@@ -65,11 +90,11 @@ fi
 # Claude-only reviews (Alfred, Nov 27 2026 1:25 AM PT): review jobs (rev*) may write their report under ~/claude-jobs/reviews
 # (acceptEdits only covers the cwd; without this the report Write is denied in headless mode).
 add_flags=""; case "$name" in rev*) add_flags="--add-dir $HOME/claude-jobs/reviews";; esac
-inner="lock='$lock'; trap '. ~/.local/bin/joblock.sh; joblock_release \"\$lock\" \$\$ || true; exit 129' HUP INT TERM; echo \$\$ > $lock; echo claude:$name > $lock.name; rr_id=\$(bash \"$rr_hook\" begin --builder claude --item \"$name\" --kind build --model \"$model\" --provider anthropic --dir \"$dir\" --log \"$log\" --prompt \"$pf\" --progress \"$progress\" --quiet-warn) || true; python3 ~/.local/bin/ccguard.py $log \$\$ >/dev/null 2>&1 & cd $dir && $claude_bin -p \"\$(cat $pf)\" --model $model --effort $effort --max-turns $turns --permission-mode acceptEdits --tools Bash,Read,Edit,Write --strict-mcp-config $mcp_flags $rtk_flags $add_flags --disable-slash-commands --output-format stream-json --verbose 2>&1 | tee -a $log; python3 ~/.local/bin/ccusage.py $log $name $model >> ~/claude-jobs/usage.csv; rr_out=\$(bash \"$rr_hook\" close --run-id \"\$rr_id\" --status auto --style plain --dir \"$dir\" --log \"$log\" --progress \"$progress\" --provider anthropic --usage claude) || true; . ~/.local/bin/joblock.sh; joblock_release \$lock \$\$ || exit 1; echo DONE >> $log; echo \"\$(date '+%F %T') cc $name $log\${rr_out}\" >> ~/claude-jobs/done.log; setsid -f $HOME/.local/bin/jobqueue finish cc $name $log >/dev/null 2>&1; exec bash"
+inner="${cc_env_prefix}echo \$\$ > $lock; echo claude:p$cc_profile:$name > $lock.name; rr_id=\$(bash \"$rr_hook\" begin --builder claude --item \"$name\" --kind build --model \"$model\" --effort \"$effort\" --family claude --provider anthropic --dir \"$dir\" --log \"$log\" --prompt \"$pf\" --progress \"$progress\" --quiet-warn) || true; python3 ~/.local/bin/ccguard.py $log \$\$ >/dev/null 2>&1 & cd $dir && $claude_bin -p \"\$(cat $pf)\" --model $model --effort $effort --max-turns $turns --permission-mode acceptEdits --tools Bash,Read,Edit,Write --strict-mcp-config $mcp_flags $rtk_flags $add_flags --disable-slash-commands --output-format stream-json --verbose 2>&1 | tee -a $log; python3 ~/.local/bin/ccusage.py $log $name $model >> ~/claude-jobs/usage.csv; rr_out=\$(bash \"$rr_hook\" close --run-id \"\$rr_id\" --status auto --style plain --dir \"$dir\" --log \"$log\" --progress \"$progress\" --provider anthropic --usage claude) || true; . ~/.local/bin/joblock.sh; joblock_release \$lock \$\$; echo DONE >> $log; echo \"\$(date '+%F %T') cc $name $log\${rr_out} model=$model effort=$effort family=claude profile=$cc_profile\" >> ~/claude-jobs/done.log; setsid -f $HOME/.local/bin/jobqueue finish cc $name $log >/dev/null 2>&1; exec bash"
 if [ "${CC_FOREGROUND:-0}" = 1 ]; then
   bash -c "${inner%; exec bash}" || true
 else
   tmux new-window -t cc -n "$name" "$inner"
   joblock_wait_handoff "$lock" $$ || true
 fi
-echo "started slot$slot tmux cc:$name model=$model max-turns=$turns log=$log index=${iproj:-off} index_kind=${ikind:-off} rtk=$rtk_note"
+echo "started slot$slot tmux cc:$name model=$model effort=$effort family=claude max-turns=$turns log=$log index=${iproj:-off} index_kind=${ikind:-off} rtk=$rtk_note profile=$cc_profile"

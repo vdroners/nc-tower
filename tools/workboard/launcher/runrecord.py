@@ -22,7 +22,7 @@ from zoneinfo import ZoneInfo
 
 PT = ZoneInfo("America/Los_Angeles")
 
-BUILDERS = ("grok", "claude", "cursor", "openclaw")
+BUILDERS = ("grok", "claude", "cursor", "openclaw", "codex")
 KINDS = ("build", "gate", "verify", "merge_test", "deploy", "chore")
 REASONS = {
     "provider": ("rate_limit", "timeout", "empty_reply", "bad_tool_call", "quota"),
@@ -32,6 +32,7 @@ REASONS = {
 }
 ORDER = (
     "run_id", "item", "attempt", "kind", "builder", "model", "provider",
+    "effort", "family", "plan_pct", "tier_id",
     "branch", "base", "worktree", "log", "started_at", "ended_at", "status",
     "reason", "turns", "cost_usd", "tokens", "commits_on_branch", "checklist",
     "title", "why", "grade",
@@ -39,7 +40,7 @@ ORDER = (
 TOKEN_KEYS = ("in", "out", "cache_read", "cache_write", "reasoning", "calls", "partial")
 COMMIT_FIELDS = {"commit", "base"}
 HASH_RE = re.compile(r"(?<![0-9a-f])([0-9a-f]{7,40})(?![0-9a-f])")
-CHECKBOX_RE = re.compile(r"^\s*-\s+\[([ xX])\]\s*(.*?)\s*$")
+CHECKBOX_RE = re.compile(r"^\s*[-*]\s+\[([ xX]|done|DONE|complete)\]\s*(.*?)\s*$")
 SECRET_RES = (
     re.compile(r"sk-[A-Za-z0-9_-]{8,}"),
     re.compile(r"xai-[A-Za-z0-9_-]{8,}"),
@@ -265,6 +266,10 @@ def cmd_start(args):
     optional = {
         "model": args.model,
         "provider": args.provider,
+        "effort": getattr(args, "effort", None),
+        "family": getattr(args, "family", None),
+        "plan_pct": getattr(args, "plan_pct", None),
+        "tier_id": getattr(args, "tier_id", None),
         "branch": args.branch,
         "base": args.base,
         "worktree": args.worktree,
@@ -314,6 +319,10 @@ def cmd_end(args):
         record["turns"] = args.turns
     if args.cost_usd is not None:
         record["cost_usd"] = args.cost_usd
+    for _k in ("effort", "family", "plan_pct", "tier_id"):
+        _v = getattr(args, _k, None)
+        if _v is not None:
+            record[_k] = scrub(_v, _k)
     if args.commits_on_branch is not None:
         record["commits_on_branch"] = args.commits_on_branch
     if args.grade is not None:
@@ -510,6 +519,10 @@ def build_parser():
     start.add_argument("--kind", required=True)
     start.add_argument("--model")
     start.add_argument("--provider")
+    start.add_argument("--effort")
+    start.add_argument("--family")
+    start.add_argument("--plan-pct", dest="plan_pct")
+    start.add_argument("--tier-id", dest="tier_id")
     start.add_argument("--branch")
     start.add_argument("--base")
     start.add_argument("--worktree")
@@ -525,6 +538,10 @@ def build_parser():
     end.add_argument("--reason-note")
     end.add_argument("--turns", type=int)
     end.add_argument("--cost-usd", type=float)
+    end.add_argument("--effort")
+    end.add_argument("--family")
+    end.add_argument("--plan-pct", dest="plan_pct")
+    end.add_argument("--tier-id", dest="tier_id")
     end.add_argument("--tokens-json")
     end.add_argument("--commits-on-branch", type=int)
     end.add_argument("--checklist-json")

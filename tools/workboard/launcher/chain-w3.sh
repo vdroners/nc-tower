@@ -1,5 +1,5 @@
 #!/bin/bash
-# chain-w3.sh <job> <branch> <gs|g|og|cs|co> <builder-label>
+# chain-w3.sh <job> <branch> <gs|g|og|cs|co|x> <builder-label>
 # AUDIT FIX 20261128 (Sarge 1:24 PM PT): (3) the Grok review runs on grokjob (SuperGrok, grok-4.7, effort high, read-only review wrapper,
 #   GROK_REVIEW=1); Cursor Grok-high is only the fallback if grokjob fails to start or hits a usage/balance error; then the Claude fallback.
 #   (4) the review-family guard FAILS CLOSED: the builder family comes from the queue entry (NJ name) and the label; unknown family, or a
@@ -18,7 +18,9 @@
 # GROK-BUILD ROUTING (Sarge Nov 28 2026 1:00-1:01 PM PT; Grok Bot): builders on grokjob/cursorjob (Grok family) must NOT get a Grok review.
 #   cs = single Claude SONNET high review (U15-style, non-safety); fallback Claude Opus high (queue failure or empty report after the retry).
 #   co = single Claude OPUS high review (safety: PR-12c, data); the empty-report retry is Opus again.
-#   cs/co refuse a Claude builder label (cross-family rule); gs/g/og refuse a builder label that names Grok.
+#   x  = single Codex review via codexjob (gpt-6.2-astra, effort ultra, read-only). May gate Claude, Grok or Cursor builds,
+#        including safety slices. A Codex build must not get a Codex review (use cs/co or gs/g). Safety builds stay on Claude.
+#   cs/co refuse a Claude builder label (cross-family rule); gs/g/og refuse a builder label that names Grok; x refuses a Codex builder.
 #   cs/co keep: empty-report auto-retry once, inlined diffstat + previous fix list, merge test gated on the verdict, Sonnet fix-check trial.
 # Modes:
 #   og = c1 Claude Opus high via enqueue-review-w3.py + c2 Grok 4.7 high via
@@ -65,18 +67,21 @@ rr_end() { # id status [category detail note]
 reviewer_builder() {
   case "$1" in
     grok) case "${GROK_VIA:-}" in cursor) echo cursor;; *) echo grok;; esac ;;
+    codex|x) echo codex ;;
     *) echo claude ;;
   esac
 }
 reviewer_model() {
   case "$1" in
     grok) case "${GROK_VIA:-}" in cursor) echo grok-4.7-high;; *) echo grok-4.7;; esac ;;
+    codex|x) echo "${CODEX_REV_MODEL:-gpt-6.2-astra}" ;;
     *) echo "${CLAUDE_REV_MODEL:-opus}" ;;
   esac
 }
 reviewer_provider() {
   case "$1" in
     grok) case "${GROK_VIA:-}" in cursor) echo cursor;; *) echo xai;; esac ;;
+    codex|x) echo openai ;;
     *) echo anthropic ;;
   esac
 }
@@ -110,7 +115,7 @@ close_open_records() {
     rr_end "$RR_MERGE" failed harness launcher "gate ran, no record"
     RR_MERGE=""
   fi
-  for t in c1 c2 grok; do
+  for t in c1 c2 grok codex; do
     id="${RR_GATE[$t]:-}"
     if [ -n "$id" ]; then
       echo "gate ran, no record ($t) $(date)"
@@ -131,11 +136,12 @@ case "$mode" in
   g)  GROK_FALLBACK_TAG=c1; GROK_FALLBACK_MODEL=sonnet; GROK_FALLBACK_EFFORT=high ;;
   cs) CLAUDE_REV_MODEL=sonnet; GROK_FALLBACK_TAG=c1; GROK_FALLBACK_MODEL=opus; GROK_FALLBACK_EFFORT=high ;;
   co) CLAUDE_REV_MODEL=opus;   GROK_FALLBACK_TAG=c1; GROK_FALLBACK_MODEL=opus; GROK_FALLBACK_EFFORT=high ;;
-  *) stopnotify error "unknown review mode '$mode' (use gs, g, og, cs or co)";;
+  x)  CLAUDE_REV_MODEL=opus;   GROK_FALLBACK_TAG=c1; GROK_FALLBACK_MODEL=opus; GROK_FALLBACK_EFFORT=high ;;
+  *) stopnotify error "unknown review mode '$mode' (use gs, g, og, cs, co or x)";;
 esac
 # Cross-family guard, FAIL CLOSED (Sarge Nov 28 2026; audit fix 1:24 PM PT). Family = queue entry builder (by NJ/NAME) cross-checked with the label.
 fam_of_text() { case "$(printf '%s' "$1" | tr 'A-Z' 'a-z')" in
-  *claude*|*ccjob*) echo claude;; *grok*) echo grok;; *openclaw*|*clawjob*) echo openclaw;; *cursor*) echo cursor;; *) echo "";; esac; }
+  *claude*|*ccjob*) echo claude;; *grok*) echo grok;; *openclaw*|*clawjob*) echo openclaw;; *codex*|*codexjob*|*chatgpt*) echo codex;; *cursor*) echo cursor;; *) echo "";; esac; }
 read -r ENT_BUILDER ENT_MODEL ENT_TYPE < <(python3 - "$NAME" <<'PY'
 import json, os, sys
 try:
@@ -147,7 +153,7 @@ except Exception:
 PY
 )
 FAM_ENT=""
-case "$ENT_BUILDER" in cc) FAM_ENT=claude;; grok) FAM_ENT=grok;; openclaw) FAM_ENT=openclaw;;
+case "$ENT_BUILDER" in cc) FAM_ENT=claude;; grok) FAM_ENT=grok;; openclaw) FAM_ENT=openclaw;; codex) FAM_ENT=codex;;
   cursor) case "$ENT_MODEL" in *grok*) FAM_ENT=grok;; *) FAM_ENT=cursor;; esac;; esac
 FAM_LAB=$(fam_of_text "$bl")
 [ -n "$FAM_ENT$FAM_LAB" ] || stopnotify error "builder family unknown (no queue entry '$NAME' and builder label '$bl' names no family); refusing to pick a review (fail closed)"
@@ -155,11 +161,15 @@ FAM_LAB=$(fam_of_text "$bl")
 FAM=${FAM_ENT:-$FAM_LAB}
 case "$FAM:$mode" in
   claude:cs|claude:co) stopnotify error "mode $mode is a Claude review but the builder family is Claude (cross-family rule)";;
-  grok:gs|grok:g|grok:og) stopnotify error "mode $mode is a Grok review but the builder family is Grok; use cs (Sonnet) or co (Opus)";;
-  openclaw:gs|openclaw:g|openclaw:og) stopnotify error "an OpenClaw build gets a Claude review (cs/co), not $mode";;
+  grok:gs|grok:g|grok:og) stopnotify error "mode $mode is a Grok review but the builder family is Grok; use cs (Sonnet), co (Opus), or x (Codex)";;
+  openclaw:gs|openclaw:g|openclaw:og) stopnotify error "an OpenClaw build gets a Claude review (cs/co) or a Codex review (x), not $mode";;
+  codex:x) stopnotify error "mode x is a Codex review but the builder family is Codex (cross-family rule); use cs/co or gs/g";;
+esac
+case "$FAM:$ENT_TYPE" in
+  codex:security|codex:migration) stopnotify error "safety/migration builds stay on Claude, not Codex";;
 esac
 case "$FAM:$ENT_TYPE:$mode" in
-  grok:security:cs|grok:migration:cs|openclaw:security:cs|openclaw:migration:cs) stopnotify error "safety/migration slice from a $FAM build needs the Opus gate (co), not cs";;
+  grok:security:cs|grok:migration:cs|openclaw:security:cs|openclaw:migration:cs|cursor:security:cs|cursor:migration:cs) stopnotify error "safety/migration slice from a $FAM build needs the Opus gate (co) or a Codex review (x), not cs";;
 esac
 echo "family guard: builder=$FAM (entry=${FAM_ENT:-none} label=${FAM_LAB:-none}) type=$ENT_TYPE mode=$mode OK $(date)"
 CLAUDE_REV_MODEL=${CLAUDE_REV_MODEL:-opus}
@@ -226,6 +236,21 @@ launch_grok_review() { # grokjob first; Cursor Grok-high only if grokjob cannot 
   echo "$1: falling back from grokjob to Cursor Grok-high $(date)"
   if launch_cursor "$@"; then GROK_VIA=cursor; return 0; fi
   return 1
+}
+
+CODEXJOB=${CHAIN_CODEXJOB:-$HOME/.local/bin/codexjob}
+launch_codex() { # launch_codex <name> <prompt> <dir>: codexjob review mode, read-only sandbox
+  for i in $(seq 1 240); do
+    o=$(NO_WEBHOOK=1 JOB_MAX_SLOTS=6 CODEX_REVIEW=1 CODEX_MODEL=${CODEX_REV_MODEL:-gpt-6.2-astra} CODEX_EFFORT=${CODEX_REV_EFFORT:-ultra} "$CODEXJOB" "$1" "$2" "$3" 2>&1)
+    echo "$1: codexjob: $o $(date)"
+    case "$o" in
+      *started\ slot*) return 0 ;;
+      *BLOCKED:\ all\ *\ job\ slots\ busy*|*BLOCKED:\ same\ worktree*|*BLOCKED:\ a\ job\ named*)
+        echo "$1: slots busy, retry in 120s ($i/240) $(date)"; sleep 120 ;;
+      *) echo "$1: codexjob failed to start ($(echo "$o" | tail -1)) $(date)"; return 1 ;;
+    esac
+  done
+  echo "$1: gave up after 8 h of full slots (codexjob) $(date)"; return 1
 }
 
 cursor_usage_hit() { # cursor_usage_hit <notify> [log]
@@ -350,6 +375,10 @@ elif [ "$mode" = cs ] || [ "$mode" = co ]; then
   python3 mkrev.py $job $BASE..$H claude-${CLAUDE_REV_MODEL}-high-c1 "$bl" c1 >/dev/null; cat $ADD >> PROMPT_revc1-$job.md
   write_single_focus PROMPT_revc1-$job.md
   TYPES=c1
+elif [ "$mode" = x ]; then
+  python3 mkrev.py $job $BASE..$H codex-gpt-6.2-astra-ultra "$bl" codex >/dev/null; cat $ADD >> PROMPT_revcodex-$job.md
+  write_single_focus PROMPT_revcodex-$job.md
+  TYPES=codex
 else
   python3 mkrev.py $job $BASE..$H grok-4.7-high "$bl" grok >/dev/null; cat $ADD >> PROMPT_revgrok-$job.md
   write_single_focus PROMPT_revgrok-$job.md
@@ -363,6 +392,14 @@ for t in $TYPES; do
       echo "revgrok-$job: Grok review started via $GROK_VIA $(date)"
       gate_begin grok
     else
+      fallback_grok
+    fi
+  elif [ "$t" = codex ]; then
+    if launch_codex revcodex-$job $RV/PROMPT_revcodex-$job.md $W; then
+      echo "revcodex-$job: Codex review started $(date)"
+      gate_begin codex
+    else
+      echo "revcodex-$job: codexjob failed to start; falling back to Claude Opus high $(date)"
       fallback_grok
     fi
   else
@@ -418,7 +455,7 @@ for t in $wait_tags; do
   rf=$RV/$job.$t.md
   if ! { [ -f $rf ] && [ $rf -nt $T0 ]; }; then
     lg=$(grep -m1 -oE '/home/vdroners/claude-jobs/[0-9-]+-rev'$t'-'$job'\.log' $nf)
-    [ -z "$lg" ] && lg=$(grep -m1 -oE '/home/vdroners/claude-jobs/[0-9-]+-(cursor|grok)-rev'$t'-'$job'\.log' $nf)
+    [ -z "$lg" ] && lg=$(grep -m1 -oE '/home/vdroners/claude-jobs/[0-9-]+-(cursor|grok|codex)-rev'$t'-'$job'\.log' $nf)
     [ -n "$lg" ] && [ -f "$lg" ] && python3 $RV/verdict-from-log.py "$lg" $rf && echo "rev$t-$job: report recovered from $lg"
   fi
   if [ -f $rf ] && [ $rf -nt $T0 ]; then
@@ -448,6 +485,13 @@ for t in $EMPTY_TAGS; do
       fallback_grok
       t=$GROK_FALLBACK_TAG
     fi
+  elif [ "$t" = codex ]; then
+    if launch_codex revcodex-$job $RV/PROMPT_revcodex-$job.md $W; then
+      gate_begin codex
+    else
+      fallback_grok
+      t=$GROK_FALLBACK_TAG
+    fi
   else
     rm_=opus; [ "$mode" = g ] && rm_=sonnet   # cs: an empty Sonnet report retries on Opus (the Opus fallback); co: Opus again
     CLAUDE_REV_MODEL=$rm_
@@ -461,7 +505,7 @@ for t in $EMPTY_TAGS; do
   done
   sleep "$SETTLE"; rf=$RV/$job.$t.md
   if ! { [ -f $rf ] && [ $rf -nt $T1 ]; }; then
-    lg=$(grep -m1 -oE '/home/vdroners/claude-jobs/[0-9-]+-(cursor-|grok-)?rev'$t'-'$job'\.log' $nf)
+    lg=$(grep -m1 -oE '/home/vdroners/claude-jobs/[0-9-]+-(cursor-|grok-|codex-)?rev'$t'-'$job'\.log' $nf)
     [ -n "$lg" ] && [ -f "$lg" ] && python3 $RV/verdict-from-log.py "$lg" $rf && echo "rev$t-$job: report recovered from $lg"
   fi
   if [ -f $rf ] && [ $rf -nt $T1 ]; then

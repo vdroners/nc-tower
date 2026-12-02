@@ -1,6 +1,6 @@
 #!/bin/bash
 # cursorjob <name> <prompt-file> [dir] : headless Cursor agent in tmux on this server, logged
-# Slot locks: family caps grok=20, cursor=5, claude=0 (Sarge 2026-11-30 12:36 PT, raised 2026-12-01) via joblock.sh.
+# Slot locks: family caps grok=5, cursor=3, claude=0 (Sarge 2026-11-30 12:36 PT) via joblock.sh.
 # --trust --force so headless edits and tests do not stall on allowlist prompts.
 set -e
 name=$1; pf=$2; dir=${3:-/media/4TB/nc-gcs}
@@ -13,6 +13,7 @@ slot=$(joblock_slot_no "$lock")
 # Cut 2 (Sarge 2026-11-23 6:27 PM PT): NO_WEBHOOK=1 marks a chained job; jobqueue finish then skips the webhook on a normal finish (notify file still written; guard/overage/error still post).
 mkdir -p ~/claude-jobs/notify/.nowebhook; if [ "${NO_WEBHOOK:-0}" = 1 ]; then touch ~/claude-jobs/notify/.nowebhook/"$name"; else rm -f ~/claude-jobs/notify/.nowebhook/"$name"; fi
 model=${CURSOR_MODEL:-auto}
+case "$model" in *composer*) family=composer ;; *) family=cursor ;; esac
 # Gate/review jobs default to Composer 2.5 (Alfred 2026-12-01 7:57 AM PT): names with "composer" or starting rev/revc.
 case "$name" in *composer*|rev-*|revc[0-9]*-*) [ "$model" = auto ] && model=composer-2.5 ;; esac
 # RTK output trimming (Sarge OK 2026-11-14 11:31): ~/.cursor/hooks.json carries RTK's Cursor
@@ -40,7 +41,7 @@ wrapped=~/claude-jobs/.wrap-cursor-$name.txt
   cat "$pf"
 } > "$wrapped"
 # CURSOR_FOREGROUND=1 runs the job in this shell. Default 0 keeps the tmux cc window.
-inner="lock='$lock'; trap '. ~/.local/bin/joblock.sh; joblock_release \"\$lock\" \$\$ || true; exit 129' HUP INT TERM; echo \$\$ > $lock; echo cursor:$name > $lock.name; rr_id=\$(bash \"$rr_hook\" begin --builder cursor --item \"$name\" --kind build --model \"$model\" --provider cursor --dir \"$dir\" --log \"$log\" --prompt \"$pf\" --progress \"$progress\" --quiet-warn) || true; $rtk_on cd $dir && $agent -p \"\$(cat $wrapped)\" --model $model --output-format stream-json --trust --force --workspace $dir 2>&1 | tee $log; bash \"$rr_hook\" warn --prompt \"$pf\" --log \"$log\" --log-only || true; rr_out=\$(bash \"$rr_hook\" close --run-id \"\$rr_id\" --status auto --style plain --dir \"$dir\" --log \"$log\" --progress \"$progress\" --provider cursor --usage cursor) || true; . ~/.local/bin/joblock.sh; joblock_release \$lock \$\$ || exit 1; rm -f \$wrapped; $rtk_off echo DONE >> $log; echo \"\$(date '+%F %T') cursor $name $log\${rr_out}\" >> ~/claude-jobs/done.log; setsid -f $HOME/.local/bin/jobqueue finish cursor $name $log >/dev/null 2>&1; exec bash"
+inner="echo \$\$ > $lock; echo cursor:$name > $lock.name; rr_id=\$(bash \"$rr_hook\" begin --builder cursor --item \"$name\" --kind build --model \"$model\" --family $family --provider cursor --dir \"$dir\" --log \"$log\" --prompt \"$pf\" --progress \"$progress\" --quiet-warn) || true; $rtk_on cd $dir && $agent -p \"\$(cat $wrapped)\" --model $model --output-format stream-json --trust --force --workspace $dir 2>&1 | tee $log; bash \"$rr_hook\" warn --prompt \"$pf\" --log \"$log\" --log-only || true; rr_out=\$(bash \"$rr_hook\" close --run-id \"\$rr_id\" --status auto --style plain --dir \"$dir\" --log \"$log\" --progress \"$progress\" --provider cursor --usage cursor) || true; . ~/.local/bin/joblock.sh; joblock_release $lock \$\$; rm -f \$wrapped; $rtk_off echo DONE >> $log; echo \"\$(date '+%F %T') cursor $name $log\${rr_out} model=$model family=$family\" >> ~/claude-jobs/done.log; setsid -f $HOME/.local/bin/jobqueue finish cursor $name $log >/dev/null 2>&1; exec bash"
 if [ "${CURSOR_FOREGROUND:-0}" = 1 ]; then
   bash -c "${inner%; exec bash}" || true
 else

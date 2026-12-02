@@ -113,7 +113,7 @@ GROK_BIN="$fake" GROK_INDEX=0 GROK_RTK=0 GROK_FOREGROUND=1 GROK_AUTOCONTINUE=0 \
 grep -q 'finished slot' "$home/grok.out" && ok || bad "grokjob finished line"
 done_line=$(grep ' grok rrwire ' "$JOBS_DIR/done.log" | tail -1)
 case "$done_line" in
-  *" status=ok") ok ;;
+  *" status=ok"|*" status=ok "*) ok ;;  # live line now ends with model= effort= family=
   *) bad "done.log <$done_line>" ;;
 esac
 case "$done_line" in

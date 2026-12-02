@@ -26,8 +26,18 @@
    claw branch (i.e. the job was cloned from DIR). Never touches main, never pushes. On any problem Status is import_failed.
  * --safety-approved (only with --model zai/glm-4.7-flash, Sarge-approved safety slice, e.g. U05 r3): swaps the "non-safety work only"
    preamble line for one that allows this safety slice. Default preamble is unchanged. Secret scan, cbox and the no-push rules still apply.
- * pre-send secret scan: gitleaks (default rules, redacted) over the whole job dir (task text, clone, input copy);
-   any finding blocks the job BEFORE any model call (status blocked-secret-scan, exit 4, job dir removed). No bypass flag.
+ * pre-send secret scan: gitleaks (default rules, redacted) over the task text (task.md: prompt, body, items),
+   the --copy input tree, and repo files this job changed. Changed means `git diff --name-only` against the
+   clone-time base in .claw-scan-base, plus untracked files. If that base cannot be read, scope is unknown:
+   the repo clone is not scanned and the reason is logged (never "0" and never "clean"). The pre-send
+   process runs under `nice -n 10` and takes one of 3 flock slots in /tmp/clawjob-gitleaks-presend/
+   (slot-0.lock, slot-1.lock, slot-2.lock; CLAWJOB_GITLEAKS_SLOTS overrides the directory). A fourth
+   pre-send scan waits. The wait and the scan share one 300s budget. Timeout, a gitleaks error, or a
+   missing slot dir fails closed. Merge-time `gitleaks git` on main..branch is a different check and is
+   unchanged. Any finding blocks the job BEFORE any model call (status blocked-secret-scan, exit 4, job
+   dir removed unless --resume). Findings are rule, path and line only. --gitleaks-allow still suppresses
+   an exact path:rule:line:sha256 match. A full-dir scan (scan_secrets with no path list) does not take a
+   slot; it is the comparison scan.
  ROUTING (Sarge Nov 28 2026, updated 12:44 PM PT; backoff/requeue Nov 29 2026): free only, NO paid overflow.
  * live counter read before AND after (Particle/OpenRouter only)
  * --post-import-cmd CMD: after a successful --import-worktree, run CMD (bash -c, cwd = the worktree, unsandboxed, 70 min cap) BEFORE the notify is written;
@@ -42,6 +52,16 @@
    honours Retry-After but never above the cap, and stops after CLAW_BACKOFF_TOTAL (4500s). Each retry is a fresh
    session; commits already in the clone stay. The job --timeout is still per attempt. A 1305 inside a path or a hash is not a rate limit.
    "incomplete or malformed tool call" is bad_tool_call unless that phrase sits only in a path, a long hash, or quoted test text.
+   A non-ok finish whose text is OpenClaw's "consecutive identical tool failures" stop (incomplete_turn) is
+   reason_detail identical_tool_failure and is not retried. A non-ok finish whose text contains
+   "model idle timeout" is reason_detail idle_timeout. That stop is not provider_timeout, it is not backed
+   off, and the job timeout is not raised. It is requeued (exit 5) so the lane attempt is not spent.
+   A bad tool call still wins over the idle phrase. empty_reply remains only when the reply is empty and
+   neither cause is present. The grade CSV reason carries that detail. A missing transcript is not empty_reply.
+ * The only command tool is exec, always via cbox. There is no shell tool. OpenClaw's agent CLI has no
+   tool-remap flag (2026.10.34); live OpenClaw config is not edited. The preamble tells the model to call
+   exec with cbox. A non-ok turn that hits the identical-tool-failure stop, or whose unresolved tool is
+   shell, is identical_tool_failure and is not retried. cbox's allowlist is unchanged. Laguna is not disabled.
  * --fail-fast (Sarge 3:27 PM PT): pinned zai/, gemini/ and nvidia/ stop on the first rate_limited, provider_timeout or
    bad_tool_call. No back-off, no retry, no requeue. Rate limit and timeout exit 3 (throttled); a bad tool call exits 4
    (failed). Log line: FAIL-FAST: <reason> on <model> after <s> s. --fail-fast with --requeue-ok is an error.
@@ -69,6 +89,11 @@ JOBS = os.path.join(HOME, "claw-jobs"); WORK = os.path.join(HOME, "claw-work", "
 OPENCLAW = os.environ.get("CLAWJOB_OPENCLAW") or os.path.join(HOME, ".nvm/versions/node/v24.22.2/bin/openclaw")
 DEFAULT_MODEL = "openrouter/particle-ai/particle-1:free"
 GITLEAKS = os.environ.get("CLAWJOB_GITLEAKS") or os.path.join(HOME, "claw/tools/bin/gitleaks")
+# Pre-send only. Full-dir comparison scans do not take a slot. Not under ~/claw (that tree is live).
+PRESEND_NICE = 10
+PRESEND_SLOTS = 3
+PRESEND_TIMEOUT = 300
+PRESEND_SLOT_DIR = os.environ.get("CLAWJOB_GITLEAKS_SLOTS") or "/tmp/clawjob-gitleaks-presend"
 TALK_ROOM = "jf7zijqp"; TALK_POST = "/media/4TB/openclaw-alfred/scripts/talk-post.sh"
 
 # Coder fallback chain (Sarge 28 Nov 2026 12:44 PM PT). Not OpenRouter :free, but standing free tiers.
@@ -76,6 +101,30 @@ DIRECT_FREE = (
     "zai/glm-4.7-flash",
     "gemini/gemini-3.5-flash-lite",
     "nvidia/nvidia/nemotron-3-ultra-550b-a55b",
+    # trial builders (Sarge 30 Nov 2026 7:38 AM PT, ALF-18): pinned via --model only, not on any default chain
+    "nvidia/moonshotai/kimi-k3.1-pro",
+    "nvidia/z-ai/glm-5.3-flash",
+    # ALF-30 free-tier lanes (Sarge 30 Nov 2026 8:48 AM PT): pinned via --model only, one lane per model (~/claw/freetier)
+    "nvidia-trial/moonshotai/kimi-k3.1-pro",
+    "nvidia-trial/z-ai/glm-5.3-flash",
+    "nvidia-trial/poolside/laguna-xs-2.1",
+    "nvidia-trial/mistralai/mistral-large-4-1t-a52b",
+    "nvidia-trial/stepfun-ai/step-5-preview",
+    "nvidia-trial/minimaxai/minimax-m3.1-flash",
+    "gemini/gemini-4-hydrogen",
+    # ALF-30 added free lanes (Sarge 30 Nov 2026 12:49 PM PT: these were in lanes.json + openclaw.json but missing here, so clawjob refused them).
+    # Flint stays refused (FLINT_BLOCKED).
+    "nvidia-trial/nvidia/nemotron-3.5-super-vl-120b-a12b",
+    "nvidia-trial/nvidia/nemotron-3.5-lightning-30b-a3b",
+    "nvidia-trial/nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
+    "nvidia-trial/google/gemma-3-12b-it",
+    "groq/qwen/qwen3.8-27b",
+    "groq/openai/gpt-oss-120b",
+    "groq/openai/gpt-oss-20b",
+    "sambanova/gemma-4-31B-it",
+    "sambanova/gpt-oss-120b",
+    "cloudflare/@cf/qwen/qwen2.5-coder-32b-instruct",
+    "cloudflare/@cf/meta/llama-3.1-8b-instruct-fp8-fast",
 )
 DIRECT_FREE_SET = set(DIRECT_FREE)
 FLINT_BLOCKED = {
@@ -86,6 +135,7 @@ FLINT_BLOCKED = {
 
 PREAMBLE = """You are the OpenClaw `coder` trial agent. Job name: {name}. Job dir (relative to your workspace): jobs/{name}/
 Rules: stay inside jobs/{name}/ ; run every command ONLY as `/home/vdroners/claw/bin/cbox {name} -- <command>` (no network, no secrets there);
+The only command tool is `exec`. There is no `shell` tool and no shell alias. Call `exec` with `/home/vdroners/claw/bin/cbox {name} -- <command>`. A call named shell is rejected and this job stops.
 never push, never add remotes, never read or ask for secrets/credentials/.env/tokens, no household or personal data;
 non-safety work only; never send secrets, real flight data, real-aircraft params, or safety-engine code;
 {layout}
@@ -200,8 +250,46 @@ def is_default_chain(m, explicit):
     return not explicit
 
 MAX_DENIED = 3
+JOB_NAME = None  # set in main(); scopes the denied-exec count to this job's own sessions (ALF-30)
+AGENT_DB = os.path.join(HOME, ".openclaw/agents/coder/agent/openclaw-agent.sqlite")
+def denied_count_session(name, since):
+    """ALF-30 (Sarge 30 Nov 2026): per-job denied-exec count from the coder agent's own session store (read-only), so
+    parallel lanes never abort each other. Counts toolResult events with 'exec denied: allowlist miss' in sessions whose
+    key starts with agent:coder:<name> (covers -rlN / -resume suffixes), created since `since`.
+    A missing store is 0: this job has no sessions, and the machine journal must not supply another lane's denials.
+    None only when the store exists but cannot be read (caller may fall back to the journal)."""
+    if not os.path.isfile(AGENT_DB):
+        return 0
+    try:
+        import sqlite3
+        c = sqlite3.connect("file:%s?mode=ro" % AGENT_DB, uri=True, timeout=5)
+        try:
+            sids = [r[0] for r in c.execute("SELECT session_id FROM session_windows WHERE session_key = ? OR session_key LIKE ?",
+                                            ("agent:coder:" + name, "agent:coder:" + name + "-%"))]
+            sids += [r[0] for r in c.execute("SELECT current_session_id FROM session_nodes WHERE session_key = ? OR session_key LIKE ?",
+                                             ("agent:coder:" + name, "agent:coder:" + name + "-%"))]
+            n = 0; zd = None
+            for sid in set(sids):
+                for ej, ez in c.execute("SELECT event_json, event_zstd FROM transcript_events WHERE session_id = ? AND created_at >= ? "
+                                        "AND message_role = 'toolResult'", (sid, int(since * 1000))):
+                    if ej is None and ez is not None:
+                        if zd is None:
+                            import zstandard; zd = zstandard.ZstdDecompressor()
+                        try: ej = zd.decompress(ez, max_output_size=1 << 24).decode("utf-8", "replace")
+                        except Exception: ej = ""
+                    if ej and "exec denied: allowlist miss" in ej: n += 1
+            return n
+        finally:
+            c.close()
+    except Exception:
+        return None
 def denied_count(since):
-    """Count gateway denials since epoch `since` (journal text: 'exec denied: allowlist miss'). CLAW_JOURNAL_CMD overrides for tests."""
+    """Count gateway denials since epoch `since` (journal text: 'exec denied: allowlist miss'). CLAW_JOURNAL_CMD overrides for tests.
+    ALF-30: per-job by default (session store); CLAW_DENIED_SCOPE=global or CLAW_JOURNAL_CMD keeps the old whole-journal count."""
+    if JOB_NAME and not os.environ.get("CLAW_JOURNAL_CMD") and os.environ.get("CLAW_DENIED_SCOPE", "job") != "global":
+        n = denied_count_session(JOB_NAME, since)
+        if n is not None:
+            return n
     cmd = os.environ.get("CLAW_JOURNAL_CMD") or ("journalctl --user -u openclaw-gateway --since @%d --no-pager -o cat" % int(since))
     try:
         o = subprocess.run(shlex.split(cmd), capture_output=True, text=True, timeout=20).stdout
@@ -213,14 +301,39 @@ def run_agent(cmd, cwd, timeout, t_start, outf, errf):
     """Run the agent CLI with a watchdog. Returns (rc, status, denied, out, err)."""
     with open(outf, "w") as fo, open(errf, "w") as fe:
         p = subprocess.Popen(cmd, stdout=fo, stderr=fe, text=True, cwd=cwd, start_new_session=True)
-        deadline = time.time() + timeout + 90; last = 0; denied = 0; status = None
+        deadline = time.time() + timeout + 90
+        # First denial sample waits CLAW_WATCH_SEC. last=0 checked on the first
+        # 2s wake, so a git commit that finished during that sleep was still
+        # scored against the machine journal and could be aborted after it exited.
+        last = time.time(); denied = 0; status = None
         while p.poll() is None:
             time.sleep(2)
+            if p.poll() is not None:
+                break
             if time.time() > deadline: status = "timeout"
-            elif time.time() - last >= float(os.environ.get("CLAW_WATCH_SEC", "10")):
-                last = time.time(); denied = denied_count(t_start)
-                if denied >= MAX_DENIED: status = "aborted_denied_execs"
-            if status:
+            else:
+                snapped = ""
+                try: snapped = open(outf, errors="replace").read()
+                except OSError: snapped = ""
+                try: snapped += "\n" + open(errf, errors="replace").read()
+                except OSError: pass
+                # Stop this attempt once the CLI output shows the tool-failure stop.
+                # OpenClaw writes that when the turn ends; this does not edit live config.
+                # ETIMEDOUT / "timed out waiting for model" is not an idle timeout.
+                if identical_tool_stop("failed", snapped):
+                    status = "identical_tool_failure"
+                    denied = denied_count(t_start)
+                elif text_idle_timeout(snapped):
+                    status = "idle_timeout"
+                    denied = denied_count(t_start)
+                elif time.time() - last >= float(os.environ.get("CLAW_WATCH_SEC", "10")):
+                    last = time.time()
+                    if p.poll() is not None:
+                        break
+                    denied = denied_count(t_start)
+                    if denied >= MAX_DENIED and p.poll() is None:
+                        status = "aborted_denied_execs"
+            if status and p.poll() is None:
                 try: os.killpg(p.pid, signal.SIGTERM)
                 except Exception: pass
                 try: p.wait(timeout=8)
@@ -278,13 +391,26 @@ def _line_bad_tool(ln):
         vis = _strip_quoted(vis)
     return re.search(r"(?i)incomplete or malformed tool call", vis) is not None
 
+def request_too_large_text(text):
+    """Shared size-rejection check. False when the lite module cannot be loaded."""
+    api = lite_api()
+    if api is None:
+        return False
+    return bool(api.request_too_large(text))
+
 def classify_attempt(text):
     """Classify one finished agent attempt.
-    Returns 'rate_limited', 'provider_timeout', 'bad_tool_call', or None.
-    rate_limited wins over the others. bad_tool_call wins over provider_timeout.
-    A 1305 or the tool-call phrase that only appears inside a path, a hash, or quoted test text does not match."""
+    Returns 'request_too_large', 'rate_limited', 'provider_timeout', 'bad_tool_call', or None.
+    request_too_large wins over rate_limited. rate_limited wins over the others.
+    bad_tool_call wins over provider_timeout.
+    A 1305 or the tool-call phrase that only appears inside a path, a hash, or quoted test text does not match.
+    A bare 413 does not match.
+    Model idle timeout and consecutive identical tool failures are not these classes.
+    map_finish_reason names them idle_timeout and identical_tool_failure."""
     if not text:
         return None
+    if request_too_large_text(text):
+        return "request_too_large"
     found_timeout = False
     found_bad = False
     for ln in text.splitlines():
@@ -300,7 +426,8 @@ def classify_attempt(text):
 
 def text_empty_reply(text):
     """True when the attempt has no final text, or the agent JSON says disposition empty.
-    The launcher's own stdout/stderr separator is not model text."""
+    The launcher's own stdout/stderr separator is not model text.
+    None means the transcript was not read: that is not an empty reply."""
     if text is None:
         return False
     body = str(text).replace("\n--stderr--\n", "\n")
@@ -308,19 +435,92 @@ def text_empty_reply(text):
         return True
     return re.search(r'"disposition"\s*:\s*"empty"', body) is not None
 
+def _visible_line(ln):
+    """Line text with paths and long hashes removed. Quoted test fixtures are blanked."""
+    vis = _without_paths_and_hashes(ln)
+    if _looks_like_test_text(ln):
+        vis = _strip_quoted(vis)
+    return vis
+
+def _visible_text(text):
+    if not text:
+        return ""
+    return "\n".join(_visible_line(ln) for ln in str(text).splitlines())
+
+def text_identical_tool_failure(text):
+    """OpenClaw stop after consecutive identical tool failures (incomplete_turn).
+    The words 'identical tool failures' alone, as in a prompt, do not match."""
+    vis = _visible_text(text)
+    if re.search(r"(?i)consecutive identical tool failures", vis):
+        return True
+    return bool(re.search(r"(?i)incomplete_turn", vis) and re.search(r"(?i)identical tool failures", vis))
+
+# OpenClaw toolSummary shape. A prose mention of shell, or the preamble, does not match.
+_SHELL_UNRESOLVED_RE = re.compile(
+    r'(?i)"unresolvedError"\s*:\s*\{[^}]{0,240}"toolName"\s*:\s*"shell"'
+)
+
+def text_rejected_shell_tool(text):
+    """True when OpenClaw reports an unresolved tool named shell.
+    The schema tool is exec. This does not allow shell through cbox."""
+    return _SHELL_UNRESOLVED_RE.search(_visible_text(text)) is not None
+
+def identical_tool_stop(status, text):
+    """True when this non-ok attempt must stop as identical_tool_failure and not retry.
+    An ok finish is left alone: a file that mentions the marker is not a stop.
+    A denied-exec abort keeps its own reason."""
+    if status == "identical_tool_failure":
+        return True
+    if status in ("ok", "aborted_denied_execs"):
+        return False
+    return text_identical_tool_failure(text) or text_rejected_shell_tool(text)
+
+def text_idle_timeout(text):
+    """Provider phrase 'model idle timeout'. Not the job watchdog and not ETIMEDOUT."""
+    return re.search(r"(?i)model idle timeout", _visible_text(text)) is not None
+
+def idle_timeout_stop(status, text):
+    """True when this non-ok attempt stopped on the model idle timeout.
+    An ok finish that mentions the phrase is not a stop. A denied-exec abort
+    keeps its own reason. Missing text is not this stop."""
+    if status == "idle_timeout":
+        return True
+    if status in ("ok", "aborted_denied_execs"):
+        return False
+    return text_idle_timeout(text)
+
+def idle_requeue(status, text):
+    """True when the attempt must requeue now and must not retry or spend a lane attempt.
+    A bad tool call still wins. This does not treat ETIMEDOUT as an idle timeout."""
+    if not idle_timeout_stop(status, text):
+        return False
+    return classify_attempt(text) != "bad_tool_call"
+
+# Grade CSV `reason` carries these words. Kept in sync with ftq.SPLIT_REASON_DETAILS.
+SPLIT_REASON_DETAILS = ("identical_tool_failure", "idle_timeout", "empty_reply")
+
 def direct_fail_fast_model(model):
     """Fail-fast applies to pinned direct providers only (zai, gemini, nvidia)."""
-    return bool(model) and (model.startswith("zai/") or model.startswith("gemini/") or model.startswith("nvidia/"))
+    return bool(model) and (model.startswith("zai/") or model.startswith("gemini/") or model.startswith("nvidia/") or model.startswith("nvidia-trial/"))
 
 def map_finish_reason(status, reason, text, made):
     """Map a finish onto (category, detail). `made` is new commits, or None when there is no repo.
-    The legacy classifier words stay available to callers; this returns the run-record enum."""
+    The legacy classifier words stay available to callers; this returns the run-record enum.
+    identical_tool_failure and idle_timeout win over empty_reply. empty_reply is only a non-ok
+    finish whose reply is empty and which names neither of those causes. text is None (transcript
+    not read) is not empty_reply. An ok finish that merely mentions the phrase stays ok."""
     if status == "blocked-secret-scan":
         return ("stopped", "by_guard")
+    if reason == "request_too_large" or (status != "ok" and request_too_large_text(text or "")):
+        return ("provider", "request_too_large")
     if reason == "bad_tool_call":
         return ("provider", "bad_tool_call")
     if reason == "rate_limited":
         return ("provider", "rate_limit")
+    if reason == "identical_tool_failure" or identical_tool_stop(status, text):
+        return ("provider", "identical_tool_failure")
+    if reason == "idle_timeout" or (status != "ok" and text_idle_timeout(text)):
+        return ("provider", "idle_timeout")
     if reason == "provider_timeout" or status == "timeout":
         return ("provider", "timeout")
     if status == "aborted_denied_execs":
@@ -332,6 +532,17 @@ def map_finish_reason(status, reason, text, made):
     if status == "ok" and made == 0:
         return ("code", "no_commits")
     return None
+
+def finish_public_reason(prior, mapped):
+    """Job JSON `reason`, which the grade CSV copies.
+    A split detail replaces a coarser word such as empty_reply or provider_timeout.
+    A missing map leaves the prior reason unchanged."""
+    if not mapped:
+        return prior
+    detail = mapped[1]
+    if detail in SPLIT_REASON_DETAILS:
+        return detail
+    return prior if prior else detail
 
 def _as_int(val):
     if isinstance(val, bool) or not isinstance(val, (int, float)):
@@ -630,38 +841,320 @@ def _line_hash(f, a, b):
     except OSError: return None
     return hashlib.sha256("\n".join(lines[a - 1:b]).encode("utf-8", "replace")).hexdigest()
 
-def scan_secrets(jobdir, allow=None):
-    """Run gitleaks over jobdir. Returns (ok, findings) where findings never contain secret values."""
+def _safe_rel(rel):
+    """True when rel is a relative path with no empty, '.' or '..' segment."""
+    if not rel or rel.startswith("/") or rel.startswith("\\"): return False
+    parts = rel.split("/")
+    return all(p not in ("", ".", "..") for p in parts)
+
+def _git_z_names(repo, args):
+    """Run git and return NUL-separated path names, or None if git fails."""
+    p = subprocess.run(["git", "-C", repo] + list(args), capture_output=True)
+    if p.returncode != 0: return None
+    out = []
+    for part in p.stdout.split(b"\0"):
+        if not part: continue
+        out.append(part.decode("utf-8", "surrogateescape"))
+    return out
+
+def write_scan_base(jobdir):
+    """Record repo HEAD as the pre-send diff base. Call only on a fresh clone, never on --resume.
+    Returns (ok, detail). A failure leaves no base file so the next scan says scope unknown."""
+    repo = os.path.join(jobdir, "repo")
+    p = subprocess.run(["git", "-C", repo, "rev-parse", "HEAD"], capture_output=True, text=True)
+    sha = (p.stdout or "").strip()
+    if p.returncode != 0 or not re.fullmatch(r"[0-9a-fA-F]{7,64}", sha):
+        return False, "rev-parse failed"
+    path = os.path.join(jobdir, ".claw-scan-base")
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as handle: handle.write(sha + "\n")
+    except OSError as e:
+        return False, type(e).__name__
+    return True, sha
+
+def repo_change_set(jobdir):
+    """Repo-relative paths changed since the clone-time base, plus untracked files.
+    Returns (paths, scope, reason). scope is 'changed', 'unknown', or 'error'.
+    'unknown' means the base could not be read: the caller must not scan the clone and must not
+    report zero files. 'error' means a known path is unsafe to scan: the caller fails closed."""
+    repo = os.path.join(jobdir, "repo")
+    if not os.path.isdir(os.path.join(repo, ".git")) and not os.path.isfile(os.path.join(repo, ".git")):
+        return [], "unknown", "repo clone has no .git; repo not scanned"
+    base_path = os.path.join(jobdir, ".claw-scan-base")
+    try:
+        raw = open(base_path).read().strip()
+    except OSError as e:
+        return [], "unknown", "scan base unreadable (%s); repo not scanned" % type(e).__name__
+    if not re.fullmatch(r"[0-9a-fA-F]{7,64}", raw):
+        return [], "unknown", "scan base is not a commit id; repo not scanned"
+    chk = subprocess.run(["git", "-C", repo, "cat-file", "-e", raw + "^{commit}"], capture_output=True)
+    if chk.returncode != 0:
+        return [], "unknown", "scan base commit not in clone; repo not scanned"
+    diff = _git_z_names(repo, ["diff", "-z", "--name-only", "--diff-filter=ACMRT", raw])
+    if diff is None:
+        return [], "unknown", "git diff against scan base failed; repo not scanned"
+    extra = _git_z_names(repo, ["ls-files", "-z", "--others", "--exclude-standard"])
+    if extra is None:
+        return [], "unknown", "git ls-files failed; repo not scanned"
+    names = []; seen = set()
+    for n in diff + extra:
+        n = n.strip()
+        if n in seen: continue
+        seen.add(n)
+        if not _safe_rel(n):
+            return [], "error", "changed path is not inside the repo (failing closed)"
+        names.append(n)
+    names.sort()
+    return names, "changed", "base %s; %d repo file(s) changed or untracked" % (raw, len(names))
+
+def presend_scope(jobdir):
+    """Paths to scan before send, relative to jobdir.
+    Always the task text and other non-repo inputs (prompt, body, items, --copy).
+    Repo files only when repo_change_set could read the base. Returns (paths, scope, reason).
+    paths is None when the scan must fail closed (job dir unreadable, or an unsafe changed path)."""
+    try:
+        names = os.listdir(jobdir)
+    except OSError as e:
+        return None, "unknown", "job dir unreadable (%s)" % type(e).__name__
+    paths = []
+    for name in sorted(names):
+        if name == "repo" or name.startswith("."): continue
+        if _safe_rel(name): paths.append(name)
+    repo = os.path.join(jobdir, "repo")
+    if not os.path.exists(repo):
+        return paths, "no-repo", "no repo clone"
+    rels, scope, reason = repo_change_set(jobdir)
+    if scope == "error":
+        return None, "error", reason
+    if scope != "changed":
+        return paths, scope, reason
+    for rel in rels:
+        paths.append("repo/" + rel)
+    return paths, "changed", reason
+
+def _stage_files(root, rels):
+    """Symlink each selected file into a temp tree. gitleaks dir does not take a file list,
+    and it does not walk a symlinked directory. Returns (stage, error)."""
+    import tempfile
+    root_real = os.path.realpath(root)
+    stage = tempfile.mkdtemp(prefix="claw-gl-stage-")
+    count = 0
+    try:
+        for rel in rels:
+            if not _safe_rel(rel):
+                shutil.rmtree(stage, ignore_errors=True)
+                return None, "bad path"
+            src = os.path.join(root, rel)
+            if os.path.isfile(src) or (os.path.islink(src) and not os.path.isdir(src)):
+                files = [src]
+            elif os.path.isdir(src) and not os.path.islink(src):
+                files = []
+                for dirpath, dirnames, filenames in os.walk(src):
+                    dirnames[:] = [d for d in dirnames if d != ".git"]
+                    for fn in filenames:
+                        files.append(os.path.join(dirpath, fn))
+            else:
+                continue
+            for f in files:
+                target = os.path.realpath(f)
+                if target != root_real and not target.startswith(root_real + os.sep):
+                    shutil.rmtree(stage, ignore_errors=True)
+                    return None, "path escapes the job dir"
+                rel_f = os.path.relpath(f, root)
+                if not _safe_rel(rel_f):
+                    shutil.rmtree(stage, ignore_errors=True)
+                    return None, "bad path"
+                dst = os.path.join(stage, rel_f)
+                parent = os.path.dirname(dst)
+                if parent: os.makedirs(parent, exist_ok=True)
+                if not os.path.lexists(dst):
+                    os.symlink(f, dst); count += 1
+        if count == 0:
+            shutil.rmtree(stage, ignore_errors=True)
+            return None, "no files"
+        return stage, None
+    except OSError:
+        shutil.rmtree(stage, ignore_errors=True)
+        return None, "stage failed"
+
+def _finding_rel(row, root, stage):
+    """Job-dir-relative path for a gitleaks row, or None if it is outside the job dir."""
+    f = row.get("File") or ""
+    if f:
+        try: rel = os.path.relpath(os.path.realpath(f), os.path.realpath(root))
+        except ValueError: rel = None
+        if rel and _safe_rel(rel): return rel
+    sym = row.get("SymlinkFile") or ""
+    if stage and sym:
+        try: rel = os.path.relpath(sym, stage)
+        except ValueError: rel = None
+        if rel and _safe_rel(rel): return rel
+    return None
+
+def _gitleaks_cmd(scan_root, report, follow):
+    cmd = [GITLEAKS, "dir", scan_root, "--no-banner", "--no-color", "--redact=100", "--exit-code", "7",
+           "--report-format", "json", "--report-path", report, "--log-level", "error"]
+    if follow: cmd.append("--follow-symlinks")
+    return cmd
+
+def acquire_presend_slot(deadline):
+    """Take one of PRESEND_SLOTS exclusive locks. The caller closes the returned fd to release it.
+    Returns (fd, None) or (None, reason). The reason is a visible fail-closed message, never a count."""
+    try:
+        os.makedirs(PRESEND_SLOT_DIR, exist_ok=True)
+        os.chmod(PRESEND_SLOT_DIR, 0o700)
+    except OSError as e:
+        return None, "pre-send slot dir unwritable (%s) (failing closed)" % type(e).__name__
+    opened = []
+    try:
+        for i in range(PRESEND_SLOTS):
+            path = os.path.join(PRESEND_SLOT_DIR, "slot-%d.lock" % i)
+            opened.append(os.open(path, os.O_RDWR | os.O_CREAT, 0o600))
+    except OSError as e:
+        for fd in opened:
+            try: os.close(fd)
+            except OSError: pass
+        return None, "pre-send slot failed (%s) (failing closed)" % type(e).__name__
+    while True:
+        for fd in opened:
+            try: fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError: continue
+            for other in opened:
+                if other != fd:
+                    try: os.close(other)
+                    except OSError: pass
+            return fd, None
+        if time.time() >= deadline:
+            for fd in opened:
+                try: os.close(fd)
+                except OSError: pass
+            return None, "pre-send gitleaks waited for a slot and timed out (failing closed)"
+        time.sleep(0.2)
+
+def scan_secrets(root, allow=None, paths=None):
+    """Run gitleaks over root, or only `paths` (relative to root) when given.
+    A path list is the pre-send scan: nice -n 10, one of 3 slots, 300s for the wait and the scan.
+    paths None is a full-dir scan, used by the allowlist check and by comparisons. It does not take a slot.
+    Returns (ok, findings). Findings are rule, path and line. Never a secret value."""
     if not os.access(GITLEAKS, os.X_OK):
         return False, ["gitleaks not installed at " + GITLEAKS + " (failing closed)"]
-    import tempfile
-    fd, rep = tempfile.mkstemp(prefix="claw-gl-", suffix=".json"); os.close(fd)
+    if paths is not None and not paths:
+        return False, ["pre-send scan had no files to scan (failing closed)"]
+    stage = None; slot = None; scan_root = root; follow = False; timeout = PRESEND_TIMEOUT
     try:
-        p = subprocess.run([GITLEAKS, "dir", jobdir, "--no-banner", "--no-color", "--redact=100", "--exit-code", "7",
-                            "--report-format", "json", "--report-path", rep, "--log-level", "error"],
-                           capture_output=True, text=True, timeout=300)
-        if p.returncode == 0: return True, []
-        if p.returncode != 7: return False, ["gitleaks error rc=%s (failing closed): %s" % (p.returncode, scrub(p.stderr)[:200])]
-        try: rows = json.load(open(rep)) or []
-        except Exception: rows = []
-        if allow and rows:
-            keep = []
+        if paths is not None:
+            stage, err = _stage_files(root, paths)
+            if stage is None:
+                return False, ["pre-send scan could not stage files (failing closed): %s" % (err or "stage failed")]
+            scan_root = stage; follow = True
+            deadline = time.time() + PRESEND_TIMEOUT
+            slot, serr = acquire_presend_slot(deadline)
+            if slot is None:
+                return False, [serr or "pre-send gitleaks slot failed (failing closed)"]
+            remain = deadline - time.time()
+            if remain < 1:
+                return False, ["pre-send gitleaks waited for a slot and timed out (failing closed)"]
+            timeout = remain
+        import tempfile
+        fd, rep = tempfile.mkstemp(prefix="claw-gl-", suffix=".json"); os.close(fd)
+        try:
+            cmd = _gitleaks_cmd(scan_root, rep, follow)
+            if paths is not None: cmd = ["nice", "-n", str(PRESEND_NICE)] + cmd
+            try:
+                p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+            except subprocess.TimeoutExpired:
+                return False, ["gitleaks timed out (failing closed)"]
+            except OSError as e:
+                return False, ["gitleaks failed to start (%s) (failing closed)" % type(e).__name__]
+            if p.returncode == 0: return True, []
+            if p.returncode != 7: return False, ["gitleaks error rc=%s (failing closed): %s" % (p.returncode, scrub(p.stderr)[:200])]
+            try: rows = json.load(open(rep)) or []
+            except Exception: rows = []
+            mapped = []
             for r in rows:
-                rel = os.path.relpath(r.get("File", "?"), jobdir); a = r.get("StartLine") or 0; b = r.get("EndLine") or a
-                hs = allow.get((rel, r.get("RuleID"), a))
-                if hs and _line_hash(r.get("File", ""), a, b) in hs: SUPPRESSED.append("%s %s:%s" % (r.get("RuleID"), rel, a))
-                else: keep.append(r)
-            if not keep: return True, []
-            rows = keep
-        return False, ["%s %s:%s" % (r.get("RuleID"), os.path.relpath(r.get("File", "?"), jobdir), r.get("StartLine")) for r in rows[:20]] or ["findings (unreadable report)"]
-    except subprocess.TimeoutExpired:
-        return False, ["gitleaks timed out (failing closed)"]
+                rel = _finding_rel(r, root, stage)
+                if rel is None: return False, ["gitleaks reported a path outside the job dir (failing closed)"]
+                mapped.append((r, rel))
+            if allow and mapped:
+                keep = []
+                for r, rel in mapped:
+                    a = r.get("StartLine") or 0; b = r.get("EndLine") or a
+                    hs = allow.get((rel, r.get("RuleID"), a))
+                    if hs and _line_hash(r.get("File", ""), a, b) in hs: SUPPRESSED.append("%s %s:%s" % (r.get("RuleID"), rel, a))
+                    else: keep.append((r, rel))
+                if not keep: return True, []
+                mapped = keep
+            return False, ["%s %s:%s" % (r.get("RuleID"), rel, r.get("StartLine")) for r, rel in mapped[:20]] or ["findings (unreadable report)"]
+        finally:
+            try: os.unlink(rep)
+            except OSError: pass
     finally:
-        try: os.unlink(rep)
-        except OSError: pass
+        if stage: shutil.rmtree(stage, ignore_errors=True)
+        if slot is not None:
+            try: os.close(slot)
+            except OSError: pass
+
+_LITE_MOD = {"m": None, "tried": False}
+
+def lite_api():
+    """Load freetier/lite_profile.py. None if it cannot be loaded (caller must not send the full prompt)."""
+    if _LITE_MOD["tried"]:
+        return _LITE_MOD["m"]
+    _LITE_MOD["tried"] = True
+    import importlib.util
+    path = os.path.realpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "freetier", "lite_profile.py"))
+    if not os.path.isfile(path):
+        return None
+    spec = importlib.util.spec_from_file_location("lite_profile", path)
+    mod = importlib.util.module_from_spec(spec)
+    try:
+        spec.loader.exec_module(mod)
+    except Exception:
+        return None
+    _LITE_MOD["m"] = mod
+    return mod
+
+def _lite_decision(a, prompt):
+    """None when this run stays on the full coder agent. Otherwise a lite compose/audit result.
+    A groq model is lite unless --profile default. An explicit --profile lite is lite for any allowed model."""
+    api = lite_api()
+    if api is None:
+        groq = isinstance(a.model, str) and a.model.startswith("groq/")
+        if a.profile == "lite" or (groq and a.profile != "default"):
+            sys.exit("lite profile module is missing; refusing the full coder prompt for " + str(a.model))
+        return None
+    if not api.model_wants_lite(a.model, a.profile):
+        return None
+    if a.safety_approved:
+        sys.exit("--profile lite cannot be combined with --safety-approved (single-shot, no code edits)")
+    if a.lite_ready:
+        return api.audit_lite_prompt(prompt)
+    if a.lite_diff_file:
+        try:
+            diff_text = open(a.lite_diff_file, errors="replace").read()
+        except OSError:
+            return {"ok": False, "reason": api.UNKNOWN_REASON, "detail": "diff file was not read"}
+    elif a.lite_kind == "review":
+        return {"ok": False, "reason": api.UNKNOWN_REASON, "detail": "review has no diff file"}
+    else:
+        diff_text = None
+    return api.compose_lite(a.lite_kind, prompt, diff_text, name=a.name)
+
+def _emit_lite_stop(name, model, reason, detail):
+    """Record a skip and exit. Nothing was sent to a model. Does not create a job dir."""
+    os.makedirs(JOBS, exist_ok=True)
+    res = {
+        "job": name, "status": reason, "reason": reason, "rc": 0, "model": model,
+        "profile": "lite", "single_shot": True, "note": (detail or reason or "")[:500],
+        "finished_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+    }
+    json.dump(res, open(os.path.join(JOBS, name + ".json"), "w"), indent=1)
+    print(json.dumps(res))
+    raise SystemExit(0)
 
 def main():
-    global MAX_DENIED
+    global MAX_DENIED, JOB_NAME
     ap = argparse.ArgumentParser()
     ap.add_argument("--name"); ap.add_argument("--prompt"); ap.add_argument("--prompt-file")
     ap.add_argument("--repo"); ap.add_argument("--ref"); ap.add_argument("--copy")
@@ -677,6 +1170,11 @@ def main():
     ap.add_argument("--fail-fast", action="store_true")
     ap.add_argument("--max-denied", type=int, default=3, metavar="N")
     ap.add_argument("--seed-deps", action="append", default=[], metavar="SRC:DEST_REL")
+    ap.add_argument("--profile", choices=("lite", "default"), default=None,
+                    help="lite: one-shot prompt, no repo listing and no tool loop. groq models use lite unless --profile default")
+    ap.add_argument("--lite-ready", action="store_true", help=argparse.SUPPRESS)
+    ap.add_argument("--lite-kind", default="task", choices=("review", "failure_log", "commit_message", "digest", "task"))
+    ap.add_argument("--lite-diff-file", default=None)
     ap.add_argument("--classify-text", metavar="FILE", help=argparse.SUPPRESS)
     a0, _ = ap.parse_known_args()
     if a0.fail_fast and a0.requeue_ok:
@@ -700,6 +1198,7 @@ def main():
     a = ap.parse_args()
     if not a.name: sys.exit("--name is required")
     if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,40}", a.name): sys.exit("bad --name")
+    JOB_NAME = a.name
     if a.model in FLINT_BLOCKED: sys.exit("refusing Flint (dropped from the coder chain; loops on denied execs): " + a.model)
     if not allowed_model(a.model): sys.exit("refusing non-free model: " + a.model)
     explicit_model = any(x == "--model" or x.startswith("--model=") for x in sys.argv)
@@ -710,10 +1209,21 @@ def main():
     if not 1 <= a.max_denied <= 20: sys.exit("--max-denied must be 1..20 (default 3; Sarge 2:18 PM PT allowed 8 for retries after prompt-caused denials)")
     chain = is_default_chain(a.model, explicit_model)
     prompt = a.prompt if a.prompt else open(a.prompt_file).read()
+    decision = _lite_decision(a, prompt)
+    if decision is not None and not decision.get("ok"):
+        # Refuse before the lock, the clone, and any model call. Do not overwrite a job dir that is already there.
+        if not a.resume and os.path.exists(os.path.join(WORK, a.name)):
+            sys.exit("job dir exists: " + os.path.join(WORK, a.name))
+        _emit_lite_stop(a.name, a.model, decision.get("reason") or "input_unknown", decision.get("detail") or "")
+    lite_on = bool(decision and decision.get("ok"))
+    lite_text = decision.get("prompt") if lite_on else None
     os.makedirs(JOBS + "/notify", exist_ok=True)
-    lock = open(JOBS + "/.lock", "w")
+    # ALF-30: CLAWJOB_LOCK=<name> uses ~/claw-jobs/.lock-<name> (one free-tier lane each); unset = the shared coder lock.
+    ln = os.environ.get("CLAWJOB_LOCK", "")
+    if ln and not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,40}", ln): sys.exit("bad CLAWJOB_LOCK")
+    lock = open(JOBS + ("/.lock-" + ln if ln else "/.lock"), "w")
     try: fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError: sys.exit("another claw job is running")
+    except OSError: sys.exit("another claw job is running" + (" on lane " + ln if ln else ""))
 
     q0 = quota()
     # Floor applies only when this run is pinned to an OpenRouter :free model (the 1000/day Particle pool).
@@ -766,20 +1276,36 @@ def main():
         layout += " Input files (treat as read-only) are in jobs/%s/input/." % a.name
     label = "coder-chain" if chain else a.model.split("/", 1)[-1]
     msgf = os.path.join(jobdir, "task.md")
-    pre = PREAMBLE.format(name=a.name, model=label, layout=layout)
-    if a.safety_approved:
-        assert SAFETY_LINE_DEFAULT in pre; pre = pre.replace(SAFETY_LINE_DEFAULT, SAFETY_LINE_APPROVED)
-    open(msgf, "w").write(pre + prompt + "\n")
+    if lite_on:
+        # Already capped. Do not prepend the coder preamble or the repo layout line.
+        open(msgf, "w").write(lite_text)
+    else:
+        pre = PREAMBLE.format(name=a.name, model=label, layout=layout)
+        if a.safety_approved:
+            assert SAFETY_LINE_DEFAULT in pre; pre = pre.replace(SAFETY_LINE_DEFAULT, SAFETY_LINE_APPROVED)
+        open(msgf, "w").write(pre + prompt + "\n")
+    if a.repo and not a.resume:
+        write_scan_base(jobdir)
     MAX_DENIED = a.max_denied
     logf = os.path.join(JOBS, a.name + ".log")
     rec_model = "chain" if chain else a.model
     rec_provider = "chain" if chain else (a.model.split("/", 1)[0] if a.model else "")
     rr_id = begin_run(a.name, rec_model, rec_provider, jobdir, logf, prompt, jobdir + "/repo" if a.repo else "")
     allow = load_allow(a.gitleaks_allow) if a.gitleaks_allow else None
-    ok, finds = scan_secrets(jobdir, allow)
+    paths, scope, scope_reason = presend_scope(jobdir)
+    try:
+        with open(logf, "a") as handle:
+            handle.write("gitleaks pre-send: scope=%s; %s\n" % (scope, scope_reason))
+    except OSError:
+        pass
+    if paths is None:
+        ok, finds = False, ["pre-send scan %s (failing closed): %s" % (scope, scope_reason)]
+    else:
+        ok, finds = scan_secrets(jobdir, allow, paths)
     if not ok:
         if not a.resume: shutil.rmtree(jobdir, ignore_errors=True)
         res = {"job": a.name, "status": "blocked-secret-scan", "rc": 4, "model": a.model, "chain": chain, "findings": finds,
+               "scan_scope": scope, "scan_scope_reason": scope_reason,
                "note": "nothing was sent to any model; remove the secret from the prompt/repo/input and rerun",
                "reason_category": "stopped", "reason_detail": "by_guard", "reason": "by_guard",
                "finished_at": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
@@ -822,10 +1348,41 @@ def main():
         return cmd
     while True:
         attempt += 1
-        rc, status, denied, o, e = run_agent(make_acmd(attempt, use_backoff and attempt > 1), jobdir, a.timeout, t0, outf, errf)
+        if lite_on:
+            cmd = lite_api().lite_infer_argv(OPENCLAW, a.model, open(msgf, errors="replace").read())
+            if not cmd:
+                status, reason, rc, denied, o, e = "input_unknown", "input_unknown", 1, 0, "", "lite prompt missing at send time"
+                out = e
+                break
+        else:
+            cmd = make_acmd(attempt, use_backoff and attempt > 1)
+        rc, status, denied, o, e = run_agent(cmd, jobdir, a.timeout, t0, outf, errf)
         joined = o + "\n--stderr--\n" + e
         absorb_usage(usage_bucket, joined, rec_provider)
         out = scrub(joined)
+        # A size / TPM rejection is not a rate limit and is not retried.
+        if status != "ok" and request_too_large_text(out):
+            status, reason = "request_too_large", "request_too_large"
+            break
+        if identical_tool_stop(status, out):
+            reason = "identical_tool_failure"
+            status = "failed"
+            if rc == 0:
+                rc = 1
+            open(logf, "a").write("FAIL-FAST: identical_tool_failure on %s after %d s (no shell tool; use exec via cbox); denied_execs=%s; not retrying\n" % (
+                a.model, int(time.time() - t0), denied))
+            break
+        if idle_requeue(status, out):
+            reason = "idle_timeout"
+            status = "throttled"
+            if rc == 0:
+                rc = 1
+            open(logf, "a").write("FAIL-FAST: idle_timeout on %s after %d s; not retrying; requeue (attempt not spent)\n" % (
+                a.model, int(time.time() - t0)))
+            break
+        # Lite is one infer call: no agent tool loop and no backoff retry.
+        if lite_on:
+            break
         if status in ("timeout", "aborted_denied_execs") or rc == 0: break
         klass = classify_attempt(out)
         if klass == "bad_tool_call":
@@ -867,7 +1424,8 @@ def main():
     if rc != 0 and status == "ok": status = "failed"
     commits = clone_commit_count(jobdir) if a.repo else 0
     made = commits_since(jobdir + "/repo", base_sha) if a.repo else None
-    requeue = status == "throttled" and a.requeue_ok and reason in ("rate_limited", "provider_timeout")
+    requeue = status == "throttled" and (
+        (a.requeue_ok and reason in ("rate_limited", "provider_timeout")) or reason == "idle_timeout")
     if requeue:
         status = "requeued"
     mapped = map_finish_reason(status, reason, out, made)
@@ -881,6 +1439,7 @@ def main():
         diff = subprocess.run(["git", "-C", jobdir + "/repo", "diff", "--stat", "HEAD~0"], capture_output=True, text=True).stdout.strip()
         diff += "\n" + subprocess.run(["git", "-C", jobdir + "/repo", "log", "--oneline", "-5"], capture_output=True, text=True).stdout.strip()
     res = {"job": a.name, "status": status, "rc": rc, "model": a.model, "chain": chain,
+           "profile": "lite" if lite_on else "default", "single_shot": bool(lite_on),
            "seconds": dur, "free_requests_used": used, "free_requests_note": "OpenRouter/Particle pool only; Z.ai/Gemini/NVIDIA are not counted",
            "denied_execs": denied, "max_denied": MAX_DENIED, "safety_approved": bool(a.safety_approved), "quota_before": q0, "quota_after": q1, "jobdir": jobdir, "log": logf, "finished_at": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
     if requeue:
@@ -891,8 +1450,9 @@ def main():
     if mapped:
         res["reason_category"] = mapped[0]
         res["reason_detail"] = mapped[1]
-        if "reason" not in res:
-            res["reason"] = mapped[1]
+        pub = finish_public_reason(res.get("reason"), mapped)
+        if pub:
+            res["reason"] = pub
     json.dump(res, open(os.path.join(JOBS, a.name + ".json"), "w"), indent=1)
     note = "# claw job %s: %s\n\n- model: %s%s\n- time: %ss\n- OpenRouter/Particle requests used: %s (direct free providers are not in this pool)\n- job dir: %s\n- log: %s\n\n```\n%s\n```\n\nNeeds human review; nothing was pushed or merged.\n" % (
         a.name, status, a.model, " (coder chain; --model omitted so fallbacks apply)" if chain else " (pinned)", dur, used, jobdir, logf, diff)

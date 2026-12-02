@@ -1,9 +1,9 @@
 #!/bin/bash
-# Run-record helper for grokjob, ccjob and cursorjob.
+# Run-record helper for grokjob, ccjob, cursorjob and codexjob.
 # A failure here logs one "runrecord:" line and exits 0. It must not fail the job.
 #   warn  --prompt FILE [--log FILE] [--stderr-only|--log-only]
 #   begin --builder B --item I --kind K --model M --provider P --dir D --log L --prompt F [--progress P] [--quiet-warn]
-#   close --run-id ID --status S --dir D --log L --progress P --provider P --usage grok|claude|cursor --style plain|status
+#   close --run-id ID --status S --dir D --log L --progress P --provider P --usage grok|claude|cursor|codex --style plain|status
 set +e
 set +u
 
@@ -58,6 +58,10 @@ cmd_begin() {
   errf=$(mktemp "${jobs_dir}/.rr-err.XXXXXX" 2>/dev/null || mktemp)
   local args=("$py" "$rr" start --builder "$builder" --item "$item" --kind "$kind")
   [ -n "$model" ] && args+=(--model "$model")
+  [ -n "$effort" ] && args+=(--effort "$effort")
+  [ -n "$family" ] && args+=(--family "$family")
+  [ -n "$plan_pct" ] && args+=(--plan-pct "$plan_pct")
+  [ -n "$tier_id" ] && args+=(--tier-id "$tier_id")
   [ -n "$provider" ] && args+=(--provider "$provider")
   [ -n "$branch" ] && args+=(--branch "$branch")
   [ -n "$base" ] && args+=(--base "$base")
@@ -153,15 +157,23 @@ with handle:
         kind_type = obj.get("type")
         if kind_type == "usage" and isinstance(obj.get("usage"), dict):
             per_call.append(obj)
+        if kind_type in ("turn.completed", "token_count") and isinstance(obj.get("usage"), dict):
+            per_call.append(obj)
         if kind_type in ("end", "result") and (isinstance(obj.get("usage"), dict) or "total_cost_usd" in obj):
             finals.append(obj)
             if obj.get("is_error") is True:
                 is_error = True
+        if kind == "codex" and isinstance(obj.get("usage"), dict) and kind_type not in ("usage", "turn.completed", "token_count", "end", "result"):
+            per_call.append(obj)
 
 if kind == "grok":
     chosen = [obj for obj in finals if obj.get("type") == "end"]
 elif kind == "cursor":
     chosen = [obj for obj in finals if obj.get("type") == "result"][-1:]
+elif kind == "codex":
+    chosen = [obj for obj in finals if obj.get("type") in ("end", "result")]
+    if not chosen:
+        chosen = []
 else:
     chosen = [obj for obj in finals if obj.get("type") == "result"][-1:]
 if not chosen and per_call:
@@ -297,13 +309,17 @@ case "$cmd" in
     cmd_warn "$prompt" "$log" "$mode"
     ;;
   begin)
-    builder="" item="" kind=build model="" provider="" dir="" log="" prompt="" progress="" quiet=""
+    builder="" item="" kind=build model="" effort="" family="" plan_pct="" tier_id="" provider="" dir="" log="" prompt="" progress="" quiet=""
     while [ $# -gt 0 ]; do
       case "$1" in
         --builder) builder=$2; shift 2 ;;
         --item) item=$2; shift 2 ;;
         --kind) kind=$2; shift 2 ;;
         --model) model=$2; shift 2 ;;
+        --effort) effort=$2; shift 2 ;;
+        --family) family=$2; shift 2 ;;
+        --plan-pct) plan_pct=$2; shift 2 ;;
+        --tier-id) tier_id=$2; shift 2 ;;
         --provider) provider=$2; shift 2 ;;
         --dir) dir=$2; shift 2 ;;
         --log) log=$2; shift 2 ;;

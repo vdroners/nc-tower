@@ -1,15 +1,19 @@
 #!/bin/bash
-# joblock.sh : slot locks for ccjob / grokjob / cursorjob (Sarge OK 2026-11-15 09:16 PT:
+# joblock.sh : slot locks for ccjob / grokjob / cursorjob / codexjob (Sarge OK 2026-11-15 09:16 PT:
 # "Parallel, up to 3 jobs on separate branches"; raised 2026-11-30 12:36 PT to
-# grok=5, cursor=3, claude=0 until Thu Dec 3).
+# grok=5, cursor=3, claude=0 until Thu Dec 3; ALF-50 2026-12-02 added codex family, default 5).
 # Source it (functions below) or run it: joblock.sh rtk-add|rtk-del <pid> <tool> | status
 #
 # Slots: 1 = ~/claude-jobs/.lock (legacy path), 2 = .lock.s2, 3 = .lock.s3 ...
 # Each slot: <lock> (pid), <lock>.name ("tool:name"), <lock>.dir (worktree dirs, one per line).
 # A slot is free if its lock file is missing or its pid is dead.
-# Family caps (defaults): JOB_MAX_GROK=20, JOB_MAX_CURSOR=5, JOB_MAX_CLAUDE=0.
-# JOB_MAX_SLOTS default is the sum of those (25) and is the number of physical slot
-# files; a 21st grok job is blocked even if cursor slots are free.
+# Family caps (defaults): JOB_MAX_GROK=20, JOB_MAX_CURSOR=5, JOB_MAX_CLAUDE=2, JOB_MAX_CODEX=1.
+# Claude is also capped at JOB_MAX_CLAUDE_PER_PROFILE (default 1) for tags
+# claude:p1:<name> and claude:p2:<name> (Sarge 2026-12-02 8:11 AM PT: one job
+# at a time on the low-usage accounts, per Claude profile, any model).
+# JOB_MAX_SLOTS default is the sum of those (28 historical; now 20+5+2+1=28)
+# and is the number of physical slot files; a 21st grok job is blocked even if
+# cursor slots are free.
 # JOB_MAX_SLOTS=1 still restores a single shared slot if set explicitly.
 # Guards: BLOCKED if all physical slots are busy, if the family cap is reached, if a
 # live job uses the same worktree/dir (from <lock>.dir, else /proc/<pid>/cwd), or if
@@ -23,7 +27,8 @@ joblock_family_max() {
   case "$fam" in
     grok) m=${JOB_MAX_GROK:-20} ;;  # Sarge 2026-12-01 8:25 AM PT: raise to 20 (was 14; 7:49 AM PT lift from 5)
     cursor) m=${JOB_MAX_CURSOR:-5} ;;  # Sarge pre-approved up to 5 when gates back up (2026-12-01 7:57 AM PT; was 3)
-    claude) m=${JOB_MAX_CLAUDE:-0} ;;
+    claude) m=${JOB_MAX_CLAUDE:-2} ;;  # two profiles, one job each (Sarge 2026-12-02 8:11 AM)
+    codex) m=${JOB_MAX_CODEX:-1} ;;  # Sarge 2026-12-02 8:11 AM PT: ChatGPT Plus, one job at a time (was 5)
     *) m="" ;;
   esac
   case "$m" in ''|*[!0-9]*) m=0 ;; esac
@@ -34,14 +39,24 @@ joblock_tag_family() {
     grok:*) echo grok ;;
     cursor:*) echo cursor ;;
     claude:*) echo claude ;;
+    codex:*) echo codex ;;
     *) echo other ;;
   esac
 }
+
+# Claude profile from a lock tag: claude:p1:foo -> p1. Empty if unscoped (legacy).
+joblock_claude_profile() {
+  case "$1" in
+    claude:p1:*) echo p1 ;;
+    claude:p2:*) echo p2 ;;
+    *) echo "" ;;
+  esac
+}
 joblock_max() {
-  local m=${JOB_MAX_SLOTS:-} g c l
+  local m=${JOB_MAX_SLOTS:-} g c l x
   if [ -z "$m" ]; then
-    g=$(joblock_family_max grok); c=$(joblock_family_max cursor); l=$(joblock_family_max claude)
-    m=$((g + c + l))
+    g=$(joblock_family_max grok); c=$(joblock_family_max cursor); l=$(joblock_family_max claude); x=$(joblock_family_max codex)
+    m=$((g + c + l + x))
   fi
   case "$m" in ''|*[!0-9]*|0) m=8 ;; esac
   echo "$m"
@@ -127,6 +142,29 @@ joblock_acquire() {
   if [ "$fam" != other ] && [ "$flive" -ge "$fmax" ]; then
     echo "BLOCKED: all $fmax $fam job slots busy ($names)"; flock -u 8; exec 8>&-; return 2
   fi
+  # One live Claude job per profile (Sarge 2026-12-02 8:11 AM PT), any model.
+  # Legacy tags (claude:<name> without :p1:/:p2:) count against every profile.
+  if [ "$fam" = claude ]; then
+    local pfx pmax plive=0 nm2
+    pfx=$(joblock_claude_profile "$tag")
+    pmax=${JOB_MAX_CLAUDE_PER_PROFILE:-1}
+    case "$pmax" in ''|*[!0-9]*) pmax=1 ;; esac
+    if [ -n "$pfx" ]; then
+      while IFS=$'\t' read -r _ nm2; do
+        [ -n "$nm2" ] || continue
+        case "$nm2" in
+          claude:p1:*|claude:p2:*)
+            case "$nm2" in claude:"$pfx":*) plive=$((plive + 1)) ;; esac
+            ;;
+          claude:*) plive=$((plive + 1)) ;;
+        esac
+      done < <(joblock_list_live)
+      if [ "$plive" -ge "$pmax" ]; then
+        echo "BLOCKED: Claude profile ${pfx#p} already has a live job (cap $pmax per profile; $names)"
+        flock -u 8; exec 8>&-; return 2
+      fi
+    fi
+  fi
   if [ "$live" -ge "$max" ] || [ -z "$free" ]; then
     echo "BLOCKED: all $max job slots busy ($names)"; flock -u 8; exec 8>&-; return 2
   fi
@@ -148,39 +186,18 @@ joblock_wait_handoff() {
   echo "WARNING: job did not take over $l within 10s (slot frees when this launcher exits)" >&2
   return 1
 }
-# Drop our slot lock. Returns 0 when the file is gone, was already gone, or
-# another pid still owns it. A flock timeout is a failure: retry, then return
-# non-zero if the lock file is still there. Never report success in that case.
-# JOBLOCK_RELEASE_WAIT (seconds, default 5) and JOBLOCK_RELEASE_TRIES (default 3)
-# are for tests. This does not change slot caps.
 joblock_release() {
-  local lock=$1 owner=$2 current="" tries=${JOBLOCK_RELEASE_TRIES:-3} wait_s=${JOBLOCK_RELEASE_WAIT:-5} attempt=0
-  case "$tries" in ''|*[!0-9]*) tries=3 ;; esac
-  case "$wait_s" in ''|*[!0-9]*) wait_s=5 ;; esac
-  [ "$tries" -lt 1 ] && tries=1
-  while [ "$attempt" -lt "$tries" ]; do
-    attempt=$((attempt + 1))
-    if (
-      flock -w "$wait_s" 9 || exit 1
-      [ -f "$lock" ] || exit 0
-      current=""
-      IFS=$' \t\n' read -r current _ < "$lock" 2>/dev/null || true
-      if [ "$current" = "$owner" ]; then
-        rm -f -- "$lock" "$lock.name" "$lock.dir"
-        [ -e "$lock" ] && exit 1
-        exit 0
-      fi
+  local lock=$1 owner=$2 current=""
+  (
+    flock -w 5 9 || return 0
+    [ -f "$lock" ] || return 0
+    IFS=$' \t\n' read -r current _ < "$lock" 2>/dev/null || true
+    if [ "$current" = "$owner" ]; then
+      rm -f "$lock" "$lock.name" "$lock.dir"
+    else
       echo "joblock_release: $lock owned by $current; kept" >&2
-      exit 0
-    ) 9>>"$lock.flock"; then
-      return 0
     fi
-    [ "$attempt" -lt "$tries" ] && sleep 0.2
-  done
-  if [ -f "$lock" ]; then
-    echo "joblock_release: flock failed; $lock kept" >&2
-    return 1
-  fi
+  ) 9>>"$lock.flock"
   return 0
 }
 # ~/claude-jobs/.rtk-job: one "<pid> <tool>" line per job using the RTK flag (read by rtk-job-hook).
@@ -205,7 +222,7 @@ if [ "${BASH_SOURCE[0]}" = "$0" ]; then
     rtk-del) joblock_rtk_del "$2" "$3" ;;
     release) joblock_release "$2" ;;
     status|"")
-      echo "max slots: $(joblock_max) (grok=$(joblock_family_max grok) cursor=$(joblock_family_max cursor) claude=$(joblock_family_max claude))"
+      echo "max slots: $(joblock_max) (grok=$(joblock_family_max grok) cursor=$(joblock_family_max cursor) claude=$(joblock_family_max claude) codex=$(joblock_family_max codex))"
       joblock_list_live
       ;;
     *) echo "usage: joblock.sh status | rtk-add <pid> <tool> | rtk-del <pid> <tool> | release <lock>"; exit 1 ;;

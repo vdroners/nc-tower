@@ -1,7 +1,7 @@
 #!/bin/bash
 # grokjob <name> <prompt-file> [dir] : headless Grok Build CLI in tmux, logged
-# Slot locks (Sarge 2026-11-30 12:36 PT, raised 2026-12-01): family caps grok=20, cursor=5, claude=0
-# (until Thu Dec 3) via joblock.sh; physical slots .lock, .lock.s2 .. (+ .name, .dir).
+# Slot locks (Sarge 2026-11-30 12:36 PT): family caps grok=5, cursor=3, claude=0 (until Thu Dec 3)
+# via ~/.local/bin/joblock.sh; physical slots .lock, .lock.s2 .. .lock.s8 (+ .name, .dir).
 # The launcher picks the slot (~/.local/bin/joblock.sh) and hands it to --_run as JOB_LOCK.
 # Shared grok state (serena/codegraph enable flags in ~/.grok/config.toml, ~/.grok/hooks/rtk-job.json)
 # is only switched off when no other grok: job is still running.
@@ -11,7 +11,8 @@
 # Default is NEVER push. Push only when the job prompt file contains the
 # exact line "Push allowed: YES"; then only this job's branch
 # (`git push origin HEAD`), never force-push.
-# Detects "max turns reached", records status= on the done.log line, and
+# Detects max-turns and SuperGrok 402 / usage-balance-exhausted (paid_wait),
+# records status= on the done.log line, and
 # auto-continues (GROK_AUTOCONTINUE, default 1) up to GROK_CHAIN_MAX (3)
 # relaunches in the same tmux window/lock. done.log is written once, when
 # the chain ends. --always-approve so headless edits and tests are not
@@ -93,7 +94,8 @@ progress_unfinished() {
   if grep -qiE 'all (items |work )?((are|is) )?(complete|done|finished)|status[[:space:]]*[:=|-][[:space:]]*(ok|complete|done|finished|committed)' "$f"; then
     return 1
   fi
-  if grep -qE '^\s*[-*]\s*\[[xX]\]' "$f"; then
+  # [x], [X], [done], [DONE], [complete] all count as a finished task box.
+  if grep -qE '^\s*[-*]\s*\[(x|X|done|DONE|complete)\]' "$f"; then
     return 1
   fi
   if grep -qiE '(^|[[:space:]|*`-])(done|complete|completed|committed|finished)([[:space:]|*`-]|$)' "$f"; then
@@ -104,7 +106,14 @@ progress_unfinished() {
 
 classify_status() {
   local rc=$1 runlog=$2
-  if grep -qE '^Error: max turns reached$|^\{"type":"max_turns_reached"\}|"stopReason":"max_turn_requests"' "$runlog"; then
+  # SuperGrok / Grok Build 402: mark paid_wait, not a generic error
+  # (2026-12-02 8:17 AM PT: "Grok Build usage balance exhausted" killed 7 jobs).
+  # Match the API error tightly so a log that merely grepped source for "402" is not a hit.
+  if grep -qE 'API error \(status 402|402 Payment Required|usage balance exhausted|"http_status": 402' "$runlog"; then
+    echo paid_wait
+  elif grep -qE '^Error: max turns reached$|^\{"type":"max_turns_reached"\}|"stopReason":"max_turn_requests"' "$runlog"; then
+    echo maxturns
+  elif grep -qE 'Error: max turns reached' "$runlog"; then
     echo maxturns
   elif [ "$rc" -ne 0 ]; then
     echo error
@@ -112,6 +121,7 @@ classify_status() {
     echo ok
   fi
 }
+
 
 extract_session_id() {
   local runlog=$1
@@ -209,10 +219,6 @@ if [ "${1:-}" = "--_run" ]; then
   lock="${JOB_LOCK:-${jobs_dir}/.lock}"
   echo $$ > "$lock"
   echo "grok:${name}" > "${lock}.name"
-  # The window shell execs bash after --_run and does not own this pid.
-  # A signal to this child still has to drop the lock when we still own it.
-  trap 'joblock_release "$lock" "$$" || true' EXIT
-  trap 'joblock_release "$lock" "$$" || true; exit 129' HUP INT TERM
 
   grok_bin="${GROK_BIN:-$grok_default}"
   turns="${GROK_MAX_TURNS:-300}"
@@ -331,7 +337,11 @@ if [ "${1:-}" = "--_run" ]; then
       fi
     fi
     echo DONE >> "$log"
-    echo "$(date '+%F %T') grok ${name} ${log} status=${rr_status}${rr_suffix}" >> "${jobs_dir}/done.log"
+    if [ "$st" = paid_wait ]; then
+      echo "$(date '+%F %T') grok ${name} ${log} status=paid_wait note=balance_exhausted${rr_suffix} model=${model:-grok-4.7} effort=${GROK_EFFORT:-} family=grok" >> "${jobs_dir}/done.log"
+    else
+      echo "$(date '+%F %T') grok ${name} ${log} status=${rr_status}${rr_suffix} model=${model:-grok-4.7} effort=${GROK_EFFORT:-} family=grok" >> "${jobs_dir}/done.log"
+    fi
     joblock_release "$lock" "$$"
     rm -f "$wrapped"
     joblock_rtk_del $$ grok
@@ -427,6 +437,11 @@ if [ "${1:-}" = "--_run" ]; then
       else
         final_status=ok
       fi
+      break
+    fi
+    if [ "$status" = paid_wait ]; then
+      final_status=paid_wait
+      echo "===== grokjob: SuperGrok usage balance exhausted (402); status=paid_wait =====" >> "$log"
       break
     fi
     if [ "$status" = error ]; then
