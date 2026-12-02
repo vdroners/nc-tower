@@ -9,7 +9,16 @@ import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from finish_triage import job_key, parse_line, parse_notify, parse_verdict, run, triage
+from finish_triage import (
+    TriageInputError,
+    job_key,
+    main,
+    parse_line,
+    parse_notify,
+    parse_verdict,
+    run,
+    triage,
+)
 
 FIX = os.path.join(os.path.dirname(__file__), "fixtures")
 
@@ -24,6 +33,8 @@ class JobKeyTests(unittest.TestCase):
         self.assertEqual(job_key("ft-z-merged"), "z")
         self.assertEqual(job_key("ft-a-escalated-paid"), "a")
         self.assertEqual(job_key("ft-foo-composer-g2-hold-ready"), "foo")
+        self.assertEqual(job_key("ft-foo-composer-g7"), "foo")
+        self.assertEqual(job_key("ft-bar-nemovl-a3"), "bar")
 
 
 class ParseTests(unittest.TestCase):
@@ -166,6 +177,49 @@ class TriageTests(unittest.TestCase):
         r = self.L("this is a garbage line")
         self.assertEqual(r["level"], "PROBLEM")
         self.assertEqual(r["why"], "unparsed line")
+
+    def test_every_problem_status(self):
+        statuses = (
+            "failed", "error", "error_during_execution", "maxturns",
+            "timeout", "blocked_input", "needs_alfred", "gitleaks_blocked",
+            "merge_test_failed", "merge_conflict", "builder_failed",
+        )
+        for status in statuses:
+            line = f"2026-12-01 09:00:00 cc ft-p /tmp/p.log status={status}"
+            result = self.L(line)
+            self.assertEqual(result["level"], "PROBLEM", status)
+            self.assertEqual(result["why"], status, status)
+            self.assertEqual(result["next"], "review", status)
+
+    def test_terminal_statuses_are_ok_not_act(self):
+        for status in ("merged", "digest", "escalated_paid", "hold_ready"):
+            line = (
+                "2026-12-01 09:00:00 grok ft-term /tmp/t.log "
+                f"status={status}"
+            )
+            result = self.L(line)
+            self.assertEqual(result["level"], "OK", status)
+            self.assertNotEqual(result["next"], "launch gate", status)
+
+    def test_cursor_line_without_status_is_ok(self):
+        line = (
+            "2026-12-01 09:00:00 cursor ft-cursor-only "
+            "/home/vdroners/claude-jobs/ft-cursor-only.log"
+        )
+        parsed = parse_line(line)
+        self.assertIsNone(parsed["status"])
+        result = self.L(line)
+        self.assertEqual(result["level"], "OK")
+        self.assertNotEqual(result["next"], "launch gate")
+
+    def test_uncommitted_on_cursor_without_status_is_not_an_ended_builder(self):
+        line = (
+            "2026-12-01 09:00:00 cursor ft-cursor-only "
+            "/home/vdroners/claude-jobs/ft-cursor-only.log"
+        )
+        result = self.L(line, notify="- Uncommitted files: 4\n")
+        self.assertNotEqual(result["why"], "uncommitted files")
+        self.assertNotEqual(result["level"], "PROBLEM")
 
     def test_incomplete_unverified_hold_ready_same_job(self):
         later = ["2026-12-01 09:05:00 cc ft-x-nemovl-a9 nemovl ok status=hold_ready"]
@@ -359,6 +413,218 @@ class ScrubTests(unittest.TestCase):
         self.assertEqual(counts["PROBLEM"], 1)
         with open(os.path.join(out, "triage.log"), encoding="utf-8") as handle:
             self.assertIn("review fix needed", handle.read())
+
+
+class InputTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="finish-triage-input-")
+
+    def _paths(self):
+        done = os.path.join(self.tmp, "done.log")
+        cur = os.path.join(self.tmp, "cursor")
+        out = os.path.join(self.tmp, "out")
+        notify = os.path.join(self.tmp, "notify")
+        reviews = os.path.join(self.tmp, "reviews")
+        os.makedirs(notify)
+        os.makedirs(reviews)
+        with open(cur, "w", encoding="utf-8") as handle:
+            handle.write("0")
+        return done, cur, out, notify, reviews
+
+    def test_truncated_last_line_and_later_completion(self):
+        done, cur, out, notify, reviews = self._paths()
+        first = (
+            "2026-12-01 09:00:00 cc ft-trunc /tmp/t.log status=ok note=café\n"
+        ).encode("utf-8")
+        partial = (
+            "2026-12-01 09:05:00 cc ft-trunc-b /tmp/b.log status=fai"
+        ).encode("utf-8")
+        with open(done, "wb") as handle:
+            handle.write(first + partial)
+        counts = run(done, notify, reviews, cur, out)
+        self.assertEqual(counts["ACT"], 1)
+        self.assertEqual(counts["PROBLEM"], 0)
+        self.assertEqual(counts["pending"], "truncated line")
+        with open(cur, encoding="utf-8") as handle:
+            self.assertEqual(int(handle.read().strip()), len(first))
+        with open(os.path.join(out, "triage.log"), encoding="utf-8") as handle:
+            first_log = handle.read()
+        self.assertEqual(first_log.count("\n"), 1)
+        self.assertIn("ACT trunc ok", first_log)
+        self.assertNotIn("trunc-b", first_log)
+        with open(done, "ab") as handle:
+            handle.write(b"led\n")
+        counts2 = run(done, notify, reviews, cur, out)
+        self.assertNotIn("pending", counts2)
+        self.assertEqual(counts2["PROBLEM"], 1)
+        with open(os.path.join(out, "triage.log"), encoding="utf-8") as handle:
+            full_log = handle.read()
+        self.assertEqual(full_log.count("ACT trunc ok"), 1)
+        self.assertIn("PROBLEM trunc-b failed", full_log)
+        self.assertEqual(full_log.count("\n"), 2)
+        with open(cur, encoding="utf-8") as handle:
+            self.assertEqual(int(handle.read().strip()), os.path.getsize(done))
+
+    def test_only_truncated_line_is_not_a_clean_zero(self):
+        done, cur, out, notify, reviews = self._paths()
+        with open(done, "w", encoding="utf-8") as handle:
+            handle.write("2026-12-01 09:00:00 cc ft-only /tmp/o.log status=ok")
+        counts = run(done, notify, reviews, cur, out)
+        self.assertEqual(counts["OK"], 0)
+        self.assertEqual(counts["ACT"], 0)
+        self.assertEqual(counts["PROBLEM"], 0)
+        self.assertEqual(counts["pending"], "truncated line")
+        with open(cur, encoding="utf-8") as handle:
+            self.assertEqual(handle.read().strip(), "0")
+        with open(os.path.join(out, "triage.log"), encoding="utf-8") as handle:
+            self.assertEqual(handle.read(), "")
+        self.assertFalse(os.path.exists(os.path.join(out, "only.md")))
+        with open(os.path.join(out, "counts.json"), encoding="utf-8") as handle:
+            self.assertEqual(json.load(handle)["pending"], "truncated line")
+
+    def test_cursor_restart_does_not_duplicate(self):
+        done, cur, out, notify, reviews = self._paths()
+        with open(done, "w", encoding="utf-8") as handle:
+            handle.write(
+                "2026-12-01 09:00:00 cc ft-once /tmp/once.log status=merged\n"
+            )
+        first = run(done, notify, reviews, cur, out)
+        self.assertEqual(first, {"OK": 1, "ACT": 0, "PROBLEM": 0})
+        with open(os.path.join(out, "triage.log"), encoding="utf-8") as handle:
+            log_text = handle.read()
+        with open(cur, encoding="utf-8") as handle:
+            cursor_text = handle.read()
+        second = run(done, notify, reviews, cur, out)
+        self.assertEqual(second, {"OK": 0, "ACT": 0, "PROBLEM": 0})
+        with open(os.path.join(out, "triage.log"), encoding="utf-8") as handle:
+            self.assertEqual(handle.read(), log_text)
+        with open(cur, encoding="utf-8") as handle:
+            self.assertEqual(handle.read(), cursor_text)
+        self.assertEqual(log_text.count("\n"), 1)
+
+    def test_missing_notify_is_not_claimed_clear(self):
+        done, cur, out, notify, reviews = self._paths()
+        with open(done, "w", encoding="utf-8") as handle:
+            handle.write(
+                "2026-12-01 09:00:00 cc ft-nonotify /tmp/n.log status=ok\n"
+            )
+        counts = run(done, notify, reviews, cur, out)
+        self.assertEqual(counts["ACT"], 1)
+        with open(os.path.join(out, "nonotify.md"), encoding="utf-8") as handle:
+            md = handle.read()
+        self.assertIn("level: ACT", md)
+        self.assertNotIn("level: OK", md)
+        blob = md
+        with open(os.path.join(out, "triage.log"), encoding="utf-8") as handle:
+            blob += handle.read()
+        self.assertNotIn("Uncommitted files: 0", blob)
+        self.assertNotIn("Overage seen: no", blob)
+
+    def test_long_note_is_not_copied(self):
+        done, cur, out, notify, reviews = self._paths()
+        tail = "UNIQUE_TAIL_XYZ"
+        note = ("n" * 200) + tail
+        with open(done, "w", encoding="utf-8") as handle:
+            handle.write(
+                "2026-12-01 09:00:00 cc ft-note /tmp/n.log "
+                f"status=ok note={note}\n"
+            )
+        run(done, notify, reviews, cur, out)
+        blob = ""
+        for dirpath, _dirs, files in os.walk(out):
+            for name in files:
+                with open(os.path.join(dirpath, name), encoding="utf-8") as handle:
+                    blob += handle.read()
+        self.assertNotIn(tail, blob)
+        self.assertNotIn("n" * 161, blob)
+
+    def test_unreadable_notify_is_problem(self):
+        done, cur, out, notify, reviews = self._paths()
+        os.makedirs(os.path.join(notify, "ft-nounread.md"))
+        with open(done, "w", encoding="utf-8") as handle:
+            handle.write(
+                "2026-12-01 09:00:00 cc ft-nounread /tmp/n.log status=ok\n"
+            )
+        counts = run(done, notify, reviews, cur, out)
+        self.assertEqual(counts["PROBLEM"], 1)
+        self.assertEqual(counts["ACT"], 0)
+        with open(os.path.join(out, "triage.log"), encoding="utf-8") as handle:
+            self.assertIn("notify unreadable", handle.read())
+
+    def test_unreadable_review_is_problem(self):
+        done, cur, out, notify, reviews = self._paths()
+        os.makedirs(os.path.join(reviews, "ft-revbad.1.md"))
+        with open(done, "w", encoding="utf-8") as handle:
+            handle.write(
+                "2026-12-01 09:00:00 cc ft-revbad /tmp/r.log status=ok\n"
+            )
+        counts = run(done, notify, reviews, cur, out)
+        self.assertEqual(counts["PROBLEM"], 1)
+        with open(os.path.join(out, "triage.log"), encoding="utf-8") as handle:
+            self.assertIn("review unreadable", handle.read())
+
+    def test_bad_cursor_is_not_restarted(self):
+        done, cur, out, notify, reviews = self._paths()
+        with open(done, "w", encoding="utf-8") as handle:
+            handle.write(
+                "2026-12-01 09:00:00 cc ft-once /tmp/once.log status=ok\n"
+            )
+        with open(cur, "w", encoding="utf-8") as handle:
+            handle.write("nope")
+        with self.assertRaises(TriageInputError) as caught:
+            run(done, notify, reviews, cur, out)
+        self.assertEqual(caught.exception.why, "cursor unreadable")
+        with open(cur, encoding="utf-8") as handle:
+            self.assertEqual(handle.read(), "nope")
+        self.assertFalse(os.path.exists(os.path.join(out, "triage.log")))
+        self.assertFalse(os.path.exists(os.path.join(out, "counts.json")))
+
+    def test_missing_done_log_exits_nonzero(self):
+        _done, cur, out, notify, reviews = self._paths()
+        missing = os.path.join(self.tmp, "missing.log")
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            rc = main([
+                "--done-log", missing,
+                "--notify-dir", notify,
+                "--reviews-dir", reviews,
+                "--cursor", cur,
+                "--out-dir", out,
+            ])
+        self.assertEqual(rc, 1)
+        self.assertIn("done log missing", err.getvalue())
+        self.assertIn("PROBLEM", err.getvalue())
+        self.assertFalse(os.path.exists(os.path.join(out, "counts.json")))
+
+    def test_directory_done_log_is_unreadable(self):
+        done, cur, out, notify, reviews = self._paths()
+        os.makedirs(done)
+        with self.assertRaises(TriageInputError) as caught:
+            run(done, notify, reviews, cur, out)
+        self.assertEqual(caught.exception.why, "done log unreadable")
+
+    def test_fixture_overage_beats_pass_review(self):
+        _done, cur, out, _notify, _reviews = self._paths()
+        done = os.path.join(FIX, "real-done.log")
+        notify = os.path.join(FIX, "notify")
+        reviews = os.path.join(FIX, "reviews")
+        counts = run(done, notify, reviews, cur, out)
+        self.assertEqual(counts, {"OK": 5, "ACT": 0, "PROBLEM": 2})
+        with open(os.path.join(out, "triage.log"), encoding="utf-8") as handle:
+            log = handle.read()
+        self.assertEqual(log.count("\n"), 7)
+        self.assertIn("PROBLEM overage-sample ok", log)
+        self.assertIn("overage", log)
+        self.assertNotIn("cursor review PASS", log)
+        self.assertIn("OK sample hold_ready", log)
+        self.assertIn("log-only", log)
+        self.assertIn("PROBLEM sample-lane timeout", log)
+        self.assertIn("09:00:00 PT", log)
+        for name in os.listdir(out):
+            if not name.endswith(".md"):
+                continue
+            with open(os.path.join(out, name), encoding="utf-8") as handle:
+                self.assertLessEqual(len(handle.read().splitlines()), 5)
 
 
 if __name__ == "__main__":

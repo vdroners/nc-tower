@@ -1,0 +1,6 @@
+- Status: finished
+- Head: abc123
+- Commits not on main: 2
+- Uncommitted files: 1
+- CLI cost: $0.40
+- Overage seen: yes

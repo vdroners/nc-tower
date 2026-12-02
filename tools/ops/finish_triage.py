@@ -311,45 +311,88 @@ def triage(line: str, notify_text: Optional[str], review_text: Optional[str],
     return result
 
 
-def _read_new_lines(done_log: str, cursor: int):
-    """Return (complete_lines, new_cursor) reading bytes since cursor.
+class TriageInputError(Exception):
+    """A read-only input could not be trusted. Fail closed and write nothing."""
 
-    A trailing incomplete line (no final newline) is left unprocessed and the
-    cursor stops before it (T-a: truncated = unknown/stale, never 0/ok).
+    def __init__(self, why: str):
+        super().__init__(why)
+        self.why = why
+
+
+def _read_cursor(path: str) -> int:
+    """Byte offset already processed. Missing file means start at 0.
+
+    A present file that is not a plain integer is an error. Restarting at 0
+    would re-triage old rows and hide the bad cursor (T-a).
     """
-    with open(done_log, "rb") as f:
-        f.seek(cursor)
-        data = f.read()
+    if not os.path.exists(path):
+        return 0
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            raw = handle.read().strip()
+    except OSError:
+        raise TriageInputError("cursor unreadable")
+    if raw == "":
+        return 0
+    if not raw.isdigit():
+        raise TriageInputError("cursor unreadable")
+    return int(raw)
+
+
+def _read_new_lines(done_log: str, cursor: int):
+    """Return (complete_lines, new_cursor, pending_tail).
+
+    The cursor is a byte offset. A trailing incomplete line (no final
+    newline) is left unprocessed and the cursor stops before it. pending_tail
+    is true when those unread bytes exist, so the caller does not report a
+    clean zero for data it did not classify (T-a).
+    """
+    if not os.path.isfile(done_log):
+        if os.path.exists(done_log):
+            raise TriageInputError("done log unreadable")
+        raise TriageInputError("done log missing")
+    try:
+        with open(done_log, "rb") as handle:
+            handle.seek(cursor)
+            data = handle.read()
+    except OSError:
+        raise TriageInputError("done log unreadable")
     if not data:
-        return [], cursor
-    text = data.decode("utf-8", errors="replace")
-    if text.endswith("\n"):
-        return text.splitlines(), cursor + len(data)
-    # Incomplete last line: process everything up to the last newline.
-    idx = text.rfind("\n")
-    if idx == -1:
-        return [], cursor  # nothing complete yet
-    complete = text[:idx + 1]
-    return complete.splitlines(), cursor + len(complete.encode("utf-8", errors="replace"))
+        return [], cursor, False
+    nl = data.rfind(b"\n")
+    if nl == -1:
+        return [], cursor, True
+    complete = data[:nl + 1]
+    text = complete.decode("utf-8", errors="replace")
+    pending_tail = not data.endswith(b"\n")
+    return text.splitlines(), cursor + len(complete), pending_tail
 
 
-def _read_inside(root: str, filename: str) -> Optional[str]:
-    """Read a file that stays inside root. Missing file is None."""
+def _read_inside(root: str, filename: str):
+    """Return (text, error). A missing file is (None, None), not a fake 0."""
     path = _contained(root, filename)
-    if path is None or not os.path.isfile(path):
-        return None
-    with open(path, "r", encoding="utf-8") as handle:
-        return handle.read()
+    if path is None or not os.path.lexists(path):
+        return None, None
+    if not os.path.isfile(path):
+        return None, "notify unreadable"
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            return handle.read(), None
+    except OSError:
+        return None, "notify unreadable"
 
 
-def _read_review(reviews_dir: str, name: str) -> Optional[str]:
-    """Read <name>.*.md. A FIX NEEDED file wins so a PASS sibling cannot hide it."""
-    if not reviews_dir or not _name_ok(name):
-        return None
-    if not os.path.isdir(reviews_dir):
-        return None
+def _read_review(reviews_dir: str, name: str):
+    """Return (text, error) for <name>.*.md.
+
+    A FIX NEEDED file wins so a PASS sibling cannot hide it. A match that
+    exists but cannot be read is an error, not a missing review.
+    """
+    if not reviews_dir or not _name_ok(name) or not os.path.isdir(reviews_dir):
+        return None, None
     pattern = os.path.join(reviews_dir, name + ".*.md")
     texts = []
+    unreadable = False
     for match in sorted(glob.glob(pattern)):
         real = os.path.realpath(match)
         root_real = os.path.realpath(reviews_dir)
@@ -359,16 +402,23 @@ def _read_review(reviews_dir: str, name: str) -> Optional[str]:
         except ValueError:
             continue
         if not os.path.isfile(real):
+            if os.path.lexists(real):
+                unreadable = True
             continue
-        with open(real, "r", encoding="utf-8") as handle:
-            texts.append(handle.read())
+        try:
+            with open(real, "r", encoding="utf-8") as handle:
+                texts.append(handle.read())
+        except OSError:
+            unreadable = True
+    if unreadable:
+        return None, "review unreadable"
     chosen = None
     for text in texts:
         if parse_verdict(text) == "FIX NEEDED":
-            return text
+            return text, None
         if chosen is None:
             chosen = text
-    return chosen
+    return chosen, None
 
 
 def _render(parsed: Optional[dict], res: dict) -> tuple:
@@ -398,15 +448,10 @@ def run(done_log: str, notify_dir: str, reviews_dir: str, cursor_path: str,
     """Run the triage CLI flow. Returns the counts dict."""
     counts = {"OK": 0, "ACT": 0, "PROBLEM": 0}
 
-    cursor = 0
-    if os.path.exists(cursor_path):
-        with open(cursor_path, "r") as f:
-            try:
-                cursor = int(f.read().strip() or "0")
-            except ValueError:
-                cursor = 0
-
-    lines, new_cursor = _read_new_lines(done_log, cursor)
+    cursor = _read_cursor(cursor_path)
+    lines, new_cursor, pending_tail = _read_new_lines(done_log, cursor)
+    if pending_tail:
+        counts["pending"] = "truncated line"
     entries = []
     for i, line in enumerate(lines):
         if not line.strip():
@@ -414,12 +459,24 @@ def run(done_log: str, notify_dir: str, reviews_dir: str, cursor_path: str,
         parsed = parse_line(line)
         notify_text = None
         review_text = None
+        read_error = None
         if parsed and _name_ok(parsed["name"]):
-            notify_text = _read_inside(notify_dir, parsed["name"] + ".md")
-            review_text = _read_review(reviews_dir, parsed["name"])
+            notify_text, notify_err = _read_inside(notify_dir, parsed["name"] + ".md")
+            review_text, review_err = _read_review(reviews_dir, parsed["name"])
+            read_error = notify_err or review_err
         # Only rows after this one can be a later gate or a later fix.
         # The current row is not evidence that a gate or a fix already ran.
         res = triage(line, notify_text, review_text, lines[i + 1:])
+        if read_error:
+            # Keep an existing PROBLEM why and add the unread input, so
+            # neither warning disappears (E17).
+            res = dict(res)
+            if res["level"] == "PROBLEM" and res.get("why"):
+                res["why"] = f"{res['why']}; {read_error}"
+            else:
+                res["level"] = "PROBLEM"
+                res["why"] = read_error
+                res["next"] = "review"
         counts[res["level"]] = counts.get(res["level"], 0) + 1
         entries.append((parsed, res))
 
@@ -430,16 +487,18 @@ def run(done_log: str, notify_dir: str, reviews_dir: str, cursor_path: str,
         counts_path = _contained(out_dir, "counts.json", create=True)
         if log_path is None or counts_path is None:
             raise OSError("out dir refused triage.log or counts.json")
-        for token, md, log_line in rendered:
-            md_path = _contained(out_dir, token + ".md", create=True)
-            if md_path is None:
-                md_path = _contained(out_dir, "redacted.md", create=True)
-            if md_path is None:
-                raise OSError("out dir refused job file")
-            with open(md_path, "w", encoding="utf-8") as handle:
-                handle.write(md)
-            with open(log_path, "a", encoding="utf-8") as handle:
-                handle.write(log_line)
+        # Touch the log even when this batch is empty, so a pending tail
+        # is not paired with a missing log that looks like "never ran".
+        with open(log_path, "a", encoding="utf-8") as log_handle:
+            for token, md, log_line in rendered:
+                md_path = _contained(out_dir, token + ".md", create=True)
+                if md_path is None:
+                    md_path = _contained(out_dir, "redacted.md", create=True)
+                if md_path is None:
+                    raise OSError("out dir refused job file")
+                with open(md_path, "w", encoding="utf-8") as handle:
+                    handle.write(md)
+                log_handle.write(log_line)
         with open(counts_path, "w", encoding="utf-8") as handle:
             handle.write(json.dumps(counts) + "\n")
         # Cursor advances only after the out-dir files are written.
@@ -463,8 +522,13 @@ def main(argv=None) -> int:
     ap.add_argument("--out-dir", required=True)
     ap.add_argument("--dry-run", action="store_true")
     args = ap.parse_args(argv)
-    run(args.done_log, args.notify_dir, args.reviews_dir, args.cursor,
-        args.out_dir, dry_run=args.dry_run)
+    try:
+        run(args.done_log, args.notify_dir, args.reviews_dir, args.cursor,
+            args.out_dir, dry_run=args.dry_run)
+    except TriageInputError as exc:
+        shown = _public_field(exc.why, "unparsed line")
+        print(f"unknown PT PROBLEM unparsed - {shown} -> review", file=sys.stderr)
+        return 1
     return 0
 
 
