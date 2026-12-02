@@ -1,0 +1,12 @@
+2026-12-01 09:00:00 cc ft-alf28-g2a nemovl ok status=ok note=commits:3
+2026-12-01 09:05:00 cc ft-nemovl-w3 nemovl ok status=failed
+2026-12-01 09:10:00 cc ft-nemovl-w3 nemovl ok status=ok note=later gate
+2026-12-01 09:15:00 cursor grok-job abc status=ok
+2026-12-01 09:20:00 grok ft-hold-demo hold-ready status=hold_ready
+2026-12-01 09:25:00 alfred ft-verdict-job nemovl ok status=ok
+2026-12-01 09:30:00 cc ft-incomplete nemovl ok status=incomplete_unverified
+2026-12-01 09:35:00 cc ft-incomplete nemovl ok status=hold_ready
+2026-12-01 09:40:00 cc ft-maxturns nemovl ok status=maxturns note=auto-continued
+2026-12-01 09:45:00 cc ft-uncommitted nemovl ok status=ok
+2026-12-01 09:50:00 cc ft-composer nemovl ok status=ok
+this is a garbage line with no format at all
