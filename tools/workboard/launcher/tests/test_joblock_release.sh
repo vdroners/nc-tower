@@ -47,7 +47,7 @@ test_concurrent() {
 
 test_launcher_call_sites() {
   grep -Fq 'joblock_release "$lock" "$$"' "$HERE/../grokjob" || return 1
-  grep -Fq 'joblock_release \$lock \$\$' "$HERE/../cursorjob" || return 1
+  grep -Eq 'joblock_release (\\\$lock|\$lock) \\\$\\\$' "$HERE/../cursorjob" || return 1
   grep -Fq 'joblock_release \$lock \$\$' "$HERE/../ccjob" || return 1
   ! grep -Eq 'rm[[:space:]]+-f[^;|&]*\\?\$lock' \
     "$HERE/../grokjob" "$HERE/../cursorjob" "$HERE/../ccjob"

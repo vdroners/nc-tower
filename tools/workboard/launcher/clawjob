@@ -125,6 +125,11 @@ DIRECT_FREE = (
     "sambanova/gpt-oss-120b",
     "cloudflare/@cf/qwen/qwen2.5-coder-32b-instruct",
     "cloudflare/@cf/meta/llama-3.1-8b-instruct-fp8-fast",
+    # OpenClaw lanes round (Sarge 2 Dec 2026 9:50 AM PT): Gemini free-tier ids that answered a 1-request probe with HTTP 200 (status code only).
+    # The other Gemini ids from the 1 Dec auto-add returned 429 (no free quota), 404 (retired) or 400 (Interactions API only) and stay refused.
+    "gemini/gemini-3.5-flash",
+    "gemini/gemini-3.6-flash",
+    "gemini/gemma-4-31b-it",
 )
 DIRECT_FREE_SET = set(DIRECT_FREE)
 FLINT_BLOCKED = {

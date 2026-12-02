@@ -16,6 +16,7 @@ model=${CURSOR_MODEL:-auto}
 case "$model" in *composer*) family=composer ;; *) family=cursor ;; esac
 # Gate/review jobs default to Composer 2.5 (Alfred 2026-12-01 7:57 AM PT): names with "composer" or starting rev/revc.
 case "$name" in *composer*|rev-*|revc[0-9]*-*) [ "$model" = auto ] && model=composer-2.5 ;; esac
+case "$model" in *composer*) family=composer ;; *) family=cursor ;; esac  # recompute after the name-based Composer default (2 Dec 2026): rev-* jobs logged family=cursor
 # RTK output trimming (Sarge OK 2026-11-14 11:31): ~/.cursor/hooks.json carries RTK's Cursor
 # preToolUse(Shell) hook via ~/.local/bin/rtk-job-hook cursor, which is a no-op unless this job
 # marks itself (RTK_JOB_HOOK=cursor + ~/claude-jobs/.rtk-job). CURSOR_RTK=0 disables.

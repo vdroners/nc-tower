@@ -13,6 +13,16 @@ export JOB_MAX_CLAUDE=1
 mkdir -p "$HOME/.local/bin" "$HOME/claude-jobs" "$HOME/bin"
 cp "$ROOT_LAUNCH/joblock.sh" "$HOME/.local/bin/joblock.sh"
 chmod 755 "$HOME/.local/bin/joblock.sh"
+# ccjob resolves a Claude profile and runs the in-job guard before it starts. Give it the repo copies,
+# pin profile 1 with its hold over, and seed a fresh cached usage reading so ccprofile.py never runs the
+# real claude binary or touches the network. Nothing here reads a credential.
+cp "$ROOT_LAUNCH/ccprofile.py" "$HOME/.local/bin/ccprofile.py"
+cp "$ROOT_LAUNCH/ccguard.py" "$HOME/.local/bin/ccguard.py"
+cp "$ROOT_LAUNCH/ccusage.py" "$HOME/.local/bin/ccusage.py"
+chmod 755 "$HOME/.local/bin/ccprofile.py" "$HOME/.local/bin/ccguard.py" "$HOME/.local/bin/ccusage.py"
+export CC_PROFILE=1 CC_PROFILE1_HOLD_UNTIL=2000-01-01
+mkdir -p "$HOME/claude-jobs/queue"
+printf '%s\n' '{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","unifiedWindows":{"five_hour":{"utilization":0.1,"status":"allowed","resetsAt":"2099-01-01T00:00:00Z"},"seven_day":{"utilization":0.1,"status":"allowed"}}}}' > "$HOME/claude-jobs/queue/usage-probe-p1.log"
 
 repo=$(mktemp -d /tmp/rr-cccur-repo.XXXXXX)
 git -C "$repo" init -q -b main

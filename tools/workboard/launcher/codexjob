@@ -1,0 +1,547 @@
+#!/bin/bash
+# codexjob <name> <prompt-file> [dir]
+# codexjob --audit <name> <prompt-file> [dir]
+# codexjob --review <name> <prompt-file> [dir]
+#
+# Headless Codex CLI (codex exec) in tmux, logged like grokjob/cursorjob.
+# ALF-50 (Sarge 2026-12-02 7:32 AM PT): Codex is both a builder and a
+# cross-family gate reviewer. Safety builds stay on Claude; Codex may review them.
+#
+# Modes:
+#   build  (default)  workspace-write sandbox; may edit only inside the worktree
+#   review            gate mode. Default sandbox is danger-full-access because
+#                     AppArmor blocks bubblewrap on this host; a hard read-only
+#                     rule #0 in the prompt plus a post-run git-status drift
+#                     check enforce no writes except the review file.
+#                     Auto if CODEX_REVIEW=1 or the name is rev-*/revcN-*.
+#                     Each gate gets its own detached worktree when started
+#                     from the repo root.
+#   audit             may write only ~/handoffs/codex-audit/<app>.md
+#                     Auto if --audit, CODEX_AUDIT=1, or the name starts with audit-.
+#
+# Default model: gpt-6.2-sol (Sarge 2026-12-02 8:57 AM PT). Astra high is opt-in for hard cases.
+# Default effort: medium (builds, reviews, and audits). Ultra is off (coerced to high).
+# Never push unless the prompt file contains the exact line "Push allowed: YES".
+# Never logs out, never touches ~/.codex auth files, never prints tokens.
+#
+# Env:
+#   CODEX_MODEL        default gpt-6.2-sol (Astra is opt-in: CODEX_MODEL=gpt-6.2-astra)
+#   CODEX_EFFORT       default medium. ultra is off (coerced to high). Astra high is opt-in.
+#   CODEX_BIN          default ~/.nvm/versions/node/v24.18.0/bin/codex
+#   CODEX_FOREGROUND   default 0 (1 = run in this shell, no tmux)
+#   CODEX_REVIEW       1 = force review mode
+#   CODEX_AUDIT        1 = force audit mode
+#   CODEX_AUDIT_APP    report basename without .md (nc_gcs, nc_tower, ...)
+#   CODEX_AUDIT_OUT    full report path (overrides the default)
+#   CODEX_REVIEW_KEEP_WT 1 = keep the auto-created review worktree
+#   CODEX_REVIEW_SANDBOX default danger-full-access (Sarge 2026-12-02 8:13 AM PT)
+#                     | read-only (won't work for shell here: AppArmor blocks bwrap)
+#   CODEX_AUDIT_KEEP_WT 1 = keep the auto-created audit worktree
+#   CODEX_AUDIT_SANDBOX read-only (default) | danger-full-access (audits; prompt enforces read-only)
+#   NO_WEBHOOK         1 = skip the finish webhook (notify file still written)
+#   JOB_MAX_CODEX      family cap, default 1 (Sarge 2026-12-02 8:11 AM PT, ChatGPT Plus)
+#
+# Logs use second-precision names so parallel jobs started in the same minute
+# do not clobber each other. Audit and review jobs each get a unique detached
+# worktree so they do not collide on /media/4TB/nc-gcs. A dirty git status in
+# that worktree after a gate fails the job.
+set -e
+
+self="$(readlink -f "$0" 2>/dev/null || realpath "$0" 2>/dev/null || echo "$0")"
+rr_hook="$(dirname "$self")/runrecord_hook.sh"
+jobs_dir="${HOME}/claude-jobs"
+audit_dir="${HOME}/handoffs/codex-audit"
+reviews_dir="${HOME}/claude-jobs/reviews"
+repo_default="/media/4TB/nc-gcs"
+codex_default="${HOME}/.nvm/versions/node/v24.18.0/bin/codex"
+node_bin="${HOME}/.nvm/versions/node/v24.18.0/bin"
+. "${HOME}/.local/bin/joblock.sh"
+
+is_review_name() {
+  [[ ${1:-} =~ ^rev(c[0-9]+)?- ]]
+}
+
+is_audit_name() {
+  [[ ${1:-} =~ ^audit- ]]
+}
+
+# Exact-line gate: the prompt file must contain a line that is exactly
+# "Push allowed: YES" (no markdown, no trailing space). Anything else,
+# including "Push allowed: NO", means do not push.
+push_allowed() {
+  local f=$1
+  [ -f "$f" ] && grep -qxF 'Push allowed: YES' "$f"
+}
+
+# Map a job name to the audit report app slug.
+# audit-nc-gcs / audit-nc_gcs / nc-gcs -> nc_gcs; audit-continuity -> continuity
+# First reviews/*.md path named in a prompt, if any.
+review_path_from_prompt() {
+  local f=$1 p
+  [ -f "$f" ] || return 0
+  p=$(grep -oE '/home/vdroners/claude-jobs/reviews/[A-Za-z0-9._-]+\.md' "$f" | head -1) || true
+  [ -n "$p" ] && printf '%s\n' "$p"
+}
+
+audit_app_from_name() {
+  local n=${1:-unknown}
+  n=${n#audit-}
+  n=${n#codex-audit-}
+  n=$(printf '%s' "$n" | tr '[:upper:]' '[:lower:]' | tr '-' '_')
+  case "$n" in
+    nc_gcs|gcs|ncc_gcs|ncgcs) echo nc_gcs ;;
+    nc_tower|tower|nctower) echo nc_tower ;;
+    nc_sim|sim|ncsim) echo nc_sim ;;
+    nc_ortho|ortho|ncortho) echo nc_ortho ;;
+    continuity|theme|style|continuity_pass) echo continuity ;;
+    *) echo "$n" ;;
+  esac
+}
+
+write_wrapped_prompt() {
+  local dest=$1 orig=$2 model=$3 effort=$4 mode=$5 progress=$6 report=$7
+  if [ "$mode" = review ]; then
+    {
+      cat <<REVEOF
+#0 READ-ONLY GATE (hard rules; mandatory; Sarge 2026-12-02 8:13 AM PT):
+- You may run shell commands to inspect the tree (git log, git diff, grep, read, and the targeted tests the task names).
+- Do NOT edit, create, move, or delete any file in the repo or any worktree except the single review report path named in the task below (under ${reviews_dir}/). The review report is the ONLY allowed write. Never write a progress file.
+- Do NOT run git add, commit, stash, reset, checkout, merge, rebase, or push.
+- Do NOT run docker, systemctl, compose, deploy, npm/yarn/pip install, or any network write (curl -X POST, downloads that write files, package publishes).
+- Never print secrets, tokens, passwords, or auth files. Never read ~/.codex, ~/.claude, ~/.claude-profile2, or .env contents into the report.
+- The report MUST contain a line of the form: VERDICT: PASS  or  VERDICT: PASS WITH NOTES  or  VERDICT: FIX NEEDED
+  (Use FIX NEEDED, not FAIL: the existing triage parser looks for those three tokens unchanged.)
+- When done, also print the complete report as your final message.
+
+--- task ---
+REVEOF
+      cat "$orig"
+    } > "$dest"
+    return 0
+  fi
+  if [ "$mode" = audit ]; then
+    {
+      cat <<AUDEOF
+READ-ONLY AUDIT / PLAN JOB (hard rules; mandatory):
+- You are auditing and planning, not building. Do NOT edit, create, move or delete any file in the repo or any worktree, and do NOT run git commit, add, stash, reset, checkout, merge, rebase or push, or anything that deploys.
+- The ONLY file you may write is the audit report at:
+  ${report}
+  Create/overwrite that file with a complete, structured report. Never write a progress file. Never commit.
+- Stay read-only against the worktree. Never print secrets, tokens, or passwords.
+- When done, also print the complete report as your final message.
+
+--- task ---
+AUDEOF
+      cat "$orig"
+    } > "$dest"
+    return 0
+  fi
+
+  local item_done_clause after_item_clause wrapup_clause
+  if push_allowed "$orig"; then
+    item_done_clause="finished, tested, committed, and pushed (this job's branch only; never force-push)"
+    after_item_clause='run that item'\''s tests; if they are green, `git add` only the files you changed BY PATH (never `git add -A`, never `git add .`); commit with the Codex trailer below; then `git push origin HEAD` (this job'\''s branch only; never `git push --force` or `git push --force-with-lease`; never push any other branch, including main).'
+    wrapup_clause="Commit and push anything that is already green (this job's branch only with \`git push origin HEAD\`; never force-push), update the progress file, and exit cleanly so the job can be continued."
+  else
+    item_done_clause="finished, tested, and committed locally"
+    after_item_clause='run that item'\''s tests; if they are green, `git add` only the files you changed BY PATH (never `git add -A`, never `git add .`); commit with the Codex trailer below. NEVER push (no `git push`, no `git push --force`, no `git push --force-with-lease`). Commit locally only. Alfred pushes after review.'
+    wrapup_clause="Commit locally anything that is already green, do not push, update the progress file, and exit cleanly so the job can be continued."
+  fi
+  {
+    cat <<EOF
+HARD RULES (mandatory; do not skip):
+- Work through the requested items in order. Do not start the next item until the current one is ${item_done_clause}.
+- After EACH finished item: ${after_item_clause}
+- Never commit events.jsonl, sim.env, sim.env backups (sim.env*), lua-disabled-*/, or the deleted preflight_v1.20.9.lua.
+- Do not edit Dockerfiles, docker-compose files, .env / .env.* / .env.example, or info.xml unless the current item explicitly requires it.
+- Keep a running progress file at ${progress}. Create it at the start with every item listed as pending. After each item, update it with the item name, status (done / in_progress / pending), and the commit hash if committed.
+- When you sense you are near the turn budget, stop starting new items. ${wrapup_clause}
+
+If you make a git commit for this job, end the commit message with a Linux-style trailer naming Codex and the model you used, for example:
+
+Co-authored-by: Codex (model: ${model}, effort: ${effort})
+
+The trailer is the last line, preceded by exactly one blank line. Author of record remains Sarge. Do not use a Claude-only or Grok-only trailer when Codex wrote the change.
+
+--- task ---
+EOF
+    cat "$orig"
+  } > "$dest"
+}
+
+# ChatGPT Plus usage-limit text -> paid_wait (and a retry-at clock when present).
+# Prints "paid_wait" or "paid_wait<TAB>HH:MM[ AM/PM]".
+classify_status() {
+  local rc=$1 runlog=$2
+  local line retry=""
+  # Ignore the phrase when it only appears inside command_execution IO (agents often
+  # grep ROUTING-TABLE, which documents this exact detector string).
+  if [ -f "$runlog" ] && grep -qiE "you.?ve hit your usage limit|hit your usage limit" <(grep -v command_execution "$runlog"); then
+    line=$(grep -oiE "try again at [0-9]{1,2}:[0-9]{2}([[:space:]]*[APMapm]{2})?" <(grep -v command_execution "$runlog") | head -1 || true)
+    if [ -n "$line" ]; then
+      retry=$(printf '%s\n' "$line" | sed -E 's/^[Tt]ry again at[[:space:]]+//')
+      printf 'paid_wait\t%s\n' "$retry"
+    else
+      printf 'paid_wait\n'
+    fi
+    return 0
+  fi
+  if [ "$rc" -ne 0 ]; then
+    echo error
+  else
+    echo ok
+  fi
+}
+
+# Print porcelain drift in <dir>. Return 1 if dirty or unreadable, 0 if clean.
+worktree_drift() {
+  local d=$1 out
+  [ -n "$d" ] && [ -d "$d" ] || { echo "DRIFT-UNREADABLE"; return 1; }
+  out=$(git -C "$d" status --porcelain --untracked-files=normal 2>/dev/null) || {
+    echo "DRIFT-UNREADABLE"
+    return 1
+  }
+  if [ -n "$out" ]; then
+    printf '%s\n' "$out"
+    return 1
+  fi
+  return 0
+}
+
+# ---------- internal runner (inside tmux, or CODEX_FOREGROUND=1) ----------
+if [ "${1:-}" = "--_run" ]; then
+  set +e
+  name=$2
+  dir=$3
+  log=$4
+  wrapped=$5
+  progress=$6
+  mode=$7
+  report=${8:-}
+  created_wt=${9:-}
+
+  mkdir -p "$jobs_dir" "$reviews_dir"
+  [ "$mode" = audit ] && mkdir -p "$audit_dir"
+  lock="${JOB_LOCK:-${jobs_dir}/.lock}"
+  echo $$ > "$lock"
+  echo "codex:${name}" > "${lock}.name"
+
+  export PATH="${node_bin}:$PATH"
+  codex_bin="${CODEX_BIN:-$codex_default}"
+  model="${CODEX_MODEL:-gpt-6.2-sol}"
+  if [ -n "${CODEX_EFFORT:-}" ]; then
+    effort=$CODEX_EFFORT
+  elif [ "$mode" = audit ]; then
+    effort=medium
+  else
+    effort=medium
+  fi
+  if [ "$effort" = ultra ]; then
+    echo "===== warning: Codex ultra is off (Sarge 2026-12-02 8:57 AM PT); using high =====" >> "${log:-/dev/stderr}"
+    # The runner has $log; the launcher may not. Also print to stderr.
+    echo "codexjob: ultra is off; using high" >&2
+    effort=high
+  fi
+
+  rr_id=""
+  if [ -f "$rr_hook" ]; then
+    rr_kind=build
+    [ "$mode" = review ] && rr_kind=gate
+    [ "$mode" = audit ] && rr_kind=chore
+    rr_id=$(bash "$rr_hook" begin --builder codex --item "$name" --kind "$rr_kind" \
+      --model "$model" --effort "$effort" --family openai --provider openai --dir "$dir" --log "$log" \
+      --prompt "$wrapped" --progress "$progress" --quiet-warn) || rr_id=""
+  fi
+
+  echo "===== codexjob start $(date '+%F %T') model=${model} effort=${effort} family=openai mode=${mode} dir=${dir} =====" >> "$log"
+  audit_sandbox=${CODEX_AUDIT_SANDBOX:-read-only}
+  review_sandbox=${CODEX_REVIEW_SANDBOX:-danger-full-access}
+  if [ "$mode" = audit ]; then sbx_label=$audit_sandbox
+  elif [ "$mode" = review ]; then sbx_label=$review_sandbox
+  elif [ "$mode" = build ]; then sbx_label=workspace-write
+  else sbx_label=read-only
+  fi
+  echo "===== sandbox: ${sbx_label} =====" >> "$log"
+  [ -n "$report" ] && echo "===== report: ${report} =====" >> "$log"
+
+  last_msg="${jobs_dir}/.codex-last-${name}.txt"
+  cmd=("$codex_bin" exec --cd "$dir" --color never --json --trust
+       -m "$model" -c "model_reasoning_effort=\"${effort}\""
+       -o "$last_msg")
+
+  # --approve-for-me already uses the workspace-write sandbox and cannot be
+  # combined with --sandbox. Review/audit stay on read-only + add-dir, with
+  # approval_policy=never so the report write is not blocked headless.
+  if [ "$mode" = build ]; then
+    cmd+=(--approve-for-me)
+  elif [ "$mode" = review ]; then
+    # Sarge 2026-12-02 8:13 AM PT: same approach as audits. bwrap is blocked by
+    # AppArmor, so the default is danger-full-access; rule #0 + worktree drift
+    # enforce read-only. The review file is outside the worktree.
+    case "$review_sandbox" in
+      read-only) cmd+=(--sandbox read-only --add-dir "$reviews_dir" -c 'approval_policy="never"') ;;
+      *) cmd+=(--sandbox danger-full-access -c 'approval_policy="never"') ;;
+    esac
+  else
+    # ALF-51: bwrap is blocked on this host (AppArmor userns), so audits may run with
+    # CODEX_AUDIT_SANDBOX=danger-full-access; read-only is then enforced by the prompt only.
+    case "$audit_sandbox" in
+      danger-full-access) cmd+=(--sandbox danger-full-access -c 'approval_policy="never"') ;;
+      *) cmd+=(--sandbox read-only --add-dir "$audit_dir" -c 'approval_policy="never"') ;;
+    esac
+  fi
+  cmd+=(-)
+
+  echo "===== codexjob cmd: ${cmd[*]} =====" >> "$log"
+  "${cmd[@]}" < "$wrapped" 2>&1 | tee -a "$log"
+  rc=${PIPESTATUS[0]}
+  raw=$(classify_status "$rc" "$log")
+  status=${raw%%$'\t'*}
+  retry_at=${raw#*$'\t'}
+  [ "$status" = "$raw" ] && retry_at=""
+  echo "===== codexjob ended rc=${rc} status=${status}${retry_at:+ retry_at=${retry_at}} $(date '+%F %T') =====" >> "$log"
+  if [ -s "$last_msg" ]; then
+    echo "===== last message =====" >> "$log"
+    cat "$last_msg" >> "$log"
+    echo >> "$log"
+  fi
+
+  # Read-only sandbox does not honor --add-dir as writable (Codex 0.173.0).
+  # If the agent could not write the report, recover it from the last message
+  # so triage still gets a VERDICT file.
+  if [ "$mode" = review ] || [ "$mode" = audit ]; then
+    if [ -z "$report" ]; then
+      report=$(review_path_from_prompt "$wrapped")
+      [ -n "$report" ] || report="${reviews_dir}/${name}.md"
+    fi
+    if [ -n "$report" ] && [ ! -s "$report" ]; then
+      mkdir -p "$(dirname "$report")"
+      if [ -s "$last_msg" ]; then
+        cp "$last_msg" "$report"
+        echo "===== recovered report from last message -> ${report} =====" >> "$log"
+      else
+        python3 -c '
+import json, sys
+log, dest = sys.argv[1], sys.argv[2]
+texts = []
+for line in open(log, errors="replace"):
+    s = line.strip()
+    if not s.startswith("{"):
+        continue
+    try:
+        obj = json.loads(s)
+    except Exception:
+        continue
+    item = obj.get("item") if isinstance(obj.get("item"), dict) else {}
+    if obj.get("type") == "item.completed" and item.get("type") == "agent_message" and item.get("text"):
+        texts.append(item["text"])
+if texts:
+    open(dest, "w").write(texts[-1].rstrip() + "\n")
+' "$log" "$report" || true
+        [ -s "$report" ] && echo "===== recovered report from log -> ${report} =====" >> "$log"
+      fi
+    fi
+  fi
+
+  # Post-run drift check for gates (and audits): any change in the worktree
+  # fails the job. paid_wait is kept if the usage cap already tripped.
+  if [ "$mode" = review ] || [ "$mode" = audit ]; then
+    drift=$(worktree_drift "$dir")
+    drift_rc=$?
+    if [ "$drift_rc" -ne 0 ]; then
+      echo "===== WORKTREE DRIFT =====" >> "$log"
+      printf '%s\n' "$drift" >> "$log"
+      if [ "$status" = ok ]; then
+        status=error
+        echo "===== ${mode} failed: worktree changed (or git status unreadable) =====" >> "$log"
+      else
+        echo "===== worktree also drifted; keeping status=${status} =====" >> "$log"
+      fi
+    fi
+  fi
+
+  # Build jobs record status= like grokjob. Review and audit successes omit
+  # status=ok so finish_triage does not treat them as a build that still
+  # needs a gate (same as cursor review lines). Failures always record
+  # status=error so a crashed review is not silently classified as OK.
+  # paid_wait always records status= so the job can be requeued at retry_at.
+  rr_status=$status
+  rr_suffix=""
+  rr_out=""
+  if [ -n "${rr_id:-}" ] && [ -f "$rr_hook" ]; then
+    rr_out=$(bash "$rr_hook" close --run-id "$rr_id" --status "$status" --style status \
+      --dir "$dir" --log "$log" --progress "$progress" --provider openai --usage codex) || rr_out=""
+    if [ -n "$rr_out" ]; then
+      rr_status=${rr_out%%$'\t'*}
+      rr_suffix=${rr_out#*$'\t'}
+    fi
+  fi
+  echo DONE >> "$log"
+  retry_note=""
+  [ -n "${retry_at:-}" ] && retry_note=" retry_at=${retry_at// /_}"
+  if [ "$status" = paid_wait ]; then
+    echo "$(date '+%F %T') codex ${name} ${log} status=paid_wait${retry_note}${rr_suffix} model=${model} effort=${effort} family=openai mode=${mode}" >> "${jobs_dir}/done.log"
+  elif [ "$mode" = build ] || [ "$status" != ok ]; then
+    echo "$(date '+%F %T') codex ${name} ${log} status=${rr_status}${rr_suffix} model=${model} effort=${effort} family=openai mode=${mode}" >> "${jobs_dir}/done.log"
+  else
+    echo "$(date '+%F %T') codex ${name} ${log}${rr_suffix} model=${model} effort=${effort} family=openai mode=${mode}" >> "${jobs_dir}/done.log"
+  fi
+  joblock_release "$lock" "$$"
+  rm -f "$wrapped" "$last_msg"
+  keep_wt=0
+  if [ "$mode" = review ]; then
+    keep_wt=${CODEX_REVIEW_KEEP_WT:-0}
+  else
+    keep_wt=${CODEX_AUDIT_KEEP_WT:-0}
+  fi
+  if [ -n "$created_wt" ] && [ "$keep_wt" != 1 ]; then
+    git -C "$repo_default" worktree remove --force "$created_wt" >/dev/null 2>&1 \
+      || git worktree remove --force "$created_wt" >/dev/null 2>&1 || true
+  fi
+  setsid -f "$HOME/.local/bin/jobqueue" finish codex "$name" "$log" >/dev/null 2>&1 || true
+  exit 0
+fi
+
+# ---------- launcher ----------
+mode=build
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --audit) mode=audit; CODEX_AUDIT=1; shift ;;
+    --review) mode=review; CODEX_REVIEW=1; shift ;;
+    --build) mode=build; shift ;;
+    --) shift; break ;;
+    -*) echo "usage: codexjob [--audit|--review] <name> <prompt-file> [dir]"; exit 1 ;;
+    *) break ;;
+  esac
+done
+
+name=$1; pf=$2; dir=${3:-$repo_default}
+[ -n "$name" ] && [ -f "$pf" ] || { echo "usage: codexjob [--audit|--review] <name> <prompt-file> [dir]"; exit 1; }
+
+# Flags (--audit / --review) already set $mode. Infer from env or the job name only
+# when the caller left the default build mode.
+if [ "$mode" = build ]; then
+  if [ "${CODEX_AUDIT:-0}" = 1 ] || is_audit_name "$name"; then
+    mode=audit
+  elif [ "${CODEX_REVIEW:-0}" = 1 ] || is_review_name "$name"; then
+    mode=review
+  fi
+fi
+
+model=${CODEX_MODEL:-gpt-6.2-sol}
+if [ -n "${CODEX_EFFORT:-}" ]; then
+  effort=$CODEX_EFFORT
+elif [ "$mode" = audit ]; then
+  effort=medium
+else
+  effort=medium
+fi
+if [ "$effort" = ultra ]; then
+  echo "codexjob: ultra is off; using high" >&2
+  effort=high
+fi
+
+created_wt=""
+if [ "$mode" = audit ] || [ "$mode" = review ]; then
+  # Unique detached worktree so gates/audits do not share (or dirty) the live
+  # checkout. Only auto-create when the caller left the default dir or passed
+  # the repo root. If the caller already passed a worktree, use that and still
+  # drift-check it after the run.
+  dir_abs=$(readlink -f "$dir" 2>/dev/null || realpath "$dir" 2>/dev/null || echo "$dir")
+  repo_abs=$(readlink -f "$repo_default" 2>/dev/null || echo "$repo_default")
+  if [ "$dir_abs" = "$repo_abs" ]; then
+    kind=$mode
+    base_wt="${repo_default}/.claude/worktrees/codex-${kind}-${name}"
+    wt=$base_wt
+    if [ -e "$wt" ]; then
+      wt="${base_wt}-$(date +%H%M%S)-$$"
+    fi
+    mkdir -p "${repo_default}/.claude/worktrees"
+    add_ok=0
+    for i in 1 2 3 4 5; do
+      if git -C "$repo_default" worktree add --detach "$wt" main >/tmp/codexjob-wt-$$.err 2>&1; then
+        add_ok=1
+        break
+      fi
+      sleep 1
+    done
+    if [ "$add_ok" != 1 ]; then
+      echo "codexjob: failed to create ${kind} worktree $wt"
+      cat /tmp/codexjob-wt-$$.err 2>/dev/null || true
+      rm -f /tmp/codexjob-wt-$$.err
+      exit 1
+    fi
+    rm -f /tmp/codexjob-wt-$$.err
+    dir=$wt
+    created_wt=$wt
+  fi
+fi
+
+report=""
+if [ "$mode" = audit ]; then
+  mkdir -p "$audit_dir"
+  if [ -n "${CODEX_AUDIT_OUT:-}" ]; then
+    report=$CODEX_AUDIT_OUT
+  else
+    app=${CODEX_AUDIT_APP:-$(audit_app_from_name "$name")}
+    report="${audit_dir}/${app}.md"
+  fi
+elif [ "$mode" = review ]; then
+  if [ -n "${CODEX_REVIEW_OUT:-}" ]; then
+    report=$CODEX_REVIEW_OUT
+  else
+    report=$(review_path_from_prompt "$pf")
+    [ -n "$report" ] || report="${reviews_dir}/${name}.md"
+  fi
+fi
+
+# Lock after the auto worktree exists so the recorded dir is unique.
+pwt=$(grep -o '/media/4TB/nc-gcs/\.claude/worktrees/[A-Za-z0-9._-]*' "$pf" | while read -r d; do [ -d "$d" ] && { echo "$d"; break; }; done) || true
+# Prefer the actual job dir (the unique review/audit worktree) so parallel jobs do not collide.
+lock=$(joblock_acquire $$ "codex:$name" "$dir" $pwt) || {
+  echo "$lock"
+  if [ -n "$created_wt" ]; then
+    git -C "$repo_default" worktree remove --force "$created_wt" >/dev/null 2>&1 || true
+  fi
+  exit 2
+}
+slot=$(joblock_slot_no "$lock")
+
+mkdir -p ~/claude-jobs/notify/.nowebhook
+if [ "${NO_WEBHOOK:-0}" = 1 ]; then
+  touch ~/claude-jobs/notify/.nowebhook/"$name"
+else
+  rm -f ~/claude-jobs/notify/.nowebhook/"$name"
+fi
+
+# Second-precision log names so parallel jobs in the same minute do not clash.
+log="${jobs_dir}/$(date +%Y%m%d-%H%M%S)-codex-${name}.log"
+wrapped="${jobs_dir}/.wrap-codex-${name}.txt"
+progress="${jobs_dir}/${name}.progress.md"
+mkdir -p "$jobs_dir"
+write_wrapped_prompt "$wrapped" "$pf" "$model" "$effort" "$mode" "$progress" "$report"
+if [ -f "$rr_hook" ]; then
+  bash "$rr_hook" warn --prompt "$pf" --log "$log" || true
+fi
+if push_allowed "$pf"; then
+  push_note="push=YES"
+else
+  push_note="push=NO"
+fi
+
+export PATH="${node_bin}:$PATH"
+
+if [ "${CODEX_FOREGROUND:-0}" = 1 ]; then
+  JOB_LOCK=$lock "$self" --_run "$name" "$dir" "$log" "$wrapped" "$progress" "$mode" "$report" "$created_wt"
+  echo "finished slot$slot codex:$name model=$model effort=$effort mode=$mode $push_note log=$log${report:+ report=$report}"
+  exit 0
+fi
+
+cbin=${CODEX_BIN:-$codex_default}
+keepwt=${CODEX_AUDIT_KEEP_WT:-0}
+keeprev=${CODEX_REVIEW_KEEP_WT:-0}
+revsbx=${CODEX_REVIEW_SANDBOX:-danger-full-access}
+tmux has-session -t cc 2>/dev/null || tmux new-session -d -s cc -n home
+tmux new-window -t cc -n "codex-$name" "PATH=${node_bin}:\$PATH CODEX_MODEL=$model CODEX_EFFORT=$effort CODEX_BIN=$cbin CODEX_AUDIT_KEEP_WT=$keepwt CODEX_REVIEW_KEEP_WT=$keeprev CODEX_REVIEW_SANDBOX=$revsbx CODEX_AUDIT_SANDBOX=${CODEX_AUDIT_SANDBOX:-read-only} JOB_LOCK=\"$lock\" $self --_run \"$name\" \"$dir\" \"$log\" \"$wrapped\" \"$progress\" \"$mode\" \"$report\" \"$created_wt\"; exec bash"
+joblock_wait_handoff "$lock" $$ || true
+echo "started slot$slot tmux cc:codex-$name model=$model effort=$effort mode=$mode $push_note log=$log${report:+ report=$report}${created_wt:+ worktree=$created_wt}"

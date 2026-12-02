@@ -186,18 +186,35 @@ joblock_wait_handoff() {
   echo "WARNING: job did not take over $l within 10s (slot frees when this launcher exits)" >&2
   return 1
 }
+# Repo version (fix/tower-twa-major-2, TWA-07): retry, then fail when the flock times out. The live file had lost this.
 joblock_release() {
-  local lock=$1 owner=$2 current=""
-  (
-    flock -w 5 9 || return 0
-    [ -f "$lock" ] || return 0
-    IFS=$' \t\n' read -r current _ < "$lock" 2>/dev/null || true
-    if [ "$current" = "$owner" ]; then
-      rm -f "$lock" "$lock.name" "$lock.dir"
-    else
+  local lock=$1 owner=$2 current="" tries=${JOBLOCK_RELEASE_TRIES:-3} wait_s=${JOBLOCK_RELEASE_WAIT:-5} attempt=0
+  case "$tries" in ''|*[!0-9]*) tries=3 ;; esac
+  case "$wait_s" in ''|*[!0-9]*) wait_s=5 ;; esac
+  [ "$tries" -lt 1 ] && tries=1
+  while [ "$attempt" -lt "$tries" ]; do
+    attempt=$((attempt + 1))
+    if (
+      flock -w "$wait_s" 9 || exit 1
+      [ -f "$lock" ] || exit 0
+      current=""
+      IFS=$' \t\n' read -r current _ < "$lock" 2>/dev/null || true
+      if [ "$current" = "$owner" ]; then
+        rm -f -- "$lock" "$lock.name" "$lock.dir"
+        [ -e "$lock" ] && exit 1
+        exit 0
+      fi
       echo "joblock_release: $lock owned by $current; kept" >&2
+      exit 0
+    ) 9>>"$lock.flock"; then
+      return 0
     fi
-  ) 9>>"$lock.flock"
+    [ "$attempt" -lt "$tries" ] && sleep 0.2
+  done
+  if [ -f "$lock" ]; then
+    echo "joblock_release: flock failed; $lock kept" >&2
+    return 1
+  fi
   return 0
 }
 # ~/claude-jobs/.rtk-job: one "<pid> <tool>" line per job using the RTK flag (read by rtk-job-hook).

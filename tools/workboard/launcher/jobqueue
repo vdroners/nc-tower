@@ -1,0 +1,825 @@
+#!/usr/bin/env python3
+"""jobqueue : auto-launch queue + finish notices for ccjob / grokjob / cursorjob / codexjob (Sarge OK 2026-11-19 8:50 AM PT; ALF-50 2026-12-02 added Codex).
+
+  jobqueue tick [--dry-run] [--treat-held-as-queued]   evaluate the queue, launch at most ONE eligible job
+  jobqueue finish <tool> <name> <log>                  write notify/<name>.md, POST webhook notice, mark the queue entry, then tick
+  jobqueue notify-backfill                             write notify files for done.log lines that have none
+  jobqueue list                                        print the queue (with routed builder/model/effort)
+  jobqueue route <type>                                show what routing.json gives an entry of that type
+
+Queue file: ~/claude-jobs/queue/queue.json  ({"settings": {...}, "jobs": [...]}).
+Entry status: held (never launched; Alfred flips it to "queued") | queued | launched | finished | failed | cancelled | paid_wait.
+When SuperGrok returns HTTP 402 / usage balance exhausted, grokjob marks the job
+paid_wait and jobqueue auto-routes queued non-safety Grok jobs to cursorjob
+(Composer 2.5) (Sarge standing OK, 2026-12-02 8:17 AM PT).
+
+Launch gates (ALL must hold): status queued; not_before passed; prompt file exists; worktree exists;
+a slot is free (joblock.sh); 5-hour usage < launch_under (85%) on the chosen Claude profile
+(CC_PROFILE=1|2|auto; auto uses profile 2 while profile 1 is on hold or capped); no overage and status allowed;
+every depends_on branch is MERGED into main (tip reachable from the second parent of a first-parent merge
+on main and not from its first parent, so an empty branch never counts); declared files do not overlap
+any running job's declared files or its worktree's changed files; Opus lane rules (max_parallel_opus,
+second_opus_under). Never Fable, never openclaw*. Never merges, pushes, deploys or restarts anything.
+"""
+import fcntl, glob, json, os, re, subprocess, sys, time, urllib.error, urllib.request
+from datetime import datetime
+import importlib.util
+_tl = None
+try:
+    _tl_spec = importlib.util.spec_from_file_location(
+        "tierladder", os.path.join(os.path.expanduser("~"), ".local", "bin", "tierladder.py"))
+    if _tl_spec and _tl_spec.loader:
+        _tl = importlib.util.module_from_spec(_tl_spec)
+        _tl_spec.loader.exec_module(_tl)
+except Exception:
+    _tl = None
+
+HOME = os.path.expanduser("~")
+JOBS = os.environ.get("JOBQUEUE_JOBS") or f"{HOME}/claude-jobs"
+QDIR = os.environ.get("JOBQUEUE_QDIR") or f"{JOBS}/queue"
+QFILE = f"{QDIR}/queue.json"
+NDIR = f"{JOBS}/notify"
+LOGF = f"{QDIR}/jobqueue.log"
+TICKLOG = f"{QDIR}/tick.log"
+WEBHOOK_ENV = os.path.expanduser("~/.config/jobqueue/webhook.env")
+REPO = "/media/4TB/nc-gcs"
+BIN = f"{HOME}/.local/bin"
+DEFAULTS = {"launch_under": 0.85, "max_parallel_opus": 1, "second_opus_under": 0.50,
+            "burn_pp_per_min_opus_xhigh": 1.8, "max_slots": 3}
+FORBIDDEN = re.compile(r"fable|openclaw", re.I)
+
+def now(): return datetime.now()
+def ts(): return now().strftime("%Y-%m-%d %H:%M:%S")
+def log(msg):
+    os.makedirs(QDIR, exist_ok=True)
+    with open(LOGF, "a") as f: f.write(f"{ts()} {msg}\n")
+
+def ticklog(msg):
+    """Append a line to tick.log. Never include webhook URL or key in msg."""
+    try:
+        os.makedirs(QDIR, exist_ok=True)
+        with open(TICKLOG, "a") as f: f.write(f"{ts()} {msg}\n")
+    except Exception:
+        pass
+
+def load_webhook_env():
+    """Return (url, key) or None. Values never printed or logged."""
+    try:
+        env = {}
+        with open(WEBHOOK_ENV) as f:
+            for line in f:
+                line = line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                k, v = line.split("=", 1)
+                env[k.strip()] = v.strip().strip("\"'")
+        url, key = env.get("WEBHOOK_URL") or "", env.get("WEBHOOK_KEY") or ""
+        if not url.startswith("https") or not key:
+            return None
+        return url, key
+    except FileNotFoundError:
+        return None
+    except Exception:
+        return None
+
+def _webhook_headers(key, mode):
+    if mode == "bearer":
+        return {"Authorization": "Bearer " + key, "Content-Type": "application/json"}
+    if mode == "x-webhook-key":
+        return {"X-Webhook-Key": key, "Content-Type": "application/json"}
+    return {"Authorization": key, "Content-Type": "application/json"}
+
+def notify_webhook(job, status, summary, notify_file, finished_at=None, header_mode="bearer"):
+    """POST a finish notice. Never raises; never logs secrets. Returns HTTP status or None."""
+    try:
+        creds = load_webhook_env()
+        if not creds:
+            ticklog(f"webhook skipped for job={job}: env missing or incomplete")
+            return None
+        url, key = creds
+        when = finished_at or ts()
+        if not str(when).endswith("PT"):
+            when = f"{when} PT"
+        payload = {
+            "job": job,
+            "status": status,
+            "finished_at": when,
+            "summary": summary,
+            "notify_file": notify_file,
+        }
+        data = json.dumps(payload).encode()
+        headers = _webhook_headers(key, header_mode)
+        last_code = None
+        for attempt in (1, 2):
+            try:
+                req = urllib.request.Request(url, data=data, headers=headers, method="POST")
+                with urllib.request.urlopen(req, timeout=10) as resp:
+                    return resp.status
+            except urllib.error.HTTPError as e:
+                last_code = e.code
+                # Do not retry auth failures with the same header.
+                if e.code in (401, 403):
+                    ticklog(f"webhook POST failed for job={job} HTTP {e.code}")
+                    return e.code
+                if attempt == 1:
+                    time.sleep(1)
+                    continue
+                ticklog(f"webhook POST failed for job={job} HTTP {e.code} after retry")
+                return e.code
+            except Exception as e:
+                # Log only the exception type: str(e) can include the URL.
+                last_code = None
+                if attempt == 1:
+                    time.sleep(1)
+                    continue
+                ticklog(f"webhook POST failed for job={job} {type(e).__name__} after retry")
+                return None
+        return last_code
+    except Exception as e:
+        ticklog(f"webhook POST failed for job={job} {type(e).__name__}")
+        return None
+def sh(*a, cwd=None):
+    r = subprocess.run(list(a), capture_output=True, text=True, cwd=cwd)
+    return r.returncode, r.stdout.strip()
+
+def load():
+    with open(QFILE) as f: q = json.load(f)
+    s = dict(DEFAULTS); s.update(q.get("settings") or {}); q["settings"] = s
+    return q
+def save(q):
+    tmp = QFILE + ".tmp"
+    with open(tmp, "w") as f: json.dump(q, f, indent=2); f.write("\n")
+    os.replace(tmp, QFILE)
+
+# ---------- live slots (same files joblock.sh uses) ----------
+def live_slots():
+    out = []
+    paths = [f"{JOBS}/.lock"] + sorted(glob.glob(f"{JOBS}/.lock.s[0-9]*"))
+    for l in paths:
+        if not re.search(r"\.lock(\.s\d+)?$", l): continue
+        try: pid = int(open(l).read().split()[0])
+        except Exception: continue
+        try: os.kill(pid, 0)
+        except Exception: continue
+        name = open(l + ".name").read().strip() if os.path.exists(l + ".name") else "?"
+        dirs = [d for d in open(l + ".dir").read().split("\n") if d] if os.path.exists(l + ".dir") else []
+        out.append({"lock": l, "pid": pid, "tag": name, "name": name.split(":", 1)[-1], "dirs": dirs})
+    return out
+
+# ---------- usage from the newest ccjob rate_limit_event ----------
+def usage():
+    logs = [p for p in glob.glob(f"{JOBS}/2026*.log") if not re.search(r"-(grok|cursor)-|deploy", os.path.basename(p))]
+    if os.path.isfile(PROBE_LOG): logs.append(PROBE_LOG)  # stale-gate 2026-11-21: fresh probe counts as a reading
+    logs.sort(key=os.path.getmtime, reverse=True)
+    for p in logs[:6]:
+        last = None
+        with open(p, errors="replace") as f:
+            for line in f:
+                if "rate_limit_info" in line: last = line
+        if not last: continue
+        try: info = json.loads(last)["rate_limit_info"]
+        except Exception: continue
+        fh = (info.get("unifiedWindows") or {}).get("five_hour") or {}
+        u = fh.get("utilization"); reset = fh.get("resetsAt") or info.get("resetsAt")
+        d = {"util": u, "resets_at": reset, "overage": bool(info.get("isUsingOverage") or info.get("overageInUse")),
+             "status": info.get("status"), "fh_status": fh.get("status"), "source": os.path.basename(p),
+             "seen": datetime.fromtimestamp(os.path.getmtime(p)).strftime("%H:%M")}
+        if reset and time.time() >= reset:
+            d.update(util=0.0, overage=False, status="allowed", fh_status="allowed", note="window reset since last reading")
+        return d
+    return {"util": None, "note": "no rate_limit_event found"}
+
+# ---------- fresh usage gate (Alfred 2026-11-21: a stale reading must never let a cc job launch) ----------
+# Before any cc launch, tick takes a FRESH reading: one tiny headless call (haiku, 1 turn, no tools/MCP)
+# with --output-format stream-json, parsed exactly like usage() parses ccjob logs (rate_limit_info).
+# No reading, an unparsable one, or one older than FRESH_MAX_AGE_S blocks the launch (fail closed).
+PROBE_LOG = f"{QDIR}/usage-probe.log"
+FRESH_MAX_AGE_S = 600
+CLAUDE_BIN = "/home/vdroners/.nvm/versions/node/v24.18.0/lib/node_modules/@anthropic-ai/claude-code/node_modules/@anthropic-ai/claude-code-linux-x64/claude"
+
+# ALF-49: per-profile Claude usage / launch gate (shared with ccjob).
+_CCPROFILE = None
+def ccprofile():
+    global _CCPROFILE
+    if _CCPROFILE is None:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("_ccprofile_mod", f"{BIN}/ccprofile.py")
+        _CCPROFILE = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(_CCPROFILE)
+    return _CCPROFILE
+
+def resolve_cc_profile(want=None, do_probe=False):
+    """Resolve CC_PROFILE (default auto). do_probe=False skips the API call (evaluate preview)."""
+    if want is None:
+        want = os.environ.get("CC_PROFILE", "auto")
+    return ccprofile().resolve(want, do_probe=do_probe)
+
+def fresh_usage(profile=None):
+    """Fresh 5-hour reading for one Claude profile (1 or 2). Default 1, or CC_PROFILE if it is 1|2.
+    Writes ~/claude-jobs/queue/usage-probe-pN.log so ccjob can reuse it. Profile 1 does not set
+    CLAUDE_CONFIG_DIR (existing ~/.claude account is left unchanged)."""
+    want = profile if profile is not None else (os.environ.get("CC_PROFILE") if os.environ.get("CC_PROFILE") in ("1", "2") else 1)
+    try:
+        d = ccprofile().probe(int(want), force=True)
+    except Exception as ex:
+        return {"util": None, "note": f"fresh probe failed: {type(ex).__name__}", "seen_epoch": None}
+    # Keep a copy at the legacy path so older readers still see the last probe.
+    try:
+        srcp = ccprofile().probe_log_path(int(want))
+        if os.path.isfile(srcp):
+            with open(srcp, errors="replace") as inf, open(PROBE_LOG, "w") as outf:
+                outf.write(inf.read())
+    except Exception:
+        pass
+    return d
+
+def fresh_gate_reasons(fu, s):
+    why = []
+    if fu.get("util") is None: why.append(fu.get("note") or "fresh usage unreadable")
+    elif fu.get("seen_epoch") is None or time.time() - fu["seen_epoch"] > FRESH_MAX_AGE_S:
+        why.append(f"fresh usage reading older than {FRESH_MAX_AGE_S // 60} min")
+    elif fu["util"] >= s["launch_under"]: why.append(f"fresh 5h {fu['util']:.0%} >= launch limit {s['launch_under']:.0%}")
+    if fu.get("overage"): why.append("fresh reading: overage in use")
+    if fu.get("weekly") is not None and fu["weekly"] >= 0.98: why.append(f"fresh weekly {fu['weekly']:.0%} >= 98% (Sarge weekly gate)")
+    if fu.get("util") is not None and (fu.get("status") not in ("allowed", "allowed_warning") or fu.get("fh_status") not in (None, "allowed", "allowed_warning")):
+        why.append(f"fresh usage status {fu.get('status')}/{fu.get('fh_status')}")
+    return why
+
+# ---------- git checks (read-only) ----------
+def merged_into_main(branch):
+    rc, tip = sh("git", "-C", REPO, "rev-parse", "--verify", "-q", branch + "^{commit}")
+    if rc: return False, f"{branch} not found"
+    rc, out = sh("git", "-C", REPO, "log", "main", "--first-parent", "--merges", "--format=%H %P", "-n", "400")
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) < 3: continue
+        m, p1, p2 = parts[0], parts[1], parts[2]
+        if sh("git", "-C", REPO, "merge-base", "--is-ancestor", tip, p2)[0] == 0 and \
+           sh("git", "-C", REPO, "merge-base", "--is-ancestor", tip, p1)[0] != 0:
+            return True, f"{branch} merged in {m[:9]}"
+    # squash/rebase merges leave no two-parent merge: fall back to marker / patch-id (audit fix 20261128)
+    bom = os.path.expanduser("~/claude-jobs/branch-on-main.py")
+    if os.path.exists(bom):
+        rc2, out2 = sh("python3", bom, REPO, branch, "main")
+        if rc2 == 0: return True, f"{branch} {out2}"
+    return False, f"{branch} not merged into main"
+
+def changed_files(wt):
+    if not wt or not os.path.isdir(wt) or os.path.realpath(wt) == os.path.realpath(REPO): return set()
+    files = set()
+    rc, base = sh("git", "-C", wt, "merge-base", "HEAD", "main")
+    if rc == 0:
+        files |= set(sh("git", "-C", wt, "diff", "--name-only", base, "HEAD")[1].splitlines())
+    for line in sh("git", "-C", wt, "status", "--porcelain")[1].splitlines():
+        files.add(line[3:].split(" -> ")[-1])
+    return {f for f in files if f}
+
+def overlaps(a, b):
+    hits = []
+    for x in a:
+        for y in b:
+            if x == y or (x.endswith("/") and y.startswith(x)) or (y.endswith("/") and x.startswith(y)):
+                hits.append(x if x == y else f"{x}~{y}")
+    return sorted(set(hits))
+
+def is_opus(e): return e.get("builder") == "cc" and "opus" in (e.get("model") or "opus")
+
+# ---------- slice-type routing (efficiency item 1, Sarge OK 2026-11-19 8:39 AM PT) ----------
+# ~/claude-jobs/queue/routing.json maps an entry's optional "type" to builder/model/effort/max_turns.
+# Only keys the entry does NOT set are filled (explicit entry values win). No type / unknown type ->
+# routing "default" (Opus xhigh, same as before routing). Never written back to queue.json.
+ROUTING = f"{QDIR}/routing.json"
+ROUTE_KEYS = ("builder", "model", "effort", "max_turns")
+
+# SuperGrok paid-wait flag (Sarge 2026-12-02 8:17 AM PT). Safety types stay on grok.
+GROK_PAID_FLAG = os.path.join(QDIR, "grok-paid-wait.json")
+SAFETY_TYPES = {"security", "migration", "safety", "seat", "arm", "gateway"}
+
+def is_safety_entry(e):
+    if e.get("safety") is True:
+        return True
+    return str(e.get("type") or "").lower() in SAFETY_TYPES
+
+def grok_paid_wait_state():
+    try:
+        with open(GROK_PAID_FLAG) as f:
+            return json.load(f)
+    except Exception:
+        return None
+
+def set_grok_paid_wait(reason, job=None):
+    os.makedirs(QDIR, exist_ok=True)
+    doc = {"at": ts(), "reason": reason, "job": job, "builder": "grok"}
+    prev = grok_paid_wait_state() or {}
+    if prev.get("at"):
+        doc["first_at"] = prev.get("first_at") or prev.get("at")
+    with open(GROK_PAID_FLAG, "w") as f:
+        json.dump(doc, f, indent=2)
+        f.write("\n")
+    return doc
+
+def available_families_now():
+    """Best-effort family availability for gates and the SuperGrok rescue ladder."""
+    avail = set()
+    # Grok is out while the paid-wait flag is set.
+    if not grok_paid_wait_state():
+        avail.add("grok")
+    try:
+        from joblock import joblock_list_live  # may not import; use shell below
+    except Exception:
+        pass
+    live = []
+    try:
+        import subprocess
+        out = subprocess.check_output(
+            ["bash", "-lc", ". ~/.local/bin/joblock.sh && joblock_list_live"],
+            text=True, stderr=subprocess.DEVNULL, timeout=5)
+        live = [ln.split("\t", 1)[-1] for ln in out.splitlines() if ln.strip()]
+    except Exception:
+        live = []
+    claude_n = sum(1 for n in live if n.startswith("claude:"))
+    codex_n = sum(1 for n in live if n.startswith("codex:"))
+    cursor_n = sum(1 for n in live if n.startswith("cursor:"))
+    if claude_n < 2:
+        avail.add("claude")
+    if codex_n < 1:
+        avail.add("openai")
+    pool_block = False
+    try:
+        pool_block = bool(cursor_pool_block({"builder": "cursor", "name": "rescue", "type": "feature"}))
+    except Exception:
+        pool_block = False
+    if cursor_n < 5 and not pool_block:
+        avail.add("composer")
+        avail.add("cursor")
+    return avail
+
+
+def pick_rescue_now():
+    """Composer, then Sonnet high, then Codex Sol (Sarge 2026-12-02 8:57 AM PT)."""
+    avail = available_families_now()
+    if _tl is None:
+        return {"builder": "cursor", "model": "composer-2.5", "effort": None,
+                "family": "composer", "why": "tierladder unavailable; default Composer"}
+    d = _tl.pick_rescue(composer_ok="composer" in avail, sonnet_ok="claude" in avail,
+                        codex_ok="openai" in avail)
+    return d
+
+
+def reroute_queued_grok_to_cursor(q, reason, rescue=None):
+    """Flip queued non-safety Grok jobs onto the SuperGrok rescue ladder.
+
+    Order: Composer, then Sonnet high, then Codex Sol. Safety stays on Grok.
+    """
+    if rescue is None:
+        rescue = pick_rescue_now() if "_tl" in dir() else {
+            "builder": "cursor", "model": "composer-2.5", "effort": None, "family": "composer",
+            "why": reason}
+    if rescue.get("action") == "stop" or not rescue.get("builder"):
+        log("rescue ladder unavailable: %s" % rescue.get("why"))
+        return []
+    changed = []
+    for e in q.get("jobs") or []:
+        if e.get("status") != "queued" or e.get("builder") != "grok":
+            continue
+        if is_safety_entry(e):
+            continue
+        e["prior_builder"] = e.get("prior_builder") or "grok"
+        e["prior_model"] = e.get("prior_model") or e.get("model")
+        e["builder"] = rescue["builder"]
+        e["model"] = rescue["model"]
+        if rescue.get("effort"):
+            e["effort"] = rescue["effort"]
+        e["rerouted_from"] = "grok"
+        e["rerouted_reason"] = reason
+        e["rerouted_via"] = rescue.get("why") or rescue.get("family")
+        e["rerouted_at"] = ts()
+        changed.append(e.get("name"))
+    return changed
+
+def load_routing():
+    try:
+        with open(ROUTING) as f: return json.load(f)
+    except Exception: return {}
+def resolve(e, routing=None):
+    r = load_routing() if routing is None else routing
+    types = r.get("types") or {}
+    t = e.get("type")
+    src = types.get(t) if t in types else (r.get("default") or {})
+    out = dict(e)
+    filled = []
+    if "builder" in e and src.get("builder") and e["builder"] != src["builder"]:
+        # Explicit builder differs from the type's builder: never cross-fill model names.
+        src = (r.get("fallback") or {}) if e["builder"] == (r.get("fallback") or {}).get("builder") else \
+              {k: v for k, v in src.items() if k == "max_turns"}
+    if "model" in e and src.get("model") and e["model"] != src["model"]:
+        # Explicit heavier/other model: do not inherit a light type's short turn cap.
+        dt = (r.get("default") or {}).get("max_turns")
+        src = dict(src); src["max_turns"] = max(x for x in (src.get("max_turns"), dt, 0) if x is not None)
+    for k in ROUTE_KEYS:
+        if k not in e and k in src:
+            if k == "effort" and (e.get("builder", src.get("builder")) not in ("cc", "codex")): continue
+            out[k] = src[k]; filled.append(k)
+    out["_route"] = (f"type={t}" if t in types else (f"type={t}?->default" if t else "default")) + \
+                    (f" filled {','.join(filled)}" if filled else " (all explicit)")
+    return out
+
+# ---------- evaluation ----------
+def evaluate(q, dry, treat_held):
+    s = q["settings"]; jobs = q["jobs"]
+    live = live_slots(); u = usage()
+    _cc_want = os.environ.get("CC_PROFILE", "auto")
+    try:
+        _cc_prev = resolve_cc_profile(_cc_want, do_probe=False)
+    except Exception:
+        _cc_prev = {"profile": None, "reason": "ccprofile unavailable", "gate": "skipped"}
+    _use_stale_p1 = (_cc_want == "1")  # auto/2: do not apply profile-1 stale 5h gates; tick() fresh-gates the chosen profile
+    byname = {e["name"]: e for e in jobs}
+    running_opus = 0; running_files = {}
+    for sl in live:
+        e = byname.get(sl["name"])
+        files = set(e.get("files") or []) if e else set()
+        for d in sl["dirs"]: files |= changed_files(d)
+        if e and e.get("worktree"): files |= changed_files(e["worktree"])
+        running_files[sl["tag"]] = files
+        if sl["tag"].startswith("claude:") and (not e or is_opus(resolve(e))): running_opus += 1
+    util = u.get("util")
+    print(f"[{ts()}] slots live {len(live)}/{s['max_slots']}: " + (", ".join(x['tag'] for x in live) or "none"))
+    print(f"  5h usage: {('%.0f%%' % (util*100)) if util is not None else 'unknown'} (from {u.get('source','-')} at {u.get('seen','-')}"
+          + (f", resets {datetime.fromtimestamp(u['resets_at']).strftime('%m-%d %H:%M')}" if u.get('resets_at') else "")
+          + (f"; {u['note']}" if u.get('note') else "") + f"); overage={u.get('overage')} status={u.get('status')}")
+    print(f"  running Opus jobs: {running_opus}")
+    print(f"  Claude profile: CC_PROFILE={_cc_want} -> {_cc_prev.get('profile')} ({_cc_prev.get('reason','')})")
+    chosen = None
+    routing = load_routing()
+    for e0 in jobs:
+        e = resolve(e0, routing)
+        name = e["name"]; why = []
+        st = e.get("status")
+        if st == "held" and treat_held and dry: st = "queued(dry-run: held treated as queued)"
+        if not str(st).startswith("queued"):
+            print(f"  - {name}: skip, status {st}"); continue
+        if FORBIDDEN.search(name) or FORBIDDEN.search(e.get("model") or "") or FORBIDDEN.search(e.get("prompt") or ""):
+            why.append("forbidden (Fable/openclaw never launched)")
+        if e.get("builder") not in ("cc", "grok", "cursor", "codex"): why.append(f"unknown builder {e.get('builder')}")
+        nb = e.get("not_before")
+        if nb and now() < datetime.fromisoformat(nb): why.append(f"not before {nb}")
+        if not os.path.isfile(e.get("prompt") or ""): why.append(f"prompt missing {e.get('prompt')}")
+        if e.get("worktree") and not os.path.isdir(e["worktree"]): why.append(f"worktree missing {e['worktree']}")
+        if len(live) >= s["max_slots"]: why.append("no free slot")
+        if any(sl["name"] == name for sl in live): why.append("same name already running")
+        # Grok/Cursor/Codex routing: the Claude 5h/overage/status gates apply to Claude builders only; Grok, Cursor, and Codex must not wait on Claude usage.
+        # ALF-49: stale usage() is profile 1's last log. Apply it only when CC_PROFILE=1 is forced.
+        # auto/2 (including profile 1 on hold) skip these; tick() fresh-probes the chosen profile.
+        _claude = e.get("builder") == "cc"
+        if _claude and _use_stale_p1:
+            if util is None: why.append("5h usage unknown")
+            elif util >= s["launch_under"]: why.append(f"5h {util:.0%} >= launch limit {s['launch_under']:.0%}")
+            if u.get("overage"): why.append("overage in use")
+        _pb = cursor_pool_block(e)
+        if _pb: why.append(_pb)
+        if _claude and _use_stale_p1 and (u.get("status") not in (None, "allowed", "allowed_warning") or u.get("fh_status") not in (None, "allowed", "allowed_warning")):
+            why.append(f"usage status {u.get('status')}/{u.get('fh_status')}")
+        for dep in e.get("depends_on") or []:
+            ok, msg = merged_into_main(dep)
+            if not ok: why.append(msg)
+        mine = set(e.get("files") or [])
+        for tag, fs in running_files.items():
+            hit = overlaps(mine, fs)
+            if hit: why.append(f"file overlap with {tag}: {', '.join(hit[:4])}")
+        if is_opus(e) and running_opus >= 1:
+            if running_opus >= s["max_parallel_opus"]: why.append(f"Opus lane busy (max_parallel_opus={s['max_parallel_opus']})")
+            if _use_stale_p1 and util is not None and util >= s["second_opus_under"]:
+                why.append(f"second Opus needs 5h < {s['second_opus_under']:.0%}")
+        if is_opus(e) and util is not None:
+            burn = s["burn_pp_per_min_opus_xhigh"] * (running_opus + 1)
+            mins = max(0.0, (98 - util * 100) / burn)
+            est = f"estimate: {running_opus + 1} Opus job(s) burn ~{burn:.1f} pp/min -> ~{mins:.0f} min to the 98% stop"
+        else: est = ""
+        if why:
+            print(f"  - {name}: BLOCKED: " + "; ".join(why) + (f" [{est}]" if est else ""))
+        elif chosen is None:
+            chosen = e0
+            print(f"  - {name}: ELIGIBLE {e['builder']}/{e.get('model')}/{e.get('effort','-')}/turns={e.get('max_turns','-')} [{e['_route']}]" + (f" [{est}]" if est else ""))
+        else:
+            print(f"  - {name}: eligible but waits (one launch per tick)")
+    return chosen
+
+# ---- routing v2 (Sarge Nov 28 2026): Cursor shared-pool cap + Composer 2.5 standard builder trial ----
+CURSOR_POOL = os.path.join(QDIR, "cursor-pool.json"); COMPOSER_TRIAL = os.path.join(QDIR, "composer-trial.json")
+def cursor_pool_block(e):
+    """Block NON-review cursor builds at >= 75% of the shared weekly pool (fresh reading < 24 h). Gate reviews (chain-w3) never pass through here."""
+    if e.get("builder") != "cursor" or e.get("type") == "review" or str(e.get("name", "")).startswith("rev"): return None
+    try: d = json.load(open(CURSOR_POOL))
+    except Exception: return None  # no reading: fail open
+    age_h = (time.time() - d.get("as_of_epoch", 0)) / 3600
+    if age_h > 24: return None      # stale: fail open (Alfred refreshes with cursorpool.py set <pct>)
+    cap = float(d.get("cap_pct", 75))
+    if float(d.get("pct", 0)) >= cap: return f"cursor pool {float(d['pct']):.0f}% >= {cap:.0f}% cap (gate reviews only; read {d.get('as_of')})"
+    return None
+def composer_trial_state():
+    try: return json.load(open(COMPOSER_TRIAL))
+    except Exception: return {"count": 0, "limit": 5, "jobs": [], "model": "composer-2.5", "note": "Sarge ruling 7 (Nov 28 2026): 5-job trial of Composer 2.5 STANDARD (not -fast) for cursor builders instead of Auto; third-party models stay off."}
+def cursor_model_for(e):
+    m = e.get("model")
+    if e.get("type") != "review" and not str(e.get("name", "")).startswith("rev") and m in (None, "", "auto") and composer_trial_state().get("count", 0) < 5:
+        return "composer-2.5"
+    return m or "auto"
+
+def launch_cmd(e, cc_profile=None):
+    e = resolve(e)
+    b = e["builder"]; env = dict(os.environ)
+    if b == "cc":
+        env.update(CC_MODEL=e.get("model", "opus"), CC_EFFORT=e.get("effort", "high"), CC_MAX_TURNS=str(e.get("max_turns", 150)))
+        if cc_profile:
+            env["CC_PROFILE"] = str(cc_profile)
+        cmd = [f"{BIN}/ccjob", e["name"], e["prompt"]]
+    elif b == "grok":
+        env.update(GROK_MODEL=e.get("model", "grok-4.7"), GROK_MAX_TURNS=str(e.get("max_turns", 300)), GROK_EFFORT=str(e.get("effort") or ""))
+        cmd = [f"{BIN}/grokjob", e["name"], e["prompt"]]
+    elif b == "codex":
+        env.update(CODEX_MODEL=e.get("model", "gpt-6.2-astra"), CODEX_EFFORT=str(e.get("effort") or "ultra"))
+        if e.get("max_turns"):
+            env["CODEX_MAX_TURNS"] = str(e.get("max_turns"))
+        nm = str(e.get("name") or "")
+        typ = str(e.get("type") or "")
+        if typ == "review" or nm.startswith("rev"):
+            env["CODEX_REVIEW"] = "1"
+        if typ == "audit" or nm.startswith("audit"):
+            env["CODEX_AUDIT"] = "1"
+        cmd = [f"{BIN}/codexjob", e["name"], e["prompt"]]
+    elif b == "cursor":
+        env.update(CURSOR_MODEL=cursor_model_for(e))
+        cmd = [f"{BIN}/cursorjob", e["name"], e["prompt"]]
+    else:
+        raise SystemExit(f"unknown builder {b}")
+    if e.get("dir"): cmd.append(e["dir"])
+    # Chained builder (review=dual/one or no_webhook): launch with NO_WEBHOOK=1 so
+    # ccjob keeps notify/.nowebhook/<name> and finish skips the per-job webhook.
+    # The chain-w2.sh wake is the one notice (Sarge Cut 2, 2026-11-23). Alfred 10:30 AM PT Nov 27.
+    if e.get("review") or e.get("no_webhook"):
+        env["NO_WEBHOOK"] = "1"
+    env.pop("CC_GUARD_LIMIT", None)  # the script default (98%) applies
+    return cmd, env
+
+def tick(dry=False, treat_held=False):
+    os.makedirs(QDIR, exist_ok=True)
+    with open(QFILE + ".flock", "w") as lk:
+        fcntl.flock(lk, fcntl.LOCK_EX)
+        notify_backfill(quiet=True)
+        q = load()
+        if grok_paid_wait_state():
+            names = reroute_queued_grok_to_cursor(q, "SuperGrok paid_wait flag set; Sarge standing OK to Composer")
+            if names:
+                if dry:
+                    print(f"  dry-run would reroute queued non-safety grok -> cursor/composer: {', '.join(names)}")
+                    q = load()  # discard in-memory flips
+                else:
+                    save(q)
+                    log(f"tick rerouted queued non-safety grok -> cursor/composer: {', '.join(names)}")
+        e = evaluate(q, dry, treat_held)
+        if not e:
+            print("  => nothing to launch"); return 0
+        cc_prof = None
+        if resolve(e)["builder"] == "cc":
+            want = os.environ.get("CC_PROFILE", "auto")
+            try:
+                result = resolve_cc_profile(want, do_probe=True)
+            except Exception as ex:
+                result = {"profile": None, "gate": "blocked", "reason": f"profile resolve failed: {type(ex).__name__}",
+                          "gate_reasons": [f"profile resolve failed: {type(ex).__name__}"], "reading": {}}
+            fu = result.get("reading") or {"util": None, "note": result.get("reason"), "seen_epoch": None}
+            why = list(result.get("gate_reasons") or [])
+            if result.get("gate") == "blocked" and not why:
+                why = [result.get("reason") or "profile launch gate"]
+            print(f"  fresh usage profile={result.get('profile')}: {('%.0f%%' % (fu['util']*100)) if fu.get('util') is not None else 'unknown'} "
+                  f"overage={fu.get('overage')} status={fu.get('status')}/{fu.get('fh_status')} ({fu.get('source') or fu.get('note')})"
+                  + (f" reason={result.get('reason')}" if result.get("reason") else ""))
+            if why:
+                msg = f"{e['name']}: BLOCKED by fresh usage gate (profile {result.get('profile')}): " + "; ".join(why)
+                print(f"  => {msg}")
+                if not dry: log(f"skip launch {msg}")
+                return 0
+            cc_prof = result.get("profile")
+        # Cross-family gate; same-family is allowed only when the other family is out (and must be logged).
+        _nm, _typ = str(e.get("name") or ""), str(e.get("type") or "")
+        if _typ == "review" or _nm.startswith("rev") or _nm.startswith("cg-") or _nm.startswith("gate-"):
+            if _tl is not None:
+                _bfam = _tl.family_of(builder=e.get("builder"), model=e.get("model"))
+                _gate = _tl.pick_gate(builder_family=_bfam, available_families=available_families_now(),
+                                      safety=is_safety_entry(e) if "is_safety_entry" in dir() else False)
+                if _gate.get("same_family_fallback") and _gate.get("log"):
+                    log(_gate["log"])
+                    ticklog(_gate["log"])
+                    print(f"  !! {_gate['log']}")
+        cmd, env = launch_cmd(e, cc_profile=cc_prof)
+        keys = {"cc": ("CC_MODEL", "CC_EFFORT", "CC_MAX_TURNS", "CC_PROFILE"), "grok": ("GROK_MODEL", "GROK_MAX_TURNS", "GROK_EFFORT"), "cursor": ("CURSOR_MODEL",), "codex": ("CODEX_MODEL", "CODEX_EFFORT", "CODEX_MAX_TURNS")}[resolve(e)["builder"]]
+        printable = " ".join(f"{k}={env[k]}" for k in keys if k in env) + " " + " ".join(cmd)
+        if dry:
+            print(f"  => DRY RUN, would launch: {printable.strip()}"); return 0
+        r = subprocess.run(cmd, env=env, capture_output=True, text=True, cwd=HOME)
+        out = (r.stdout + r.stderr).strip()
+        log(f"launch {e['name']} rc={r.returncode}: {out[:300]}")
+        print(f"  => launched {e['name']} rc={r.returncode}: {out[:300]}")
+        if r.returncode == 0 and "BLOCKED" not in out:
+            if resolve(e)["builder"] == "cursor" and env.get("CURSOR_MODEL") == "composer-2.5":
+                try:
+                    _t = composer_trial_state(); _t["count"] = _t.get("count", 0) + 1; _t.setdefault("jobs", []).append({"job": e["name"], "at": ts()})
+                    json.dump(_t, open(COMPOSER_TRIAL, "w"), indent=1)
+                except Exception as ex: log(f"composer trial counter error {ex}")
+            _re = resolve(e)
+            if _re.get("builder") == "cc" and _re.get("model") == "sonnet" and _re.get("type") in ("feature", "ui"):
+                try:
+                    if _tl is not None:
+                        _path = os.path.join(QDIR, "sonnet-slice-pilot.json")
+                        _doc = _tl.record_sonnet_pilot(e["name"], _path)
+                        log(f"sonnet-medium slice pilot {_doc.get('count')}/{_doc.get('limit')} job={e['name']}")
+                except Exception as ex:
+                    log(f"sonnet slice pilot counter error {ex}")
+            e["status"] = "launched"; e["launched_at"] = ts()
+            m = re.search(r"log=(\S+)", out)
+            if m: e["log"] = m.group(1)
+            save(q)
+        return r.returncode
+
+# ---------- finish notices ----------
+def summarize(tool, name, logp):
+    info = {"status": "unknown", "turns": None, "cost": None, "u5": None, "u7": None, "overage": False, "guard": None, "cwd": None, "model": None, "effort": None, "family": None}
+    first5 = first7 = None
+    try:
+        with open(logp, errors="replace") as f:
+            for line in f:
+                if line.startswith("CCGUARD STOP"): info["guard"] = line.strip()
+                if " model=" in line or line.startswith("===== codexjob start") or line.startswith("===== ccjob "):
+                    m = re.search(r"\bmodel=(\S+)", line)
+                    if m and not info["model"]: info["model"] = m.group(1)
+                    m = re.search(r"\beffort=(\S+)", line)
+                    if m and not info["effort"]: info["effort"] = m.group(1)
+                    m = re.search(r"\bfamily=(\S+)", line)
+                    if m and not info["family"]: info["family"] = m.group(1)
+                if line.startswith("===== grokjob run") and "ended" in line:
+                    m = re.search(r"status=(\S+)", line); info["status"] = m.group(1) if m else info["status"]
+                if line.startswith("===== codexjob ended"):
+                    m = re.search(r"status=(\S+)", line); info["status"] = m.group(1) if m else info["status"]
+                if not line.startswith("{"): continue
+                if '"rate_limit_info"' in line:
+                    try:
+                        ri = json.loads(line)["rate_limit_info"]; w = ri.get("unifiedWindows") or {}
+                        a = (w.get("five_hour") or {}).get("utilization"); b = (w.get("seven_day") or {}).get("utilization")
+                        if first5 is None: first5, first7 = a, b
+                        info["u5"], info["u7"] = (first5, a), (first7, b)
+                        info["overage"] = info["overage"] or bool(ri.get("isUsingOverage"))
+                    except Exception: pass
+                elif '"subtype":"init"' in line and info["cwd"] is None:
+                    try: info["cwd"] = json.loads(line).get("cwd")
+                    except Exception: pass
+                elif '"type":"result"' in line or '"type":"end"' in line:
+                    try:
+                        e = json.loads(line)
+                        if tool == "cc": info["status"] = e.get("subtype") or info["status"]
+                        info["turns"] = (info["turns"] or 0) + (e.get("num_turns") or 0) if tool in ("grok", "codex") else e.get("num_turns")
+                        if e.get("total_cost_usd") is not None:
+                            info["cost"] = (info["cost"] or 0) + e["total_cost_usd"] if tool in ("grok", "codex") else e["total_cost_usd"]
+                        if not info["cwd"]: info["cwd"] = e.get("cwd") or e.get("cwd_path")
+                        if tool == "cursor":
+                            # First word only: Cursor joins result chunks with no newline ("successThe").
+                            m = re.search(r"BUILDER_STATUS:\s*(success|partial|failed)", e.get("result") or "", re.I)
+                            info["status"] = m.group(1).lower() if m else "ended"
+                    except Exception: pass
+                elif tool == "codex" and line.startswith("{"):
+                    # Codex exec --json: turn.completed / item.completed / token_count / usage.
+                    try:
+                        e = json.loads(line)
+                        typ = e.get("type") or ""
+                        usage = e.get("usage") if isinstance(e.get("usage"), dict) else None
+                        if usage is None and isinstance(e.get("item"), dict):
+                            usage = e["item"].get("usage") if isinstance(e["item"].get("usage"), dict) else None
+                        if typ in ("turn.completed", "turn.started", "item.completed") or "turn" in typ:
+                            info["turns"] = (info["turns"] or 0) + 1
+                        if e.get("num_turns") is not None:
+                            info["turns"] = e.get("num_turns")
+                        cost = e.get("total_cost_usd") or e.get("cost_usd")
+                        if cost is None and usage:
+                            cost = usage.get("total_cost_usd") or usage.get("cost_usd")
+                        if cost is not None:
+                            try: info["cost"] = (info["cost"] or 0) + float(cost)
+                            except (TypeError, ValueError): pass
+                    except Exception: pass
+    except FileNotFoundError:
+        info["status"] = "log missing"
+    if info["guard"]: info["status"] += " (stopped by usage guard)"
+    if not info["family"] and _tl is not None:
+        info["family"] = _tl.family_of(builder=tool, model=info.get("model"))
+    return info
+
+def write_notify(tool, name, logp):
+    os.makedirs(NDIR, exist_ok=True)
+    info = summarize(tool, name, logp)
+    wt = info["cwd"]
+    try:
+        q = load(); e = next((x for x in q["jobs"] if x["name"] == name), None)
+        if e and e.get("worktree"): wt = e["worktree"]
+    except Exception: q = None; e = None
+    head = count = dirty = "-"
+    if wt and os.path.isdir(wt):
+        head = sh("git", "-C", wt, "log", "-1", "--format=%h %s")[1][:100]
+        count = sh("git", "-C", wt, "rev-list", "--count", "main..HEAD")[1]
+        dirty = str(len(sh("git", "-C", wt, "status", "--porcelain")[1].splitlines()))
+    pct = lambda p: "-" if not p or p[0] is None else f"{p[0]*100:.0f}% -> {p[1]*100:.0f}%"
+    body = (f"# {name} finished ({tool})\n\n"
+            f"- When: {ts()} PT\n- Status: {info['status']}\n- Worktree: {wt or '-'}\n- Head: {head}\n"
+            f"- Commits not on main: {count}\n- Uncommitted files: {dirty}\n"
+            f"- Model: {info.get('model') or '-'}\n"
+            f"- Effort: {info.get('effort') or '-'}\n"
+            f"- Family: {info.get('family') or '-'}\n"
+            f"- Turns: {info['turns'] if info['turns'] is not None else '-'}\n"
+            f"- 5-hour usage: {pct(info['u5'])}\n- Weekly usage: {pct(info['u7'])}\n"
+            f"- Plan percent: {pct(info['u5'])}\n"
+            f"- Overage seen: {'YES' if info['overage'] else 'no'}\n"
+            + (f"- CLI cost: ${info['cost']:.2f}\n" if info["cost"] else "")
+            + (f"- Guard: {info['guard']}\n" if info["guard"] else "")
+            + f"- Log: {logp}\n")
+    with open(f"{NDIR}/{name}.md", "w") as f: f.write(body)
+    with open(f"{NDIR}/.seen", "a") as f: f.write(os.path.basename(logp) + "\n")
+    if q and e and e.get("status") == "launched":
+        st = info.get("status") or ""
+        if "paid_wait" in st:
+            e["status"] = "paid_wait"
+        elif "error" in st or "guard" in st or "max" in st:
+            e["status"] = "failed"
+        else:
+            e["status"] = "finished"
+        e["finished_at"] = ts(); save(q)
+    if q and info.get("status") and "paid_wait" in (info.get("status") or "") and tool == "grok":
+        set_grok_paid_wait("SuperGrok 402 / usage balance exhausted", job=name)
+        names = reroute_queued_grok_to_cursor(q, "SuperGrok paid_wait; Sarge standing OK to Composer")
+        save(q)
+        if names:
+            log(f"rerouted queued non-safety grok -> cursor/composer: {', '.join(names)}")
+    return body, info
+
+def notify_backfill(quiet=False):
+    os.makedirs(NDIR, exist_ok=True)
+    seen = set(open(f"{NDIR}/.seen").read().split()) if os.path.exists(f"{NDIR}/.seen") else set()
+    try: lines = open(f"{JOBS}/done.log").read().splitlines()[-40:]
+    except FileNotFoundError: return
+    for line in lines:
+        m = re.match(r"(\S+ \S+) (cc|grok|cursor|codex) (\S+) (\S+)", line)
+        if not m: continue
+        when, tool, name, logp = m.groups()
+        if os.path.basename(logp) in seen: continue
+        if datetime.fromisoformat(when) < datetime.fromisoformat(INSTALL_FLOOR): continue
+        write_notify(tool, name, logp)
+        if not quiet: print(f"notify/{name}.md written (backfill)")
+
+INSTALL_FLOOR = "2026-11-19 08:40:00"  # backfill only finishes from this point on
+
+def main():
+    a = sys.argv[1:]
+    if not a or a[0] in ("-h", "--help"): print(__doc__); return 0
+    if a[0] == "tick": return tick("--dry-run" in a, "--treat-held-as-queued" in a)
+    if a[0] == "finish" and len(a) >= 4:
+        os.makedirs(QDIR, exist_ok=True)
+        with open(QFILE + ".flock", "w") as lk:
+            fcntl.flock(lk, fcntl.LOCK_EX)
+            body, info = write_notify(a[1], a[2], a[3])
+        log(f"finish {a[1]} {a[2]} -> notify/{a[2]}.md")
+        npath = f"{NDIR}/{a[2]}.md"
+        # Webhook after the queue lock is released so a slow POST cannot block tick.
+        # Failures are logged without secrets and must not fail the finish step.
+        # Cut 2 (Sarge 2026-11-23 6:27 PM PT): a chained job (NO_WEBHOOK=1 at launch -> marker
+        # notify/.nowebhook/<job>) skips the webhook on a NORMAL finish; the chain sends the one wake.
+        # Fail-safe: a guard stop, overage, or any non-normal status (error, maxturns, failed, partial,
+        # unknown, log missing) still posts. Standalone jobs (no marker) always post.
+        marker = f"{NDIR}/.nowebhook/{a[2]}"
+        chained = os.environ.get("NO_WEBHOOK") == "1" or os.path.exists(marker)
+        normal = info["status"] in ("ok", "ended", "success") and not info["guard"] and not info["overage"]
+        try:
+            if chained and normal:
+                ticklog(f"webhook skipped for job={a[2]}: chained (NO_WEBHOOK), status={info['status']}")
+            else:
+                notify_webhook(job=a[2], status=info["status"],
+                               summary=f"{a[2]} finished ({a[1]}): {info['status']}",
+                               notify_file=npath)
+        except Exception as e:
+            ticklog(f"webhook POST failed for job={a[2]} {type(e).__name__}")
+        try:
+            if os.path.exists(marker): os.remove(marker)
+        except Exception:
+            pass
+        print(body)
+        time.sleep(3)
+        return tick(False)
+    if a[0] == "notify-backfill": notify_backfill(); return 0
+    if a[0] == "route" and len(a) >= 2:
+        r = resolve({"name": "-", "type": a[1]}); print(json.dumps({k: r.get(k) for k in ROUTE_KEYS + ("_route",)})); return 0
+    if a[0] == "list":
+        q = load()
+        print(json.dumps(q["settings"], indent=1))
+        for e in map(resolve, q["jobs"]):
+            print(f"{e['name']:<18} {e.get('status'):<9} {e['builder']}/{e.get('model')}/{e.get('effort','-')} branch={e.get('branch')} base={e.get('base')} deps={e.get('depends_on')} not_before={e.get('not_before')} route={e['_route']}")
+        return 0
+    print(__doc__); return 1
+
+if __name__ == "__main__":
+    sys.exit(main() or 0)
