@@ -1,7 +1,7 @@
 # alf28-tuholds progress
 STARTED 2026-12-01T16:14:00-08:00  CAP 80
-- [x] TH-1 — done — <commit> — turns≈6
-- [x] TH-2 — done — <commit> — turns≈6
+- [x] TH-1 — done — 1ac35e7 — turns≈6
+- [x] TH-2 — done — 1ac35e7 — turns≈6
 - [ ] — pending
 - [ ] — pending
 ## Known traps applied
