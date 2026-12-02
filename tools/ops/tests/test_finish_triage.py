@@ -1,5 +1,8 @@
+import contextlib
+import io
 import json
 import os
+import random
 import sys
 import tempfile
 import unittest
@@ -40,6 +43,29 @@ class ParseTests(unittest.TestCase):
     def test_garbage_line(self):
         self.assertIsNone(parse_line("this is a garbage line with no format"))
         self.assertIsNone(parse_line("just some words"))
+
+    def test_real_log_path_parses(self):
+        p = parse_line(
+            "2026-12-01 09:00:00 cc ft-alf28-g2a-grok "
+            "/home/vdroners/claude-jobs/ft-alf28-g2a-grok.log status=ok"
+        )
+        self.assertEqual(p["name"], "ft-alf28-g2a-grok")
+        self.assertEqual(p["path"], "/home/vdroners/claude-jobs/ft-alf28-g2a-grok.log")
+        self.assertEqual(p["status"], "ok")
+        self.assertEqual(job_key(p["name"]), "alf28-g2a")
+
+    def test_unsafe_name_is_unparsed(self):
+        line = "2026-12-01 10:00:00 cc ../../evil /tmp/x.log status=ok"
+        self.assertIsNone(parse_line(line))
+        r = triage(line, None, None, [])
+        self.assertEqual(r["level"], "PROBLEM")
+        self.assertEqual(r["why"], "unparsed line")
+        self.assertEqual(r["job"], "")
+        self.assertNotIn("evil", r["why"])
+
+    def test_invalid_clock_is_unparsed(self):
+        self.assertIsNone(parse_line(
+            "2026-13-40 99:99:99 cc ft-x /tmp/x.log status=ok"))
 
 
 class NotifyTests(unittest.TestCase):
@@ -218,14 +244,121 @@ class RunTests(unittest.TestCase):
         self.assertIn("review fix needed", log_out)
 
 
+def _planted_key() -> str:
+    """sk- plus 40 random letters. Seeded so the plant is stable, not a real key."""
+    alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    rng = random.Random(28)
+    body = "".join(rng.choice(alphabet) for _ in range(40))
+    return "sk-" + body
+
+
 class ScrubTests(unittest.TestCase):
-    def test_secret_never_appears(self):
-        secret = "sk-" + "aB1" * 14  # key-like text
-        line = f"2026-12-01 09:00:00 cc ft-x nemovl ok status=ok note={secret}"
-        r = triage(line, None, None, [])
-        out = r["why"] + r["next"] + r["status"]
-        self.assertNotIn(secret, out)
-        self.assertNotIn("sk-", out)
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="finish-triage-scrub-")
+
+    def _dirs(self):
+        done = os.path.join(self.tmp, "done.log")
+        cur = os.path.join(self.tmp, "cursor")
+        out = os.path.join(self.tmp, "out")
+        notify = os.path.join(self.tmp, "notify")
+        reviews = os.path.join(self.tmp, "reviews")
+        os.makedirs(notify)
+        os.makedirs(reviews)
+        with open(cur, "w") as handle:
+            handle.write("0")
+        return done, cur, out, notify, reviews
+
+    def _out_text(self, out):
+        parts = []
+        for dirpath, dirnames, filenames in os.walk(out):
+            for name in dirnames + filenames:
+                self.assertNotIn("sk-", name)
+            for name in filenames:
+                with open(os.path.join(dirpath, name), encoding="utf-8") as handle:
+                    parts.append(handle.read())
+        return "\n".join(parts)
+
+    def test_secret_status_never_in_run_files(self):
+        secret = _planted_key()
+        done, cur, out, notify, reviews = self._dirs()
+        with open(done, "w") as handle:
+            handle.write(
+                "2026-12-01 11:00:00 cc ft-scrub-job /tmp/scrub.log "
+                f"status={secret} note={secret}\n"
+            )
+        run(done, notify, reviews, cur, out)
+        text = self._out_text(out)
+        self.assertNotIn(secret, text)
+        self.assertNotIn("sk-", text)
+        self.assertIn("[MASKED]", text)
+        with open(os.path.join(out, "scrub-job.md"), encoding="utf-8") as handle:
+            md = handle.read()
+        self.assertLessEqual(len(md.splitlines()), 5)
+        self.assertNotIn(secret, md)
+
+    def test_secret_job_name_is_not_a_filename(self):
+        secret = _planted_key()
+        done, cur, out, notify, reviews = self._dirs()
+        with open(done, "w") as handle:
+            handle.write(
+                f"2026-12-01 11:05:00 cc {secret} /tmp/scrub.log status=ok "
+                f"note={secret}\n"
+            )
+        run(done, notify, reviews, cur, out)
+        self.assertFalse(os.path.exists(os.path.join(out, secret + ".md")))
+        text = self._out_text(out)
+        self.assertNotIn(secret, text)
+        self.assertNotIn("sk-", text)
+        self.assertTrue(os.path.exists(os.path.join(out, "redacted.md")))
+
+    def test_dry_run_scrubs_and_writes_nothing(self):
+        secret = _planted_key()
+        done, cur, out, notify, reviews = self._dirs()
+        with open(done, "w") as handle:
+            handle.write(
+                "2026-12-01 11:10:00 cc ft-dry /tmp/dry.log "
+                f"status={secret} note={secret}\n"
+            )
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            run(done, notify, reviews, cur, out, dry_run=True)
+        printed = buf.getvalue()
+        self.assertNotIn(secret, printed)
+        self.assertNotIn("sk-", printed)
+        self.assertFalse(os.path.exists(os.path.join(out, "triage.log")))
+        self.assertFalse(os.path.exists(os.path.join(out, "counts.json")))
+        with open(cur, encoding="utf-8") as handle:
+            self.assertEqual(handle.read().strip(), "0")
+
+    def test_unsafe_name_does_not_escape_out_dir(self):
+        done, cur, out, notify, reviews = self._dirs()
+        with open(done, "w") as handle:
+            handle.write("2026-12-01 10:00:00 cc ../../evil /tmp/x.log status=ok\n")
+        counts = run(done, notify, reviews, cur, out)
+        self.assertEqual(counts, {"OK": 0, "ACT": 0, "PROBLEM": 1})
+        escaped = os.path.normpath(os.path.join(out, "..", "..", "evil.md"))
+        sibling = os.path.normpath(os.path.join(out, "..", "evil.md"))
+        self.assertFalse(os.path.exists(escaped))
+        self.assertFalse(os.path.exists(sibling))
+        with open(os.path.join(out, "triage.log"), encoding="utf-8") as handle:
+            text = handle.read()
+        self.assertNotIn("../", text)
+        self.assertNotIn("evil", text)
+        self.assertIn("PROBLEM unparsed", text)
+        self.assertIn("unknown PT", text)
+
+    def test_fix_needed_review_wins_over_pass(self):
+        done, cur, out, notify, reviews = self._dirs()
+        with open(done, "w") as handle:
+            handle.write("2026-12-01 09:00:00 cc ft-multi /tmp/m.log status=ok\n")
+        with open(os.path.join(reviews, "ft-multi.a.md"), "w") as handle:
+            handle.write("PASS\n")
+        with open(os.path.join(reviews, "ft-multi.b.md"), "w") as handle:
+            handle.write("VERDICT: FIX NEEDED\n")
+        counts = run(done, notify, reviews, cur, out)
+        self.assertEqual(counts["PROBLEM"], 1)
+        with open(os.path.join(out, "triage.log"), encoding="utf-8") as handle:
+            self.assertIn("review fix needed", handle.read())
 
 
 if __name__ == "__main__":

@@ -16,6 +16,7 @@ import json
 import os
 import re
 import sys
+from datetime import datetime
 from typing import Optional
 
 # Reuse the workboard scrubber (tools/workboard/scrub.py) rather than copying
@@ -50,6 +51,20 @@ HOLD_OR_PASS = {"hold_ready", "ok", "merged", "digest", "escalated_paid"}
 
 _SUFFIXES = ("-escalated-paid", "-merged", "-hold-ready", "-grok")
 
+# One path segment. Slashes and ".." are rejected so a job name cannot
+# leave --out-dir or the notify/reviews directories (fail closed).
+_SAFE_TOKEN = re.compile(r"^[A-Za-z0-9._-]+$")
+_OUT_EXT = {".md", ".log", ".json"}
+
+
+def _name_ok(token: str) -> bool:
+    """True when token is a single safe path segment."""
+    if not token or token in {".", ".."}:
+        return False
+    if ".." in token:
+        return False
+    return _SAFE_TOKEN.fullmatch(token) is not None
+
 
 def job_key(name: str) -> str:
     """Strip the ft- prefix and known suffixes to get the stable job key."""
@@ -75,6 +90,15 @@ def parse_line(line: str) -> Optional[dict]:
     if not m:
         return None
     ts, timepart, source, name, path, rest = m.groups()
+    # PT wall clock, same shape as done.log. Invalid calendar values are
+    # unparsed rather than labeled as a real PT time (T-b).
+    try:
+        datetime.strptime(f"{ts} {timepart}", "%Y-%m-%d %H:%M:%S")
+    except ValueError:
+        return None
+    # The name is the only field used in a path. Reject it before any join.
+    if not _name_ok(name):
+        return None
     rest = rest or ""
     status = None
     note = None
@@ -147,15 +171,62 @@ def _later_statuses(later_lines, job: str) -> list:
     return statuses
 
 
-def _scrub(text: Optional[str], cap: int = 140) -> str:
-    if text is None:
+def _scrub(text: Optional[str], cap: int = 160) -> str:
+    """Run text through the workboard scrubber. Never return more than 160 chars."""
+    if not isinstance(text, str) or text == "":
         return ""
-    s = scrub.scrub_line(text, cap=cap)
-    if s is None:
+    shown = scrub.scrub_line(text, cap=cap)
+    if not isinstance(shown, str):
         return ""
-    if len(s) > 160:
-        s = s[:160]
-    return s
+    if len(shown) > 160:
+        shown = shown[:160]
+    return shown
+
+
+def _public_field(text: str, empty: str) -> str:
+    """Scrub an input-derived field. Never echo the raw value after a rewrite."""
+    if not text:
+        return empty
+    shown = _scrub(text)
+    if not shown or "sk-" in shown.lower():
+        return "redacted"
+    if shown != text and text in shown:
+        return "redacted"
+    return shown
+
+
+def _file_token(job: str) -> str:
+    """Filename stem for a job. Unsafe or secret-like names become redacted."""
+    if not job:
+        return "unparsed"
+    shown = _public_field(job, "unparsed")
+    if shown == "unparsed":
+        return "unparsed"
+    if not _name_ok(shown):
+        return "redacted"
+    return shown
+
+
+def _contained(root: str, filename: str, *, create: bool = False) -> Optional[str]:
+    """Absolute path of filename inside root, or None when it would escape."""
+    base = os.path.basename(filename)
+    if base != filename or base in {".", ".."}:
+        return None
+    stem, ext = os.path.splitext(base)
+    if ext not in _OUT_EXT or not _name_ok(stem):
+        return None
+    if create:
+        os.makedirs(root, exist_ok=True)
+    if not os.path.isdir(root):
+        return None
+    root_real = os.path.realpath(root)
+    dest = os.path.realpath(os.path.join(root_real, base))
+    try:
+        if os.path.commonpath([root_real, dest]) != root_real:
+            return None
+    except ValueError:
+        return None
+    return dest
 
 
 def triage(line: str, notify_text: Optional[str], review_text: Optional[str],
@@ -180,6 +251,9 @@ def triage(line: str, notify_text: Optional[str], review_text: Optional[str],
         return result
 
     job = job_key(parsed["name"])
+    if not _name_ok(job):
+        result.update(level="PROBLEM", why="unparsed line", next="review")
+        return result
     status = parsed["status"]
     result["job"] = job
     result["source"] = parsed["source"]
@@ -237,10 +311,6 @@ def triage(line: str, notify_text: Optional[str], review_text: Optional[str],
     return result
 
 
-def _ts_pt(ts: str) -> str:
-    return f"{ts} PT"
-
-
 def _read_new_lines(done_log: str, cursor: int):
     """Return (complete_lines, new_cursor) reading bytes since cursor.
 
@@ -263,9 +333,64 @@ def _read_new_lines(done_log: str, cursor: int):
     return complete.splitlines(), cursor + len(complete.encode("utf-8", errors="replace"))
 
 
-def _review_path(reviews_dir: str, name: str) -> Optional[str]:
-    matches = glob.glob(os.path.join(reviews_dir, f"{name}.*.md"))
-    return matches[0] if matches else None
+def _read_inside(root: str, filename: str) -> Optional[str]:
+    """Read a file that stays inside root. Missing file is None."""
+    path = _contained(root, filename)
+    if path is None or not os.path.isfile(path):
+        return None
+    with open(path, "r", encoding="utf-8") as handle:
+        return handle.read()
+
+
+def _read_review(reviews_dir: str, name: str) -> Optional[str]:
+    """Read <name>.*.md. A FIX NEEDED file wins so a PASS sibling cannot hide it."""
+    if not reviews_dir or not _name_ok(name):
+        return None
+    if not os.path.isdir(reviews_dir):
+        return None
+    pattern = os.path.join(reviews_dir, name + ".*.md")
+    texts = []
+    for match in sorted(glob.glob(pattern)):
+        real = os.path.realpath(match)
+        root_real = os.path.realpath(reviews_dir)
+        try:
+            if os.path.commonpath([root_real, real]) != root_real:
+                continue
+        except ValueError:
+            continue
+        if not os.path.isfile(real):
+            continue
+        with open(real, "r", encoding="utf-8") as handle:
+            texts.append(handle.read())
+    chosen = None
+    for text in texts:
+        if parse_verdict(text) == "FIX NEEDED":
+            return text
+        if chosen is None:
+            chosen = text
+    return chosen
+
+
+def _render(parsed: Optional[dict], res: dict) -> tuple:
+    """Return (filename stem, 5-line md, triage.log line). Input fields are scrubbed."""
+    token = _file_token(res.get("job") or "")
+    level = res.get("level") if res.get("level") in {"OK", "ACT", "PROBLEM"} else "PROBLEM"
+    status = _public_field(res.get("status") or "", "-")
+    why = _public_field(res.get("why") or "", "redacted")
+    nxt = _public_field(res.get("next") or "", "review")
+    if parsed and parsed.get("ts") and parsed.get("time"):
+        ts = f"{parsed['ts']} {parsed['time']} PT"
+    else:
+        ts = "unknown PT"
+    md = "\n".join([
+        f"job: {token}",
+        f"level: {level}",
+        f"status: {status}",
+        f"why: {why}",
+        f"next: {nxt}",
+    ]) + "\n"
+    log_line = f"{ts} {level} {token} {status} - {why} -> {nxt}\n"
+    return token, md, log_line
 
 
 def run(done_log: str, notify_dir: str, reviews_dir: str, cursor_path: str,
@@ -287,51 +412,42 @@ def run(done_log: str, notify_dir: str, reviews_dir: str, cursor_path: str,
         if not line.strip():
             continue
         parsed = parse_line(line)
-        name = parsed["name"] if parsed else ""
         notify_text = None
-        nt_path = os.path.join(notify_dir, f"{name}.md")
-        if name and os.path.exists(nt_path):
-            with open(nt_path, "r") as f:
-                notify_text = f.read()
         review_text = None
-        if parsed and reviews_dir:
-            rp = _review_path(reviews_dir, parsed["name"])
-            if rp:
-                with open(rp, "r") as f:
-                    review_text = f.read()
+        if parsed and _name_ok(parsed["name"]):
+            notify_text = _read_inside(notify_dir, parsed["name"] + ".md")
+            review_text = _read_review(reviews_dir, parsed["name"])
         # Only rows after this one can be a later gate or a later fix.
         # The current row is not evidence that a gate or a fix already ran.
         res = triage(line, notify_text, review_text, lines[i + 1:])
         counts[res["level"]] = counts.get(res["level"], 0) + 1
         entries.append((parsed, res))
 
+    rendered = [_render(parsed, res) for parsed, res in entries]
     if not dry_run:
         os.makedirs(out_dir, exist_ok=True)
-        for parsed, res in entries:
-            job = res["job"] or parsed["name"] if parsed else "unknown"
-            md_path = os.path.join(out_dir, f"{job}.md")
-            md = "\n".join([
-                f"job: {res['job']}",
-                f"level: {res['level']}",
-                f"status: {res['status']}",
-                f"why: {_scrub(res['why'])}",
-                f"next: {res['next']}",
-            ]) + "\n"
-            with open(md_path, "w") as f:
-                f.write(md)
-            ts = _ts_pt(parsed["ts"]) if parsed else "unknown PT"
-            with open(os.path.join(out_dir, "triage.log"), "a") as f:
-                f.write(f"{ts} {res['level']} {res['job']} {res['status']} - "
-                        f"{_scrub(res['why'])} -> {res['next']}\n")
-        with open(os.path.join(out_dir, "counts.json"), "w") as f:
-            f.write(json.dumps(counts) + "\n")
-        with open(cursor_path, "w") as f:
-            f.write(str(new_cursor))
+        log_path = _contained(out_dir, "triage.log", create=True)
+        counts_path = _contained(out_dir, "counts.json", create=True)
+        if log_path is None or counts_path is None:
+            raise OSError("out dir refused triage.log or counts.json")
+        for token, md, log_line in rendered:
+            md_path = _contained(out_dir, token + ".md", create=True)
+            if md_path is None:
+                md_path = _contained(out_dir, "redacted.md", create=True)
+            if md_path is None:
+                raise OSError("out dir refused job file")
+            with open(md_path, "w", encoding="utf-8") as handle:
+                handle.write(md)
+            with open(log_path, "a", encoding="utf-8") as handle:
+                handle.write(log_line)
+        with open(counts_path, "w", encoding="utf-8") as handle:
+            handle.write(json.dumps(counts) + "\n")
+        # Cursor advances only after the out-dir files are written.
+        with open(cursor_path, "w", encoding="utf-8") as handle:
+            handle.write(str(new_cursor))
     else:
-        for parsed, res in entries:
-            ts = _ts_pt(parsed["ts"]) if parsed else "unknown PT"
-            print(f"{ts} {res['level']} {res['job']} {res['status']} - "
-                  f"{_scrub(res['why'])} -> {res['next']}")
+        for _token, _md, log_line in rendered:
+            print(log_line, end="")
         print(json.dumps(counts))
 
     return counts
