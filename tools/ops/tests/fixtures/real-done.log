@@ -1,0 +1,7 @@
+2026-12-01 09:00:00 cc ft-overage-sample /home/vdroners/claude-jobs/ft-overage-sample.log status=ok note=commits:2
+2026-12-01 09:05:00 cursor ft-cursor-plain /home/vdroners/claude-jobs/ft-cursor-plain.log
+2026-12-01 09:10:00 grok ft-sample-hold-ready /home/vdroners/claude-jobs/ft-sample-hold-ready.log status=hold_ready
+2026-12-01 09:15:00 openclaw ft-sample-merged /home/vdroners/claude-jobs/ft-sample-merged.log status=merged
+2026-12-01 09:20:00 paidwb ft-sample-paid /home/vdroners/claude-jobs/ft-sample-paid.log status=escalated_paid
+2026-12-01 09:25:00 alfred ft-sample-digest /home/vdroners/claude-jobs/ft-sample-digest.log status=digest
+2026-12-01 09:30:00 cc ft-sample-lane-nemovl-a4 /home/vdroners/claude-jobs/ft-sample-lane-nemovl-a4.log status=timeout
