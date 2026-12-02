@@ -100,7 +100,7 @@ def classify(row):
         cause = "denied_exec"
     elif has("empty_reply"):
         cause = "empty_reply"
-    elif has("request_too_large", "context_overflow", "context_window") or "413" in note:
+    elif has("request_too_large", "context_overflow", "context_window", "too_large") or "413" in note:
         cause = "request_too_large"
     elif has("rate_limit", "throttled", "provider_wait") or "429" in note:
         cause = "rate_limit"

@@ -43,6 +43,10 @@ class TestClassify(unittest.TestCase):
         for row, cause in cases:
             self.assertEqual(classify(row)["cause"], cause, row)
 
+    def test_too_large_is_request_too_large(self):
+        row = {"outcome": "failed", "reason": "too_large"}
+        self.assertEqual(classify(row)["cause"], "request_too_large")
+
     def test_unknown_kept_and_shape(self):
         res = classify({"outcome": "exploded", "reason": "warp_core_leak"})
         self.assertEqual(res["cause"], "unknown")
