@@ -10,6 +10,7 @@ from collections import defaultdict
 
 # Prefix patterns to strip (builder/attempt affixes)
 _PREFIX_PATTERNS = [
+    r"^(?:(?:claude|cc|ccjob):)?p[12]:",
     r"^grok-",
     r"^cursor-",
     r"^cur-",

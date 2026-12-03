@@ -822,6 +822,13 @@ def _make_item(name, facts, records, config, cache, now, ledger_costs, history=N
         or _builder_id(done.get("tool"))
         or _builder_id(parsed_progress.get("builder"))
     )
+    done_extra = done.get("extra") or {}
+    usage_row = facts.get("claude_usage") or {}
+    profile = None
+    if builder == "cc":
+        raw_profile = slot.get("profile") or record.get("profile") or done_extra.get("profile")
+        if str(raw_profile) in {"1", "2", "p1", "p2"}:
+            profile = "p" + str(raw_profile)[-1]
     rows = parsed_progress.get("rows")
     rows = rows if isinstance(rows, list) else []
     done_status = done.get("status")
@@ -892,7 +899,9 @@ def _make_item(name, facts, records, config, cache, now, ledger_costs, history=N
                             and row.get("state") not in ("done", "verified")), None)
     now_label = nowdoing.now_doing(
         _log_candidates(record, builder, worktree, cache, log_path), checklist_label) if running else None
-    started = _epoch(record.get("started_at")) or _epoch(parsed_progress.get("started")) or _done_epoch(done)
+    started = _epoch(record.get("started_at")) or _epoch(parsed_progress.get("started"))
+    if started is None:
+        started = slot.get("started_at") if running else _done_epoch(done)
     ended = _epoch(record.get("ended_at")) or (_done_epoch(done) if not running and not queued else None)
     position = facts.get("queue_position")
     remaining_rows = sum(not row["done"] for row in pct_rows) if pct_rows else None
@@ -930,7 +939,8 @@ def _make_item(name, facts, records, config, cache, now, ledger_costs, history=N
     item = {
         "id": cost_rollup.item_id(name), "builder": builder,
         "builder_label": donelog.BUILDER_LABELS.get(builder, builder) if builder else None,
-        "model": record.get("model") or queue_row.get("model"),
+        "model": record.get("model") or queue_row.get("model") or done_extra.get("model") or usage_row.get("model"),
+        "profile": profile,
         "provider": record.get("provider") or queue_row.get("provider"), "branch": branch, "stage": stage_info["stage"],
         "problem": stage_info.get("problem"),
         "reason": _scrub_text(_reason_text(done.get("reason")) or _reason_text(record.get("reason")) or _reason_text(stage_info.get("detail"))),
@@ -1097,6 +1107,7 @@ def _csv_costs(path):
                     continue
                 rows.append({"item": fields[1].strip(), "builder": "claude", "kind": "build",
                              "ended": fields[0], "cost_kind": "estimate",
+                             "model": fields[2].strip() or None if len(fields) > 2 else None,
                              "cost_usd": _usd(fields[7]) if len(fields) > 7 else None})
             return rows
     except (OSError, csv.Error):
@@ -1149,10 +1160,8 @@ def _cost_rows(records, csv_rows):
     return rows
 
 
-def _ledger(config, cache, now, records):
-    path = config.jobs_dir / "usage.csv"
-    csv_rows = cache.get(path, _csv_costs) if not _blocked(path) else None
-    rows = _cost_rows(records, csv_rows or [])
+def _ledger(now, records, csv_rows):
+    rows = _cost_rows(records, csv_rows)
     costs = cost_rollup.rollup(rows)
     today = datetime.fromtimestamp(now, PT).date()
     week_start = today.toordinal() - today.weekday()
@@ -1689,17 +1698,26 @@ def collect_board(config=None, now=None):
         name = _job_name(record)
         if name:
             facts.setdefault(name, {}).setdefault("records", []).append(record)
-    costs, ledger_summary = _ledger(config, cache, now, cost_records)
+    usage_path = config.jobs_dir / "usage.csv"
+    usage_rows = (cache.get(usage_path, _csv_costs) or []) if not _blocked(usage_path) else []
+    costs, ledger_summary = _ledger(now, cost_records, usage_rows)
+    claude_usage = {}
+    for row in sorted(usage_rows, key=lambda entry: _ledger_stamp(entry) or 0):
+        if row.get("model"):
+            claude_usage[cost_rollup.item_id(row["item"])] = row
     history = _eta_history(config, cache, now)
     acks = _read_acks(config)
     grouped = {}
     for name, fact in facts.items():
-        grouped.setdefault(cost_rollup.item_id(name), []).append((name, fact))
+        item_id = cost_rollup.item_id(name)
+        if not re.fullmatch(r"ccjob-p[12]-overage(?:-.*)?", item_id):
+            grouped.setdefault(item_id, []).append((name, fact))
     items = []
     for group in grouped.values():
         name, fact = max(group, key=lambda pair: (bool(pair[1].get("running")), bool(pair[1].get("queue_state")),
                                                   _done_epoch(pair[1].get("done")) or 0))
         group_records = [rec for _, entry in group for rec in entry.get("records", [])]
+        fact["claude_usage"] = claude_usage.get(cost_rollup.item_id(name))
         item = _make_item(name, fact, group_records, config, cache, now, costs, history)
         if item["_active"] or item["problem"] or item["_ended"] is None or item["_ended"] >= now - DAY_S:
             item.pop("_ended", None)

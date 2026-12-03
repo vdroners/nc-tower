@@ -365,6 +365,11 @@ class TestWorkboardBF1Fixes(unittest.TestCase):
         malformed["reviews"] = -1
         self.assertEqual(sanitize_workboard({"schema": 1, "slots": malformed})["slots"], {})
 
+    def test_item_profile_accepts_only_known_claude_profiles(self):
+        items = [{"profile": "p2"}, {"profile": None}, {"profile": "unexpected"}]
+        self.assertEqual(sanitize_workboard({"schema": 1, "items": items})["items"],
+                         [{"profile": "p2"}, {"profile": None}, {}])
+
     def test_slots_used_bool_dropped(self):
         payload = {
             "schema": 1,

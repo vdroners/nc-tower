@@ -142,14 +142,23 @@ def read_slots(jobs_dir: str, alive: Callable[[Optional[int]], bool] = pid_alive
             is_alive = False
 
         # Read .name file
-        name_file = path / f'.lock.s{slot}.name' if slot > 1 else path / '.lock.name'
+        name_file = lock_file.with_name(name + '.name')
         builder, job = _parse_name_file(name_file)
+        profile = None
+        if builder in {"claude", "cc", "ccjob"} and job:
+            prefix, separator, item = job.partition(":")
+            if prefix in {"p1", "p2"} and separator and item:
+                profile, job = prefix, item
+        try:
+            started_at = lock_file.stat().st_mtime
+        except OSError:
+            started_at = None
         # Cap job at 200 chars
         if job and len(job) > 200:
             job = job[:200]
 
         # Read .dir file
-        dir_file = path / f'.lock.s{slot}.dir' if slot > 1 else path / '.lock.dir'
+        dir_file = lock_file.with_name(name + '.dir')
         worktree = _read_worktree(dir_file)
 
         orphaned = pid is not None and not is_alive
@@ -159,6 +168,8 @@ def read_slots(jobs_dir: str, alive: Callable[[Optional[int]], bool] = pid_alive
             'pid': pid,
             'builder': builder,
             'job': job,
+            'profile': profile,
+            'started_at': started_at,
             'worktree': worktree,
             'alive': is_alive,
             'orphaned': orphaned,

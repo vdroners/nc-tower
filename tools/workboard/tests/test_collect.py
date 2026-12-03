@@ -388,6 +388,23 @@ class CollectorTest(unittest.TestCase):
         (freetier / "queue.json").write_text('{"paused": true}')
         self.assertIs(collect.collect_board(self.config(), now=self.now)["freetier"]["paused"], True)
 
+    def test_claude_profile_lock_and_usage_model(self):
+        lock = self.jobs / ".lock.s2"
+        lock.write_text("22")
+        os.utime(lock, (self.now - 90, self.now - 90))
+        (self.jobs / ".lock.s2.name").write_text("claude:p2:mdu-s2")
+        (self.jobs / ".lock.s1").write_text("11")
+        (self.jobs / ".lock.s1.name").write_text("claude:p1:ccjob-p1-overage")
+        (self.jobs / "usage.csv").write_text(
+            "2026-11-30 14:52:00,mdu-s2,sonnet,2,1,2,0,0.05,ok\n"
+            "2026-11-30 14:53:00,mdu-s2,opus,2,1,2,0,0.05,ok\n")
+        with mock.patch.object(collect.locks, "pid_alive", return_value=True):
+            board = collect.collect_board(self.config(), now=self.now)
+        self.assertEqual([item["id"] for item in board["items"]], ["mdu-s2"])
+        item = board["items"][0]
+        self.assertEqual((item["builder"], item["profile"], item["model"]), ("cc", "p2", "opus"))
+        self.assertEqual(item["started_at"], collect._iso(self.now - 90))
+
     def test_bad_fixtures_do_not_abort(self):
         (self.jobs / "done.log").write_text("not a done row\n")
         (self.jobs / "queue.json").write_text("[]")

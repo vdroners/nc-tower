@@ -468,6 +468,8 @@ def _sanitize_item(obj: dict[str, Any]) -> dict[str, Any]:
             v = _sanitize_nullable_str(obj[key], key)
             if v is not _DROP:
                 out[key] = v
+    if "profile" in obj and obj["profile"] in (None, "p1", "p2"):
+        out["profile"] = obj["profile"]
     # percent: nullable num
     if "percent" in obj:
         v = _sanitize_nullable_num(obj["percent"])
