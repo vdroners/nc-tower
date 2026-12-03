@@ -4,7 +4,7 @@ Builder: Codex | Model: gpt-6.2-sol | Effort: medium | Family: GPT | Cost: unava
 
 - [x] 1. Run long Ops actions as detached jobs with durable status | done | commit 6467aa733d5f6db1c679034b4c8ba5a692cdd024
 - [x] 2. Fail-first tests with real Vue mount, implementation, and commit by path | done | commit 6467aa733d5f6db1c679034b4c8ba5a692cdd024
-- [x] 3. Integrate local main, re-run specs, scan with gitleaks, and verify a clean worktree | done | main 8d937f3e06344cea905abd25d5c6c3ceb12e1c20 already an ancestor
+- [x] 3. Integrate local main, re-run specs, scan with gitleaks, and verify a clean worktree | done | main `43bd5c137fdd9740e20cd8597202e4c31d2b5a92` merged | sidecar 4 passed, targeted Vitest 4 passed in 1 file, related Vitest 160 passed in 13 files
 
 Test counts before commit: Tower Vitest 240 passed in 16 files, including 4 jsdom mounts at 1280 and 1024 px. Sidecar unittest 167 passed, including 4 detached-job tests. Tower has no PHPUnit config or vendor runner. The host PHP shim uses Docker exec, so PHP verification is limited to inspection of the three proxy timeout changes.
 
@@ -109,3 +109,10 @@ FAILED (failures=6, errors=1)
 - `fasttest` and `fasttest --full` exited 1 because the helper requires an NC GCS checkout. The direct Tower suites matched the prior Tower counts: 240 Vitest tests across 16 files and 167 sidecar tests passed.
 - `cmp.sh` on the Tower verification summary reported 16 passed files, `EXIT=0`, and an empty new-failures list. Its NC GCS baseline is for a different repository.
 - Known traps: 30 applies. This entry records full suite counts, and `cmp` confirmed the repository and home copies match.
+
+## Round 2 merge verification
+
+- Local main merged without conflicts. The Ops long-jobs and container-output specs both passed.
+- Sidecar `test_ops_jobs.py`: 4 passed. Targeted `opsLongJobs.spec.js`: 4 passed in 1 file. Vitest related run: 160 passed in 13 files.
+- ESLint's default invocation exited 2 because the repository has no ESLint configuration. With the installed Nextcloud preset, the nine application files reported 82 errors and 437 warnings, all present in the merge parents. The four documentation harness scripts reported 14 errors and are identical to local main.
+- The round 2 job log records the merge commit and the final ancestry and gitleaks checks.
