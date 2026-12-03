@@ -19,6 +19,7 @@ class TestClassify(unittest.TestCase):
     def test_realistic_rows(self):
         cases = [
             ({"outcome": "failed", "reason": "empty_reply"}, "empty_reply"),
+            ({"outcome": "context_overflow", "reason": "context_overflow"}, "request_too_large"),
             ({"outcome": "failed", "reason": "context_overflow"}, "request_too_large"),
             ({"outcome": "failed", "reason": "too_large", "note": "HTTP 413 while uploading"}, "request_too_large"),
             ({"outcome": "GATE_FAILED", "reason": "aborted_denied_execs"}, "denied_exec"),
