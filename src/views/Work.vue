@@ -1,5 +1,11 @@
 <template>
 	<div class="nc-tower-work" :class="{ 'nc-tower-work--phone': phone }">
+		<ul v-if="commandsToCheck.length" aria-label="Accepted commands awaiting status">
+			<li v-for="command in commandsToCheck" :key="command.scopeId" :data-command-id="command.commandId">
+				{{ command.verb.replace(/_/g, ' ') }} ({{ command.itemId }}) · {{ command.text }}
+				<button type="button" :disabled="pending[command.scopeId]" @click="checkCommand(command)">Check status</button>
+			</li>
+		</ul>
 		<NcNoteCard v-if="error" type="error">{{ error }}</NcNoteCard>
 		<NcLoadingIcon v-else-if="loading" :size="32" />
 		<template v-else>
@@ -215,6 +221,7 @@ import {
 	GRADE_SCALE,
 	builderIdOf,
 	canStopStage,
+	commandStatus,
 	deployPhrase,
 	deployVersion,
 	formatOutcome,
@@ -663,6 +670,10 @@ export default {
 		}
 	},
 	computed: {
+		commandsToCheck() {
+			return Object.values(this.outcomes).filter((line) => this.awaitingResult(line.scopeId)
+				&& (line.state !== 'requested' || !this.pending[line.scopeId]))
+		},
 		header() {
 			return headerInfo(this.board, Date.now())
 		},
@@ -989,7 +1000,15 @@ export default {
 		 * @return {boolean}
 		 */
 		isPending(scopeId) {
-			return this.pending[scopeId] === true
+			return this.pending[scopeId] === true || this.awaitingResult(scopeId)
+		},
+		/**
+		 * @param {string} scopeId
+		 * @return {boolean}
+		 */
+		awaitingResult(scopeId) {
+			const line = this.outcomes[scopeId]
+			return Boolean(line && line.commandId && line.state !== 'done' && line.state !== 'refused')
 		},
 		/**
 		 * @param {string} id item, ask, or queue id
@@ -1440,18 +1459,52 @@ export default {
 			return {}
 		},
 		/**
-		 * @param {string} scopeId
-		 * @param {string} itemId
+		 * @param {object} spec
 		 * @param {{state: string, text: string}} formatted
+		 * @param {string} [commandId]
+		 * @return {object}
 		 */
-		record(scopeId, itemId, formatted, bucket) {
-			this.$set(this.outcomes, scopeId, {
-				scopeId,
-				itemId,
-				bucket: bucket || 'item',
-				state: formatted.state,
-				text: formatted.text,
-			})
+		record(spec, formatted, commandId = '') {
+			const { scopeId, itemId, verb, bucket = 'item' } = spec
+			const line = { scopeId, itemId, verb, bucket, commandId, ...formatted }
+			this.$set(this.outcomes, scopeId, line)
+			return line
+		},
+		/**
+		 * @param {object} command
+		 * @param {object} status
+		 */
+		recordCommandStatus(command, status) {
+			if (!this._isDestroyed && this.outcomes[command.scopeId] === command) {
+				this.record(command, formatOutcome(status, command.verb), command.commandId)
+			}
+		},
+		/**
+		 * @param {object} spec
+		 * @param {string} commandId
+		 * @return {Promise<void>}
+		 */
+		async trackCommand(spec, commandId) {
+			const command = this.record(spec, { state: 'requested', text: 'requested' }, commandId)
+			this.recordCommandStatus(command, await pollCommand(commandId))
+		},
+		/**
+		 * @param {object} command
+		 * @return {Promise<void>}
+		 */
+		async checkCommand(command) {
+			const { scopeId, commandId } = command
+			if (this.pending[scopeId] || this.outcomes[scopeId] !== command || !this.awaitingResult(scopeId)) {
+				return
+			}
+			this.$set(this.pending, scopeId, true)
+			try {
+				this.recordCommandStatus(command, await commandStatus(commandId))
+			} finally {
+				if (!this._isDestroyed) {
+					this.$delete(this.pending, scopeId)
+				}
+			}
 		},
 		/**
 		 * @param {object} spec
@@ -1464,13 +1517,14 @@ export default {
 			this.$set(this.pending, spec.scopeId, true)
 			try {
 				const sent = await requestCommand(spec)
-				if (!sent.id) {
-					this.record(spec.scopeId, spec.itemId, formatOutcome(sent, spec.verb), spec.bucket)
+				if (this._isDestroyed) {
 					return
 				}
-				this.record(spec.scopeId, spec.itemId, { state: 'requested', text: 'requested' }, spec.bucket)
-				const status = await pollCommand(sent.id)
-				this.record(spec.scopeId, spec.itemId, formatOutcome(status, spec.verb), spec.bucket)
+				if (!sent.id) {
+					this.record(spec, formatOutcome(sent, spec.verb))
+					return
+				}
+				await this.trackCommand(spec, sent.id)
 			} finally {
 				if (!this._isDestroyed) {
 					this.$delete(this.pending, spec.scopeId)
@@ -1486,9 +1540,7 @@ export default {
 				return
 			}
 			const scopeId = dialog.scopeId
-			const itemId = dialog.itemId
 			const verb = dialog.verb
-			const bucket = dialog.bucket || 'item'
 			this.$set(this.pending, scopeId, true)
 			let confirmText = typeof dialog.message === 'string' ? dialog.message : ''
 			let reason
@@ -1513,22 +1565,21 @@ export default {
 					note,
 					idempotencyKey: dialog.idempotencyKey,
 				})
+				if (this._isDestroyed) {
+					return
+				}
 				if (!sent.id) {
 					const formatted = formatOutcome(sent, verb)
-					this.record(scopeId, itemId, formatted, bucket)
-					if (this.dialog && this.dialog.scopeId === scopeId) {
-						this.$set(this.dialog, 'error', formatted.text)
+					this.record(dialog, formatted)
+					if (this.dialog === dialog) {
+						this.$set(dialog, 'error', formatted.text)
 					}
 					return
 				}
-				this.record(scopeId, itemId, { state: 'requested', text: 'requested' }, bucket)
-				if (this.dialog && this.dialog.scopeId === scopeId) {
+				if (this.dialog === dialog) {
 					this.dialog = null
 				}
-				const status = await pollCommand(sent.id)
-				if (!this._isDestroyed) {
-					this.record(scopeId, itemId, formatOutcome(status, verb), bucket)
-				}
+				await this.trackCommand(dialog, sent.id)
 			} finally {
 				if (!this._isDestroyed) {
 					this.$delete(this.pending, scopeId)
