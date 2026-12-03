@@ -647,14 +647,13 @@ def _digest(digest):
     if not isinstance(digest, dict):
         return None
     line = digest.get("line")
-    if not isinstance(line, str):
-        return None
-    clean_line = _public(line)
-    if not clean_line:
-        return None
+    clean_line = _public(line) if isinstance(line, str) else None
     at = digest.get("at")
     clean_at = _public(at) if isinstance(at, str) else ""
-    return {"at": clean_at or "", "line": clean_line}
+    if not clean_at and not clean_line:
+        return None
+    return {"at": clean_at or "", "line": clean_line or None}
+
 
 
 def _lane_defs(lanes_cfg):

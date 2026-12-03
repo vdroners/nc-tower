@@ -690,12 +690,14 @@ def _sanitize_freetier_ref(obj: dict[str, Any]) -> dict[str, Any]:
 
 def _sanitize_freetier_digest(obj: dict[str, Any]) -> dict[str, Any]:
     out: dict[str, Any] = {}
-    # at, line: str
-    for key in ("at", "line"):
-        if key in obj:
-            v = _sanitize_str(obj[key], key)
-            if v is not None:
-                out[key] = v
+    if "at" in obj:
+        at = _sanitize_str(obj["at"], "at")
+        if at is not None:
+            out["at"] = at
+    if "line" in obj:
+        line = _sanitize_nullable_str(obj["line"], "line")
+        if line is not _DROP:
+            out["line"] = line
     return out
 
 
@@ -752,6 +754,34 @@ def _sanitize_freetier(obj: dict[str, Any]) -> dict[str, Any]:
             for item in obj["holds"][:500]
             if isinstance(item, dict)
         ]
+    if isinstance(obj.get("daemon"), dict):
+        daemon = obj["daemon"]
+        out["daemon"] = {}
+        for key in ("alive", "pid_alive"):
+            if key in daemon:
+                value = _sanitize_nullable_bool(daemon[key])
+                if value is not _DROP:
+                    out["daemon"][key] = value
+        if "since" in daemon:
+            since = _sanitize_nullable_str(daemon["since"], "since")
+            if since is not _DROP:
+                out["daemon"]["since"] = since
+    if isinstance(obj.get("jobtools"), dict):
+        out["jobtools"] = {}
+        for key in ("wakegate", "pregate", "poll_precheck"):
+            tool = obj["jobtools"].get(key)
+            if not isinstance(tool, dict):
+                continue
+            clean = {}
+            if "present" in tool:
+                present = _sanitize_nullable_bool(tool["present"])
+                if present is not _DROP:
+                    clean["present"] = present
+            if "age_s" in tool:
+                age = _sanitize_nullable_int(tool["age_s"])
+                if age is None or (age is not _DROP and age >= 0):
+                    clean["age_s"] = age
+            out["jobtools"][key] = clean
     # digest: {at, line} or null; other types dropped
     if "digest" in obj:
         digest = obj["digest"]

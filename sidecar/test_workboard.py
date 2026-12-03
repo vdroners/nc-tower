@@ -382,6 +382,20 @@ class TestWorkboardBF1Fixes(unittest.TestCase):
                                  "verdict": "PASS", "review_age_s": 6})
         self.assertEqual(malformed, {"tokens": {}})
 
+    def test_freetier_daemon_and_jobtool_status_allowlist(self):
+        data = {"digest": {"at": "recent", "line": None},
+                "daemon": {"alive": None, "pid_alive": False, "since": "ghp_FAKE123456789ABCDE", "pid": 1},
+                "jobtools": {"wakegate": {"present": True, "age_s": 0, "path": "private"},
+                             "pregate": {"present": False, "age_s": None},
+                             "poll_precheck": {"present": 1, "age_s": -1},
+                             "unknown": {"present": True, "age_s": 1}}}
+        ft = sanitize_workboard({"schema": 1, "freetier": data})["freetier"]
+        self.assertEqual(ft, {"digest": {"at": "recent", "line": None},
+                              "daemon": {"alive": None, "pid_alive": False, "since": "[MASKED]"},
+                              "jobtools": {"wakegate": {"present": True, "age_s": 0},
+                                           "pregate": {"present": False, "age_s": None},
+                                           "poll_precheck": {}}})
+
     def test_slots_used_bool_dropped(self):
         payload = {
             "schema": 1,

@@ -13,6 +13,7 @@ import json
 import math
 import os
 import re
+import stat
 import subprocess
 import sys
 import tempfile
@@ -1445,7 +1446,7 @@ def _file_stamp(path):
         return None
 
 
-def _needs_sarge(config, cache, claude, pools, slots, stopped_at):
+def _needs_sarge(config, cache, claude, pools, slots, stopped_at, daemon):
     rows = []
 
     def add(id_, severity, text, since):
@@ -1475,11 +1476,8 @@ def _needs_sarge(config, cache, claude, pools, slots, stopped_at):
             path = config.jobs_dir / (".lock" if number == 1 else f".lock.s{number}")
             add(f"orphaned-slot-{number}", "error", f"Builder slot {number} has an orphaned lock.", _file_stamp(path))
 
-    daemon = config.home / "claw" / "freetier" / "daemon.pid"
-    if _freetier_allowed(daemon):
-        pid = queuestate.parse_lock_pid(_tail_text(daemon, cache))
-        if pid is not None and not locks.pid_alive(pid):
-            add("ftq-daemon-dead", "error", "The free-tier queue daemon is down.", _file_stamp(daemon))
+    if daemon["pid_alive"] is False:
+        add("ftq-daemon-dead", "error", "The free-tier queue daemon is down.", daemon["since"])
     if stopped_at:
         add("fu-queue-stopped", "warn", "The FU queue is stopped.", stopped_at)
 
@@ -1507,7 +1505,7 @@ def _freetier_allowed(path):
         return False
     try:
         resolved = path.resolve()
-    except OSError:
+    except (OSError, RuntimeError):
         return False
     if _blocked(resolved) or any(part in _FT_FORBIDDEN for part in resolved.parts):
         return False
@@ -1526,7 +1524,10 @@ def _freetier_paths(config):
         "lane_day": state / "lane-day.json",
         "grades": config.jobs_dir / "freetier-grades.csv",
         "catalog": state / "catalog.json",
-        "digests": config.jobs_dir / "freetier" / "digests",
+        "digest_state": state / "digest.json",
+        "daemon": claw / "daemon.pid",
+        "digests": config.jobs_dir / "digests",
+        "legacy_digests": config.jobs_dir / "freetier" / "digests",
     }
 
 
@@ -1575,34 +1576,27 @@ def _load_grades(path, cache):
     return value if isinstance(value, list) else []
 
 
-def _newest_digest(directory):
+def _newest_digest(directory, pattern):
     directory = Path(directory)
     if not _freetier_allowed(directory) or not directory.is_dir():
         return None
-    newest = None
-    newest_key = None
+    candidates = []
     try:
-        candidates = list(directory.glob("digest-*.md"))
+        for path in directory.glob(pattern):
+            if path.is_symlink() or not _freetier_allowed(path) or not path.is_file():
+                continue
+            stamp = _log_mtime(str(path))
+            if stamp is not None:
+                candidates.append((stamp, path))
     except OSError:
-        return None
-    for path in candidates:
-        if not path.is_file() or path.suffix != ".md" or not path.name.startswith("digest-"):
-            continue
-        if not _freetier_allowed(path):
-            continue
-        try:
-            key = (path.stat().st_mtime, path.name)
-        except OSError:
-            continue
-        if newest_key is None or key > newest_key:
-            newest_key = key
-            newest = path
-    return newest
+        pass
+    return max(candidates, default=(None, None))[1]
+
 
 
 def _read_digest_tail(path):
     """Tail of the digest file. Callers keep one summary line and drop the rest."""
-    if not _freetier_allowed(path):
+    if not _freetier_allowed(path) or not path.is_file():
         return ""
     try:
         with path.open("rb") as handle:
@@ -1712,26 +1706,62 @@ def _summary_from_done(records, path):
     return " ".join(parts), stamp
 
 
-def _digest_input(config, done_records):
-    """Newest digest summary: the Sarge one-line, else a status=digest summary."""
-    path = _newest_digest(_freetier_paths(config)["digests"])
+def _digest_input(paths, cache, done_records):
+    """Use the newest report or daemon digest state by modification time."""
+    report = _newest_digest(paths["digests"], "*.md")
+    legacy_report = _newest_digest(paths["legacy_digests"], "digest-*.md")
+    candidates = [(stamp, path) for path in (report, legacy_report) if path is not None
+                  if (stamp := _log_mtime(str(path))) is not None]
+    report_mtime, path = max(candidates, default=(None, None))
+
+    state_path = paths["digest_state"]
+    state = _load_ft_json(state_path, cache)
+    if state is not None:
+        mtime = _log_mtime(str(state_path))
+        if mtime is not None and (report_mtime is None or mtime > report_mtime):
+            stamp = _epoch(state.get("at") or state.get("last"))
+            line = state.get("line") or state.get("summary")
+            return {"at": _usage_iso(stamp) or _iso(mtime),
+                    "line": line.strip() if isinstance(line, str) and line.strip() else None}
+
     if path is None:
         return None
     text = _read_digest_tail(path)
     line = _one_line_for_sarge(text) or _status_digest_summary(text)
-    at = _digest_stamp(path)
+    at = _digest_stamp(path) or _iso(report_mtime)
     if line is None:
-        summary, stamp = _summary_from_done(done_records, path)
-        if summary:
-            line = summary
-            if stamp:
-                at = stamp
-    if not isinstance(line, str) or not line.strip():
-        return None
-    return {"at": at or "", "line": line.strip()}
+        line, stamp = _summary_from_done(done_records, path)
+        at = stamp or at
+    return {"at": at, "line": line.strip() if isinstance(line, str) and line.strip() else None}
 
 
-def _attach_freetier(board, config, cache, now, done_records):
+def _freetier_daemon(path, cache):
+    pid = queuestate.parse_lock_pid(_tail_text(path, cache)) if _freetier_allowed(path) and path.is_file() else None
+    pid_alive = locks.pid_alive(pid) if pid is not None and pid <= 2**31 - 1 else None
+    return {"alive": pid_alive, "pid_alive": pid_alive,
+            "since": _file_stamp(path) if pid_alive is not None else None}
+
+
+def _jobtools(home, now):
+    tools = {}
+    for name in ("wakegate", "pregate", "poll_precheck"):
+        path = home / ".local" / "bin" / (name + ".py")
+        present, age = None, None
+        if _freetier_allowed(path):
+            try:
+                info = path.stat()
+                present = stat.S_ISREG(info.st_mode)
+                if present and info.st_mtime <= now:
+                    age = int(now - info.st_mtime)
+            except FileNotFoundError:
+                present = False
+            except OSError:
+                pass
+        tools[name] = {"present": present, "age_s": age}
+    return tools
+
+
+def _attach_freetier(board, config, paths, cache, now, done_records, daemon):
     """Add board['freetier']. A failure here leaves the key off and collect continues.
 
     Files that are missing become empty defaults so the key is still written.
@@ -1740,7 +1770,6 @@ def _attach_freetier(board, config, cache, now, done_records):
     try:
         import tools.workboard.freetier as freetier
 
-        paths = _freetier_paths(config)
         lanes = _load_ft_json(paths["lanes"], cache)
         queue = _load_ft_json(paths["queue"], cache)
         cooldown = _load_ft_json(paths["cooldown"], cache)
@@ -1755,7 +1784,7 @@ def _attach_freetier(board, config, cache, now, done_records):
             lane_day if isinstance(lane_day, dict) else None,
             _load_grades(paths["grades"], cache),
             catalog if isinstance(catalog, dict) else {},
-            _digest_input(config, done_records),
+            _digest_input(paths, cache, done_records),
             now=now,
             paid_slots=board["slots"]["paid_slots_used"],
             paid_max=board["slots"]["builders_max"],
@@ -1765,6 +1794,8 @@ def _attach_freetier(board, config, cache, now, done_records):
             if queue is not None and isinstance(queue.get("jobs"), list):
                 queue_lanes = freetier.running_lane_count(queue)
                 board["slots"]["free_lanes_running"] = max(board["slots"]["free_lanes_running"], queue_lanes)
+            payload["daemon"] = daemon
+            payload["jobtools"] = _jobtools(config.home, now)
             board["freetier"] = payload
     except Exception as exc:
         print("workboard-collect: freetier skipped (%s)" % type(exc).__name__, file=sys.stderr)
@@ -1864,14 +1895,16 @@ def collect_board(config=None, now=None):
     claude = _usage(config, cache, now)
     pools = _pool_summaries(config, cache, now)
     providers = _provider_summaries(config, cache, now, records, done_records, claude, pools)
+    ft_paths = _freetier_paths(config)
+    daemon = _freetier_daemon(ft_paths["daemon"], cache)
     needs = _needs_sarge(config, cache, claude, pools, slots,
-                         stopped_at if queue_state["state"] == "paused" else None)
+                         stopped_at if queue_state["state"] == "paused" else None, daemon)
     board = {"schema": 1, "generated_at": _iso(now), "collector": VERSION,
              "claude": claude,
              "slots": locks.slot_summary(slots, claw_jobs, config.max_slots),
              "queues": queues, "pools": pools, "items": items, "providers": providers,
              "needs_sarge": needs, "ledger": ledger_summary}
-    _attach_freetier(board, config, cache, now, done_records)
+    _attach_freetier(board, config, ft_paths, cache, now, done_records, daemon)
     cache.save()
     return sanitize_workboard(board)
 

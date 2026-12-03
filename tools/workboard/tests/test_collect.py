@@ -978,6 +978,45 @@ class CollectorTest(unittest.TestCase):
         self.assertEqual(board["freetier"]["digest"]["line"], "merged=1 built=2 failed=0")
         self.assertNotIn("RAW-JOB-LOG", json.dumps(board["freetier"]))
 
+    def test_freetier_digest_daemon_and_jobtools_from_live_file_fixtures(self):
+        claw, state, _ = self._freetier_tree()
+        reports = self.jobs / "digests"
+        reports.mkdir()
+        report = reports / "digest-20261130-1450.md"
+        report.write_text("## One-line for Sarge\nMarkdown summary\n")
+        os.utime(report, (self.now - 300, self.now - 300))
+        digest = state / "digest.json"
+        digest.write_text(json.dumps({"last": self.now - 240, "line": "State summary Bearer ghp_FAKE123456789ABCDE"}))
+        os.utime(digest, (self.now - 240, self.now - 240))
+        daemon = claw / "daemon.pid"
+        daemon.write_text("123\n")
+        os.utime(daemon, (self.now - 900, self.now - 900))
+        jobtools = self.home / ".local/bin"
+        jobtools.mkdir(parents=True)
+        (jobtools / "wakegate.py").touch()
+        os.utime(jobtools / "wakegate.py", (self.now - 120, self.now - 120))
+        (jobtools / "pregate.py").touch()
+        os.utime(jobtools / "pregate.py", (self.now - 180, self.now - 180))
+        with mock.patch.object(collect.locks, "pid_alive", side_effect=lambda pid: pid == 123):
+            ft = collect.collect_board(self.config(), now=self.now)["freetier"]
+        self.assertEqual(ft["digest"]["at"], collect._iso(self.now - 240))
+        self.assertIn("State summary", ft["digest"]["line"])
+        self.assertNotIn("FAKE123456789ABCDE", ft["digest"]["line"])
+        self.assertEqual(ft["daemon"], {"alive": True, "pid_alive": True, "since": collect._iso(self.now - 900)})
+        self.assertEqual(ft["jobtools"], {"wakegate": {"present": True, "age_s": 120},
+                                          "pregate": {"present": True, "age_s": 180},
+                                          "poll_precheck": {"present": False, "age_s": None}})
+        os.utime(report, (self.now - 60, self.now - 60))
+        ft = collect.collect_board(self.config(), now=self.now)["freetier"]
+        self.assertEqual(ft["digest"]["line"], "Markdown summary")
+        self.assertIs(ft["daemon"]["pid_alive"], False)
+        daemon.unlink()
+        digest.write_text(json.dumps({"last": self.now}))
+        os.utime(digest, (self.now, self.now))
+        ft = collect.collect_board(self.config(), now=self.now)["freetier"]
+        self.assertEqual(ft["digest"], {"at": collect._iso(self.now), "line": None})
+        self.assertEqual(ft["daemon"], {"alive": None, "pid_alive": None, "since": None})
+
     def test_freetier_call_error_omits_key(self):
         self.fixture()
         with mock.patch("tools.workboard.freetier.build_freetier", side_effect=RuntimeError("boom")), \
