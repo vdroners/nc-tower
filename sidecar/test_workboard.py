@@ -65,6 +65,21 @@ class TestWorkboard(unittest.TestCase):
         self.assertNotIn(secret, json.dumps(board))
         self.assertEqual(board["profiles"]["p2"], {"overage": False})
 
+    def test_pool_allowlist(self):
+        secret = "sk-ant-api03-" + "a" * 48
+        pools = sanitize_workboard({"pools": [
+            {"id": "cursor-pool", "pct": float("nan"), "resets": secret, "stale": True, "raw": secret},
+            {"id": "composer-trial", "count": False, "limit": 5},
+            {"id": "grok-paid-wait", "reason": secret, "since": 5},
+            {"id": secret},
+        ]})["pools"]
+        cursor, trial, grok = pools
+        self.assertEqual(set(cursor), {"id", "pct", "resets", "stale"})
+        self.assertIsNone(cursor["pct"])
+        self.assertEqual(trial, {"id": "composer-trial", "count": None, "limit": 5})
+        self.assertIsNone(grok["since"])
+        self.assertNotIn(secret, json.dumps(pools))
+
     def test_unknown_keys_and_sanitization(self):
         payload = {
             "schema": 1,

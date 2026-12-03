@@ -257,7 +257,7 @@ def _done_epoch(record):
         return None
 
 
-def _read_json(path, cache, tail=False):
+def _read_json(path, cache, tail=False, max_bytes=TAIL_BYTES):
     path = Path(path)
     if _blocked(path):
         return None
@@ -273,8 +273,8 @@ def _read_json(path, cache, tail=False):
                     if size > TAIL_BYTES:
                         data = data.partition(b"\n")[2]
                 else:
-                    data = handle.read(TAIL_BYTES + 1)
-                    if len(data) > TAIL_BYTES:
+                    data = handle.read(max_bytes + 1)
+                    if len(data) > max_bytes:
                         return None
             value = json.loads(data.decode("utf-8", errors="replace"))
             return value if isinstance(value, (dict, list)) else None
@@ -362,21 +362,29 @@ def _queue_rows_payload(rows, waiting):
     return started + waiting_out
 
 
+def _launcher_queue_state(row):
+    state = row.get("state") or row.get("status") or "queued"
+    return "STARTED" if str(state).lower() in ("launched", "started") else state
+
+
 def _manifests(config, cache):
     paths = sorted(config.jobs_dir.glob("queue/*.state.json"))
-    paths += [config.jobs_dir / "queue.json", config.ops_root / "queue.json"]
+    launcher = config.jobs_dir / "queue" / "queue.json"
+    paths += [launcher, config.jobs_dir / "queue.json", config.ops_root / "queue.json"]
     for path in paths:
         if not path.is_file():
             continue
-        data = _read_json(path, cache)
+        data = _read_json(path, cache, max_bytes=(2 * 1024 * 1024 if path == launcher else TAIL_BYTES))
         rows = data.get("rows", data.get("jobs", [])) if isinstance(data, dict) else data
         if not isinstance(rows, list):
             continue
         rows = [row for row in rows if isinstance(row, dict)]
+        if path == launcher:
+            rows = [dict(row, id=_job_name(row), state=_launcher_queue_state(row)) for row in rows]
         queue_id = str(data.get("id") or path.name.removesuffix(".state.json").removesuffix(".json")) if isinstance(data, dict) else path.stem
         started = {_job_name(row) for row in rows if str(row.get("state", "")).upper() == "STARTED"}
         waiting = [row for row in queuestate.waiting_rows(rows, started)
-                   if str(row.get("state", "queued")).lower() in ("queued", "held", "")]
+                   if str(row.get("state", "queued")).lower() in ("queued", "held", "paid_wait", "")]
         lock_path = config.jobs_dir / ".fu-queue.lock"
         stop_path = config.jobs_dir / ".fu-queue.stop"
         try:
@@ -394,6 +402,29 @@ def _manifests(config, cache):
             "rows": _queue_rows_payload(rows, waiting),
             "first": _queue_first(waiting),
         }
+
+
+def _pool_summaries(config, cache, now):
+    directory = config.jobs_dir / "queue"
+    pools = []
+    cursor = _read_json(directory / "cursor-pool.json", cache)
+    if isinstance(cursor, dict):
+        stamp = _epoch(cursor.get("as_of_epoch")) or _pt_epoch(cursor.get("as_of"))
+        pct = cursor.get("pct")
+        known = isinstance(pct, (int, float)) and not isinstance(pct, bool) and 0 <= pct <= 100
+        stale = stamp is not None and now - stamp >= DAY_S
+        pools.append({"id": "cursor-pool", "pct": pct if known and stamp is not None and not stale else None,
+                      "resets": cursor.get("resets"), "stale": stale})
+
+    trial = _read_json(directory / "composer-trial.json", cache)
+    if isinstance(trial, dict):
+        pools.append({"id": "composer-trial", "count": trial.get("count"), "limit": trial.get("limit")})
+
+    grok = _read_json(directory / "grok-paid-wait.json", cache)
+    if isinstance(grok, dict):
+        stamp = _pt_epoch(grok.get("since") or grok.get("first_at")) or _pt_epoch(grok.get("at"))
+        pools.append({"id": "grok-paid-wait", "reason": grok.get("reason"), "since": _usage_iso(stamp)})
+    return pools
 
 
 def _run_records(config, cache, names, now):
@@ -980,13 +1011,19 @@ def _claude_profile(path, cache, now):
     return profile
 
 
-def _profile1_hold(config, cache):
-    value = _tail_text(config.jobs_dir / ".cc-profile1-hold-until", cache).strip()
+def _pt_epoch(value):
+    if not isinstance(value, str):
+        return _epoch(value)
     try:
         parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
     except ValueError:
         return None
     return (parsed if parsed.tzinfo else parsed.replace(tzinfo=PT)).timestamp()
+
+
+def _profile1_hold(config, cache):
+    value = _tail_text(config.jobs_dir / ".cc-profile1-hold-until", cache).strip()
+    return _pt_epoch(value)
 
 
 def _usage(config, cache, now):
@@ -1431,7 +1468,7 @@ def collect_board(config=None, now=None):
     board = {"schema": 1, "generated_at": _iso(now), "collector": VERSION,
              "claude": _usage(config, cache, now),
              "slots": {"used": locks.builder_count(slots, claw_jobs), "max": config.max_slots},
-             "queues": queues, "items": items, "providers": providers,
+             "queues": queues, "pools": _pool_summaries(config, cache, now), "items": items, "providers": providers,
              "needs_sarge": needs, "ledger": ledger_summary}
     _attach_freetier(board, config, cache, now, done_records)
     cache.save()

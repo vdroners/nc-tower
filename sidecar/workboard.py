@@ -343,6 +343,30 @@ def _sanitize_slots(obj: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def _sanitize_pool(obj: dict[str, Any]) -> dict[str, Any] | None:
+    pool = obj.get("id")
+    if pool not in ("cursor-pool", "composer-trial", "grok-paid-wait"):
+        return None
+    out = {"id": pool}
+    if pool == "cursor-pool":
+        pct = obj.get("pct")
+        out["pct"] = pct if _is_num(pct) and 0 <= pct <= 100 else None
+        if (stale := _sanitize_bool(obj.get("stale"))) is not None:
+            out["stale"] = stale
+        fields = ("resets",)
+    elif pool == "composer-trial":
+        for key in ("count", "limit"):
+            value = obj.get(key)
+            out[key] = value if _is_int(value) and value >= 0 else None
+        fields = ()
+    else:
+        fields = ("reason", "since")
+    for key in fields:
+        value = obj.get(key)
+        out[key] = mask_secrets(value, key)[:200] if isinstance(value, str) else None
+    return out
+
+
 def _sanitize_queue_row(obj: dict[str, Any]) -> dict[str, Any] | None:
     """Waiting-row view: id, title, and state. Every other key is dropped."""
     out: dict[str, Any] = {}
@@ -745,6 +769,10 @@ def sanitize_workboard(raw: dict[str, Any]) -> dict[str, Any]:
     # queues: list[obj]
     if "queues" in raw and isinstance(raw["queues"], list):
         cleaned["queues"] = [_sanitize_queue(q) for q in raw["queues"][:500] if isinstance(q, dict)]
+
+    if "pools" in raw and isinstance(raw["pools"], list):
+        cleaned["pools"] = [pool for row in raw["pools"][:20]
+                            if isinstance(row, dict) and (pool := _sanitize_pool(row)) is not None]
 
     # items: list[obj]
     if "items" in raw and isinstance(raw["items"], list):

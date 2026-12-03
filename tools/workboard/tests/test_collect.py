@@ -73,7 +73,7 @@ class CollectorTest(unittest.TestCase):
             board = collect.collect_board(self.config(), now=self.now)
         self.assertEqual(board["schema"], 1)
         self.assertEqual(set(board), {"schema", "generated_at", "collector", "claude", "slots",
-                                      "queues", "items", "providers", "needs_sarge", "ledger",
+                                      "queues", "pools", "items", "providers", "needs_sarge", "ledger",
                                       "freetier"})
         self.assertEqual(board["freetier"]["lanes"], [])
         demo = next(item for item in board["items"] if item["id"] == "demo")
@@ -153,6 +153,41 @@ class CollectorTest(unittest.TestCase):
         claude = collect.collect_board(self.config(), now=self.now)["claude"]
         self.assertEqual(claude["five_hour"], 0)
         self.assertIn("p2", claude["profiles"])
+
+    def test_launcher_queue_and_pools(self):
+        queue = self.jobs / "queue"
+        queue.mkdir()
+        (queue / "queue.json").write_text(json.dumps({
+            "settings": {"padding": "x" * collect.TAIL_BYTES, "name": "settings"},
+            "jobs": [{"name": "active", "status": "launched"},
+                     {"name": "ready", "status": "queued"},
+                     {"name": "later", "status": "held"},
+                     {"name": "finished", "status": "finished"}],
+        }))
+        fixture = {
+            "cursor-pool": {"pct": 76.5, "resets": "Monday", "as_of_epoch": self.now - 60},
+            "composer-trial": {"count": 0, "limit": 5, "jobs": []},
+            "grok-paid-wait": {"reason": "Usage balance exhausted", "at": collect._iso(self.now - 300),
+                               "first_at": collect._iso(self.now - 600)},
+        }
+        for name, value in fixture.items():
+            (queue / f"{name}.json").write_text(json.dumps(value))
+
+        board = collect.collect_board(self.config(), now=self.now)
+        manifest, = board["queues"]
+        self.assertEqual(manifest["current"], "active")
+        self.assertEqual(manifest["remaining"], 2)
+        self.assertEqual({row["id"]: row["state"] for row in manifest["rows"]},
+                         {"active": "STARTED", "ready": "queued", "later": "held"})
+        pools = {row["id"]: row for row in board["pools"]}
+        self.assertEqual(pools["cursor-pool"], {"id": "cursor-pool", "pct": 76.5,
+                                                "resets": "Monday", "stale": False})
+        self.assertEqual(pools["composer-trial"], {"id": "composer-trial", "count": 0, "limit": 5})
+        self.assertEqual(pools["grok-paid-wait"]["since"], collect._iso(self.now - 600))
+        self.assertEqual(pools["grok-paid-wait"]["reason"], "Usage balance exhausted")
+        stale = collect.collect_board(self.config(), now=self.now + collect.DAY_S)["pools"][0]
+        self.assertTrue(stale["stale"])
+        self.assertIsNone(stale["pct"])
 
     def test_atomic_replace_mode_and_stdout(self):
         self.fixture()
