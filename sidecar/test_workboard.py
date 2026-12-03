@@ -49,6 +49,22 @@ class TestWorkboard(unittest.TestCase):
         self.assertFalse(res["ok"])
         self.assertEqual(res["error"], "invalid")
 
+    def test_claude_profile_allowlist(self):
+        secret = "sk-ant-api03-" + "a" * 48
+        board = sanitize_workboard({"claude": {"stale": True, "profiles": {
+            "p1": {"five_hour": 0.95, "seven_day": None, "stale": True,
+                   "hold_until": "2026-12-02T23:00:00+00:00", "on_hold": True,
+                   "status": secret, "overage": None, "extra": secret},
+            "p2": {"five_hour": 2, "overage": False, "on_hold": True},
+            "extra": {"status": secret},
+        }}})["claude"]
+        self.assertTrue(board["stale"])
+        self.assertEqual(set(board["profiles"]), {"p1", "p2"})
+        self.assertEqual(set(board["profiles"]["p1"]),
+                         {"five_hour", "seven_day", "stale", "hold_until", "on_hold", "status", "overage"})
+        self.assertNotIn(secret, json.dumps(board))
+        self.assertEqual(board["profiles"]["p2"], {"overage": False})
+
     def test_unknown_keys_and_sanitization(self):
         payload = {
             "schema": 1,

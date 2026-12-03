@@ -18,6 +18,7 @@ import tempfile
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
@@ -42,6 +43,9 @@ from sidecar.workboard import sanitize_workboard
 
 VERSION = "1.0.0"
 DAY_S = 86400
+PT = ZoneInfo("America/Los_Angeles")
+CLAUDE_STALE_S = 30 * 60
+CLAUDE_WINDOWS = ("five_hour", "seven_day")
 TAIL_BYTES = 256 * 1024
 _GATE_NAME = re.compile(r"^revc\d+-")
 _CHAIN_NAME = re.compile(r"^chain-")
@@ -911,20 +915,127 @@ def _make_item(name, facts, records, config, cache, now, ledger_costs, history=N
     return item
 
 
-def _usage(config, cache, now):
-    for path in (config.jobs_dir / "claude-usage.json", config.jobs_dir / "usage.json",
-                 config.ops_root / "state" / "claude-usage.json"):
-        if not path.is_file():
+def _usage_fraction(value):
+    if isinstance(value, (int, float)) and not isinstance(value, bool) and 0 <= value <= 1:
+        return value
+    return None
+
+
+def _usage_iso(value):
+    try:
+        return _iso(_epoch(value))
+    except (ValueError, OverflowError, OSError):
+        return None
+
+
+def _probe_result(path, cache):
+    fallback = {}
+    for line in reversed(_tail_text(path, cache).splitlines()):
+        try:
+            row = json.loads(line)
+        except ValueError:
             continue
+        if not isinstance(row, dict) or row.get("type") not in ("result", "rate_limit_event"):
+            continue
+        candidates = (row, row.get("rate_limit_info"), row.get("result"))
+        for candidate in candidates:
+            if not isinstance(candidate, dict) or not isinstance(candidate.get("unifiedWindows"), dict):
+                continue
+            info = {**row, **candidate}
+            if row["type"] == "result":
+                return info
+            if not fallback:
+                fallback = info
+    return fallback
+
+
+def _claude_profile(path, cache, now):
+    info = _probe_result(path, cache)
+    try:
+        stamp = path.stat().st_mtime if info else None
+    except OSError:
+        stamp = None
+    age = max(0, int(now - stamp)) if stamp is not None else None
+    stale = stamp is not None and now - stamp > CLAUDE_STALE_S
+    windows = info.get("unifiedWindows", {})
+    profile = {"resets": {}, "age_s": age, "read_at": _iso(stamp), "stale": stale}
+    statuses = ("allowed", "allowed_warning", "rejected")
+    status = info.get("status")
+    if status not in statuses:
+        status = "unknown"
+    for key in CLAUDE_WINDOWS:
+        window = windows.get(key)
+        if not isinstance(window, dict):
+            window = {}
+        profile[key] = _usage_fraction(window.get("utilization"))
+        reset = _usage_iso(window.get("resetsAt"))
+        if reset:
+            profile["resets"][key] = reset
+        window_status = window.get("status")
+        if window_status in statuses and (status == "unknown" or statuses.index(window_status) > statuses.index(status)):
+            status = window_status
+    overage = [info[key] for key in ("isUsingOverage", "overageInUse") if isinstance(info.get(key), bool)]
+    profile["overage"] = any(overage) if overage else None
+    profile["status"] = "stale" if stale else status
+    return profile
+
+
+def _profile1_hold(config, cache):
+    value = _tail_text(config.jobs_dir / ".cc-profile1-hold-until", cache).strip()
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return (parsed if parsed.tzinfo else parsed.replace(tzinfo=PT)).timestamp()
+
+
+def _usage(config, cache, now):
+    profiles = {
+        name: _claude_profile(config.jobs_dir / "queue" / f"usage-probe-{name}.log", cache, now)
+        for name in ("p1", "p2")
+    }
+    hold_until = _profile1_hold(config, cache)
+    profiles["p1"]["hold_until"] = _iso(hold_until)
+    profiles["p1"]["on_hold"] = hold_until is not None and hold_until > now
+
+    aggregate = {"profiles": profiles, "resets": {}, "source": "usage-probe",
+                 "age_s": None, "read_at": None}
+    stale_override = False
+    for path in (config.jobs_dir / "claude-usage.json", config.ops_root / "state" / "claude-usage.json"):
         raw = _read_json(path, cache)
         if not isinstance(raw, dict):
             continue
-        stamp = readat.stamp(True, raw.get("read_at"), raw.get("source") or "ccusage")
-        return {"five_hour": raw.get("five_hour"), "seven_day": raw.get("seven_day"),
-                "resets": raw.get("resets") if isinstance(raw.get("resets"), dict) else {},
-                "age_s": max(0, int(now - stamp["read_at"])) if stamp["read_at"] is not None else None,
-                "read_at": _iso(stamp["read_at"]), "source": stamp["source"]}
-    return {}
+        values = {key: _usage_fraction(raw.get(key)) for key in CLAUDE_WINDOWS}
+        stamp = _epoch(raw.get("read_at"))
+        if not any(value is not None for value in values.values()) or not _usage_iso(stamp):
+            continue
+        if now - stamp <= CLAUDE_STALE_S:
+            resets = raw.get("resets")
+            aggregate.update(values, read_at=_iso(stamp), age_s=max(0, int(now - stamp)),
+                             source="claude-usage.json", stale=False)
+            if isinstance(resets, dict):
+                aggregate["resets"] = {key: reset for key in CLAUDE_WINDOWS
+                                       if (reset := _usage_iso(resets.get(key)))}
+            return aggregate
+        stale_override = True
+        break
+
+    selected = []
+    for key in CLAUDE_WINDOWS:
+        fresh = [profile for profile in profiles.values()
+                 if not profile["stale"] and profile[key] is not None]
+        worst = max(fresh, key=lambda profile: (profile[key], profile["resets"].get(key, "")), default=None)
+        aggregate[key] = worst[key] if worst else None
+        if worst:
+            selected.append(worst)
+            if key in worst["resets"]:
+                aggregate["resets"][key] = worst["resets"][key]
+    readings = selected or [profile for profile in profiles.values() if profile["age_s"] is not None]
+    if readings:
+        oldest = max(readings, key=lambda profile: profile["age_s"])
+        aggregate.update(age_s=oldest["age_s"], read_at=oldest["read_at"])
+    aggregate["stale"] = not selected and (stale_override or any(profile["stale"] for profile in profiles.values()))
+    return aggregate
 
 
 def _ledger(config, cache, now):

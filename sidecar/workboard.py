@@ -268,7 +268,7 @@ def _sanitize_str_map(v: Any, field_name: str | None = None) -> dict[str, str] |
     return out
 
 
-def _sanitize_claude(obj: dict[str, Any]) -> dict[str, Any]:
+def _sanitize_claude_reading(obj: dict[str, Any]) -> dict[str, Any]:
     out = {}
     # five_hour: nullable num01
     if "five_hour" in obj:
@@ -300,6 +300,31 @@ def _sanitize_claude(obj: dict[str, Any]) -> dict[str, Any]:
         v = _sanitize_nullable_str(obj["source"], "source")
         if v is not _DROP:
             out["source"] = v
+    if (stale := _sanitize_bool(obj.get("stale"))) is not None:
+        out["stale"] = stale
+    return out
+
+
+def _sanitize_claude(obj: dict[str, Any]) -> dict[str, Any]:
+    out = _sanitize_claude_reading(obj)
+    profiles = obj.get("profiles")
+    if isinstance(profiles, dict):
+        out["profiles"] = {}
+        for name in ("p1", "p2"):
+            profile = profiles.get(name)
+            if not isinstance(profile, dict):
+                continue
+            reading = _sanitize_claude_reading(profile)
+            if (status := _sanitize_str(profile.get("status"), "status")) is not None:
+                reading["status"] = status
+            if "overage" in profile and (overage := _sanitize_nullable_bool(profile["overage"])) is not _DROP:
+                reading["overage"] = overage
+            if name == "p1":
+                if "hold_until" in profile and (until := _sanitize_nullable_str(profile["hold_until"], "hold_until")) is not _DROP:
+                    reading["hold_until"] = until
+                if (on_hold := _sanitize_bool(profile.get("on_hold"))) is not None:
+                    reading["on_hold"] = on_hold
+            out["profiles"][name] = reading
     return out
 
 

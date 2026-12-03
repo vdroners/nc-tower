@@ -106,6 +106,54 @@ class CollectorTest(unittest.TestCase):
         self.assertIn("old-failed", ids)
         self.assertNotIn("old-ok", ids)
 
+    def test_claude_profiles_from_probe_logs(self):
+        queue = self.jobs / "queue"
+        queue.mkdir()
+        def reading(kind, five, seven):
+            return {"type": kind, "rate_limit_info": {
+                "status": "allowed", "overageInUse": False,
+                "unifiedWindows": {
+                    "five_hour": {"utilization": five, "resetsAt": self.now + 3600},
+                    "seven_day": {"utilization": seven, "resetsAt": self.now + 86400},
+                },
+            }}
+        p1 = queue / "usage-probe-p1.log"
+        p1.write_text("\n".join(map(json.dumps, [
+            reading("result", 0.1, 0.1),
+            reading("result", 0.2, 0.95),
+            reading("rate_limit_event", 0.3, 0.3),
+        ])) + "\n{incomplete")
+        p2 = queue / "usage-probe-p2.log"
+        p2.write_text(json.dumps(reading("rate_limit_event", 0.8, 0.5)))
+        os.utime(p1, (self.now - 12, self.now - 12))
+        os.utime(p2, (self.now - 30, self.now - 30))
+        (self.jobs / ".cc-profile1-hold-until").write_text(collect._iso(self.now + 600))
+
+        claude = collect.collect_board(self.config(), now=self.now)["claude"]
+        self.assertEqual((claude["five_hour"], claude["seven_day"]), (0.8, 0.95))
+        self.assertEqual(claude["resets"]["five_hour"], collect._iso(self.now + 3600))
+        self.assertEqual(claude["profiles"]["p1"]["age_s"], 12)
+        self.assertEqual(claude["profiles"]["p1"]["hold_until"], collect._iso(self.now + 600))
+        self.assertFalse(claude["profiles"]["p2"]["overage"])
+
+        os.utime(p2, (self.now - 1801, self.now - 1801))
+        claude = collect.collect_board(self.config(), now=self.now)["claude"]
+        self.assertTrue(claude["profiles"]["p2"]["stale"])
+        self.assertEqual(claude["five_hour"], 0.2)
+
+        p1.unlink()
+        claude = collect.collect_board(self.config(), now=self.now)["claude"]
+        self.assertIsNone(claude["five_hour"])
+        self.assertTrue(claude["stale"])
+        self.assertEqual(claude["profiles"]["p1"]["status"], "unknown")
+
+        (self.jobs / "claude-usage.json").write_text(json.dumps({
+            "five_hour": 0, "read_at": collect._iso(self.now - 10),
+        }))
+        claude = collect.collect_board(self.config(), now=self.now)["claude"]
+        self.assertEqual(claude["five_hour"], 0)
+        self.assertIn("p2", claude["profiles"])
+
     def test_atomic_replace_mode_and_stdout(self):
         self.fixture()
         target = self.ops / "state" / "workboard.json"
