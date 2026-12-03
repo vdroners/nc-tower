@@ -38,3 +38,49 @@ Collector decisions:
 - The daemon digest state can carry only a timestamp. A missing summary, PID, token count, or cost stays null.
 
 Known traps — T-a / E14–E17 preserve unknown and stale readings. T-c reads operational sources without modifying them and uses temporary fixtures. Secret masking covers the new text fields, including wrapped credential fragments in log tails. F19 / 19 use the Work view mount suite for compatibility. 21 records the fixture failures before implementation. 27 records each S2 item and local commit. 30 records the runner mismatch, comparison and NC Tower test counts and matches both progress copies. 32 applies when S3 supplies the corresponding UI integration. 33 uses a uniquely named temporary review directory.
+
+## S3 board examples
+
+Synthetic, scrubbed schema 1 excerpts showing slot accounting, item attribution, and free-lane status.
+
+**Before S2**
+
+```json
+{
+  "schema": 1,
+  "slots": { "used": 3, "max": 3 },
+  "items": [{ "id": "example-slice", "stage": "verifying", "model": null }],
+  "freetier": { "lanes": [] }
+}
+```
+
+**After S2, rendered by S3**
+
+```json
+{
+  "schema": 1,
+  "slots": { "used": 1, "max": 3, "builders_used": 1, "builders_max": 3, "reviews": 1, "merge_tests": 1, "free_lanes_running": 0, "paid_slots_used": 3 },
+  "items": [{
+    "id": "example-slice",
+    "stage": "merge_test",
+    "reason": "Waiting on the combined checks",
+    "now": "Running Vitest",
+    "builder_label": "Claude p2",
+    "model": "opus",
+    "family": "claude",
+    "effort": "high",
+    "account": "claude p2",
+    "profile": "p2",
+    "cost_usd": 1.27,
+    "tokens": { "in": 12000, "out": 480 },
+    "verdict": "PASS",
+    "review_age_s": 120
+  }],
+  "freetier": {
+    "paused": true,
+    "lanes": [],
+    "daemon": { "alive": false, "pid_alive": false, "since": "2026-12-02T18:00:00-08:00" },
+    "digest": { "at": "2026-12-02T19:00:00-08:00", "line": null }
+  }
+}
+```

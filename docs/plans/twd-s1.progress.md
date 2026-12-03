@@ -37,3 +37,49 @@ Collector decisions:
 - S1 supplies the schema 1 alert and provider fields for the later Work view integration.
 
 Known traps — T-a / E14–E17 use nulls, staleness, and partial coverage for unknown data. T-c uses read-only source access and temporary fixture files. Secret masking applies on every new string field. F19 / 19 use the existing Work view mount suite for compatibility. 21 records each fixture regression before implementation. 27 records every slice item and commit. 30 records the full-suite runner mismatch, the direct NC Tower counts, and matching progress files. 32 applies to the later stacked-slice check. 33 uses a uniquely named temporary verification directory.
+
+## S3 board examples
+
+Synthetic, scrubbed excerpts from the schema 1 contract. The Work view still reads the earlier aggregate Claude usage shape. Fields omitted from an excerpt can still appear in the full board.
+
+**Before S1**
+
+```json
+{
+  "schema": 1,
+  "claude": { "five_hour": 0.2, "seven_day": 0.92, "age_s": 12 },
+  "queues": [{ "id": "fu-queue", "remaining": 12 }],
+  "needs_sarge": [{ "id": "q1", "type": "ask", "question": "Hold the next build?" }]
+}
+```
+
+**After S1, rendered by S3**
+
+```json
+{
+  "schema": 1,
+  "claude": {
+    "five_hour": 0.2,
+    "seven_day": 0.95,
+    "profiles": {
+      "p1": { "five_hour": 0.2, "seven_day": 0.95, "stale": false, "resets": { "five_hour": "2026-12-02T20:00:00-08:00", "seven_day": "2026-12-03T04:00:00-08:00" } },
+      "p2": { "five_hour": null, "seven_day": null, "stale": true, "status": "unknown" }
+    }
+  },
+  "queues": [{ "id": "fu-queue", "remaining": 12, "paused": false }],
+  "pools": [
+    { "id": "cursor-pool", "pct": 64, "stale": false },
+    { "id": "composer-trial", "count": 0, "limit": 5 },
+    { "id": "grok-paid-wait", "reason": "Usage balance exhausted" }
+  ],
+  "ledger": { "today_usd": 0, "week_usd": 12.43, "saved_usd": null, "partial": true },
+  "providers": [
+    { "id": "claude-p1", "state": "amber", "blocked_reason": "Claude usage gate is active.", "reset_at": "2026-12-02T20:00:00-08:00" },
+    { "id": "claude-p2", "state": "stale" },
+    { "id": "grok", "state": "amber", "blocked_reason": "Usage balance exhausted" },
+    { "id": "codex", "runs": 1, "ok": 1, "state": "green" },
+    { "id": "cursor", "runs": null, "ok": null, "state": "unknown" }
+  ],
+  "needs_sarge": [{ "id": "grok-paid-wait", "severity": "warn", "text": "Grok is waiting for paid usage.", "since": "2026-12-02T18:00:00-08:00" }]
+}
+```
