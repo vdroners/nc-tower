@@ -94,6 +94,8 @@
 				@pointerup="endHold"
 				@pointerleave="endHold"
 				@pointercancel="endHold"
+				@keydown="onHoldKey"
+				@keyup="onHoldKeyUp"
 				@click.prevent>
 				Hold to confirm
 			</NcButton>
@@ -119,8 +121,10 @@ import { GRADE_SCALE, HOLD_MS } from '../services/workboardCommands.js'
  *
  * The parent owns the draft and keys this component by the item id, so a
  * draft cannot follow the operator onto another row (trap 8). Stop on a
- * phone uses a pointer timer: letting go early cancels, and a click does
- * not send. NcDialog supplies Escape, focus trap, and the themed shell.
+ * phone uses a hold timer — pointer or keyboard (Enter/Space) — so the
+ * confirm is reachable without a pointer: holding the key runs the same
+ * timer, releasing early cancels, and a plain click does not send.
+ * NcDialog supplies Escape, focus trap, and the themed shell.
  */
 export default {
 	name: 'WorkControlDialog',
@@ -281,6 +285,32 @@ export default {
 				clearTimeout(this.holdTimer)
 				this.holdTimer = null
 			}
+		},
+		/**
+		 * Keyboard path for the compact stop control: holding Enter or Space
+		 * runs the same timer as a pointer hold, so the confirm is reachable
+		 * without a pointer. Key repeat must not restart the timer.
+		 * @param {KeyboardEvent} event
+		 */
+		onHoldKey(event) {
+			if (!event || event.repeat || (event.key !== 'Enter' && event.key !== ' ' && event.key !== 'Spacebar')) {
+				return
+			}
+			if (event.preventDefault) {
+				event.preventDefault()
+			}
+			this.startHold(null)
+		},
+		/**
+		 * Releasing Enter or Space before the timer fires cancels, exactly
+		 * like letting go of a pointer hold early.
+		 * @param {KeyboardEvent} event
+		 */
+		onHoldKeyUp(event) {
+			if (!event || (event.key !== 'Enter' && event.key !== ' ' && event.key !== 'Spacebar')) {
+				return
+			}
+			this.endHold()
 		},
 	},
 }
