@@ -1388,8 +1388,9 @@ export default {
 		},
 		logFollow(on) {
 			this.stopLogFollow()
-			if (on && this.output.name) {
-				this.logTimer = setInterval(() => this.loadLogs(this.output.name), 2000)
+			const output = this.output
+			if (on && output.open && output.kind === 'logs') {
+				this.logTimer = setInterval(() => this.loadLogs(output), 2000)
 			}
 		},
 	},
@@ -1446,7 +1447,7 @@ export default {
 	},
 	beforeDestroy() {
 		this.poller.stop()
-		this.stopLogFollow()
+		this.closeOutput()
 	},
 	methods: {
 		/**
@@ -1873,21 +1874,32 @@ export default {
 			return body
 		},
 
-		async openLogs(name) {
-			// A follow timer from a previously opened container would otherwise
-			// keep polling and overwrite this dialog's body.
+		openOutput(kind, name, title, text = 'Loading…') {
 			this.stopLogFollow()
 			this.logFollow = false
-			this.output = { open: true, title: `Logs — ${name}`, text: 'Loading…', kind: 'logs', follow: true, name }
-			await this.loadLogs(name)
+			this.output = { open: true, title, text, kind, follow: kind === 'logs', name }
+			return this.output
 		},
-		async loadLogs(name) {
+		async loadOutput(output, fetchText) {
+			let text
 			try {
-				const data = await get(`/tower/containers/${encodeURIComponent(name)}/logs`, { tail: 200 })
-				this.output.text = data.logs || '(empty)'
+				text = await fetchText()
 			} catch (error) {
-				this.output.text = error.message
+				text = error.message
 			}
+			// Each opening gets its own output object, even for the same container.
+			if (this.output === output && output.open) {
+				output.text = text
+			}
+		},
+		openLogs(name) {
+			return this.loadLogs(this.openOutput('logs', name, `Logs — ${name}`))
+		},
+		loadLogs(output) {
+			return this.loadOutput(output, async () => {
+				const data = await get(`/tower/containers/${encodeURIComponent(output.name)}/logs`, { tail: 200 })
+				return data.logs || '(empty)'
+			})
 		},
 		stopLogFollow() {
 			if (this.logTimer) {
@@ -1900,17 +1912,15 @@ export default {
 			this.logFollow = false
 			this.stopLogFollow()
 		},
-		async openInspect(name) {
-			this.output = { open: true, title: `Inspect — ${name}`, text: 'Loading…', kind: 'inspect', follow: false, name }
-			try {
-				const data = await get(`/tower/containers/${encodeURIComponent(name)}/inspect`)
+		openInspect(name) {
+			const output = this.openOutput('inspect', name, `Inspect — ${name}`)
+			return this.loadOutput(output, async () => {
+				const data = await get(`/tower/containers/${encodeURIComponent(output.name)}/inspect`)
 				const inspect = data.inspect || data
 				const summary = this.formatInspectSummary(inspect)
 				const raw = JSON.stringify(inspect, null, 2)
-				this.output.text = summary ? `${summary}\n\n--- raw JSON ---\n${raw}` : raw
-			} catch (error) {
-				this.output.text = error.message
-			}
+				return summary ? `${summary}\n\n--- raw JSON ---\n${raw}` : raw
+			})
 		},
 		formatInspectSummary(raw) {
 			// `docker inspect` returns a one-element array; the summary reads
@@ -1946,25 +1956,21 @@ export default {
 			return value === 'yes' || value === true || /^(yes|up)$/i.test(String(value || ''))
 		},
 		showPreview(row) {
-			this.output = { open: true, title: row.file, text: row.preview || '', kind: 'preview', follow: false, name: '' }
+			this.openOutput('preview', '', row.file, row.preview || '')
 		},
-		async inspectVolume(name) {
-			this.output = { open: true, title: `Volume — ${name}`, text: 'Loading…', kind: 'inspect', follow: false, name }
-			try {
-				const data = await get('/tower/docker/volumes', { name })
-				this.output.text = JSON.stringify(data.inspect || data, null, 2)
-			} catch (error) {
-				this.output.text = error.message
-			}
+		inspectVolume(name) {
+			const output = this.openOutput('inspect', name, `Volume — ${name}`)
+			return this.loadOutput(output, async () => {
+				const data = await get('/tower/docker/volumes', { name: output.name })
+				return JSON.stringify(data.inspect || data, null, 2)
+			})
 		},
-		async inspectNetwork(name) {
-			this.output = { open: true, title: `Network — ${name}`, text: 'Loading…', kind: 'inspect', follow: false, name }
-			try {
-				const data = await get('/tower/docker/networks', { name })
-				this.output.text = JSON.stringify(data.inspect || data, null, 2)
-			} catch (error) {
-				this.output.text = error.message
-			}
+		inspectNetwork(name) {
+			const output = this.openOutput('inspect', name, `Network — ${name}`)
+			return this.loadOutput(output, async () => {
+				const data = await get('/tower/docker/networks', { name: output.name })
+				return JSON.stringify(data.inspect || data, null, 2)
+			})
 		},
 
 		openExec(name) {
