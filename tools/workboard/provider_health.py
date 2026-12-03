@@ -1,10 +1,14 @@
 #!/usr/bin/env python3
-"""Aggregate recent OpenClaw run records into provider health data."""
+"""Aggregate recent run records into provider health data."""
 
 from datetime import datetime, timedelta, timezone
 
 
 _DETAILS = ("rate_limits", "timeouts", "empty_replies", "bad_tool_calls")
+PAID_PROVIDERS = ("claude-p1", "claude-p2", "grok", "codex", "cursor")
+CLAUDE_BUILDERS = ("claude", "cc", "ccjob")
+_CLI_PROVIDERS = {"grok": "grok", "grokjob": "grok", "supergrok": "grok",
+                  "codex": "codex", "codexjob": "codex", "cursor": "cursor", "cursorjob": "cursor"}
 _DETAIL_KEYS = {
     "rate_limit": "rate_limits",
     "timeout": "timeouts",
@@ -13,12 +17,62 @@ _DETAIL_KEYS = {
 }
 
 
+def claude_profile(value):
+    if type(value) not in (int, str):
+        return None
+    value = str(value).lower().removeprefix("p")
+    return f"p{value}" if value in ("1", "2") else None
+
+
+def _provider_id(value):
+    if not isinstance(value, str) or not value or value == "chain":
+        return None
+    return "nvidia-trial" if value == "nvidia" else value
+
+
 def _provider_key(row):
     model = row.get("model")
-    if isinstance(model, str) and "/" in model and model.split("/", 1)[0]:
-        return model.split("/", 1)[0]
-    provider = row.get("provider")
-    return provider if isinstance(provider, str) and provider else None
+    model_prefix = model.split("/", 1)[0] if isinstance(model, str) and "/" in model else None
+    provider = _provider_id(model_prefix) or _provider_id(row.get("provider"))
+    if provider:
+        return provider
+    if "chain" not in (model, model_prefix, row.get("provider")):
+        return None
+    if resolved := _provider_id(row.get("resolved_provider")):
+        return resolved
+    tokens = row.get("tokens")
+    if isinstance(tokens, dict):
+        providers = {_provider_id(key) for key, block in tokens.items() if isinstance(block, dict)}
+        providers.discard(None)
+        providers.discard("unknown")
+        if len(providers) == 1:
+            return providers.pop()
+    return None
+
+
+def _record_provider(record):
+    builder = record.get("builder")
+    if builder == "openclaw":
+        return _provider_key(record)
+    if builder in CLAUDE_BUILDERS:
+        profile = claude_profile(record.get("profile")) or claude_profile(record.get("cc_profile"))
+        return f"claude-{profile}" if profile else None
+    return _CLI_PROVIDERS.get(builder) if isinstance(builder, str) else None
+
+
+def _detail(record, reason):
+    detail = reason.get("detail") if isinstance(reason, dict) else reason
+    if detail in ("rate_limit", "rate_limited", "throttled"):
+        return "rate_limit"
+    if detail in ("provider_timeout", "timeout", "timed_out"):
+        return "timeout"
+    if isinstance(detail, str) and detail in (*_DETAIL_KEYS, "quota"):
+        return detail
+    if record.get("status") in ("throttled", "rate_limited"):
+        return "rate_limit"
+    if record.get("status") in ("timeout", "timed_out"):
+        return "timeout"
+    return None
 
 
 def _new_stats():
@@ -37,9 +91,9 @@ def provider_health(records, outcomes=None, now=None, window_h=24):
 
     for record in records or []:
         try:
-            if not isinstance(record, dict) or record.get("builder") != "openclaw":
+            if not isinstance(record, dict):
                 continue
-            provider = _provider_key(record)
+            provider = _record_provider(record)
             ended_at = datetime.fromisoformat(record["ended_at"])
             if not provider or ended_at.tzinfo is None:
                 continue
@@ -51,9 +105,9 @@ def provider_health(records, outcomes=None, now=None, window_h=24):
         stats = health.setdefault(provider, _new_stats())
         stats["runs"] += 1
         reason = record.get("reason")
-        reason = reason if isinstance(reason, dict) else {}
-        detail = reason.get("detail")
-        is_ok = record.get("status") == "ok" and reason.get("category") != "provider"
+        category = reason.get("category") if isinstance(reason, dict) else None
+        detail = _detail(record, reason)
+        is_ok = record.get("status") == "ok" and category != "provider" and detail is None
         if is_ok:
             stats["ok"] += 1
             if provider not in successes or ended_at > successes[provider][0]:
@@ -61,6 +115,8 @@ def provider_health(records, outcomes=None, now=None, window_h=24):
         counter = _DETAIL_KEYS.get(detail)
         if counter:
             stats[counter] += 1
+        elif detail == "quota" and provider in PAID_PROVIDERS:
+            stats["rate_limits"] += 1
         if provider not in newest or ended_at >= newest[provider][0]:
             newest[provider] = (ended_at, detail in ("rate_limit", "quota"))
 

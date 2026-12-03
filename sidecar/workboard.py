@@ -268,7 +268,7 @@ def _sanitize_str_map(v: Any, field_name: str | None = None) -> dict[str, str] |
     return out
 
 
-def _sanitize_claude(obj: dict[str, Any]) -> dict[str, Any]:
+def _sanitize_claude_reading(obj: dict[str, Any]) -> dict[str, Any]:
     out = {}
     # five_hour: nullable num01
     if "five_hour" in obj:
@@ -300,21 +300,65 @@ def _sanitize_claude(obj: dict[str, Any]) -> dict[str, Any]:
         v = _sanitize_nullable_str(obj["source"], "source")
         if v is not _DROP:
             out["source"] = v
+    if (stale := _sanitize_bool(obj.get("stale"))) is not None:
+        out["stale"] = stale
+    return out
+
+
+def _sanitize_claude(obj: dict[str, Any]) -> dict[str, Any]:
+    out = _sanitize_claude_reading(obj)
+    profiles = obj.get("profiles")
+    if isinstance(profiles, dict):
+        out["profiles"] = {}
+        for name in ("p1", "p2"):
+            profile = profiles.get(name)
+            if not isinstance(profile, dict):
+                continue
+            reading = _sanitize_claude_reading(profile)
+            if (status := _sanitize_str(profile.get("status"), "status")) is not None:
+                reading["status"] = status
+            if "overage" in profile and (overage := _sanitize_nullable_bool(profile["overage"])) is not _DROP:
+                reading["overage"] = overage
+            if name == "p1":
+                if "hold_until" in profile and (until := _sanitize_nullable_str(profile["hold_until"], "hold_until")) is not _DROP:
+                    reading["hold_until"] = until
+                if (on_hold := _sanitize_bool(profile.get("on_hold"))) is not None:
+                    reading["on_hold"] = on_hold
+            out["profiles"][name] = reading
     return out
 
 
 def _sanitize_slots(obj: dict[str, Any]) -> dict[str, Any]:
     out = {}
-    # used: int
-    if "used" in obj:
-        v = _sanitize_int(obj["used"])
-        if v is not None:
-            out["used"] = v
-    # max: int
-    if "max" in obj:
-        v = _sanitize_int(obj["max"])
-        if v is not None:
-            out["max"] = v
+    for key in ("used", "max", "builders_used", "builders_max", "reviews", "merge_tests",
+                "free_lanes_running", "paid_slots_used"):
+        value = _sanitize_int(obj.get(key))
+        if value is not None and value >= 0:
+            out[key] = value
+    return out
+
+
+def _sanitize_pool(obj: dict[str, Any]) -> dict[str, Any] | None:
+    pool = obj.get("id")
+    if pool not in ("cursor-pool", "composer-trial", "grok-paid-wait"):
+        return None
+    out = {"id": pool}
+    if pool == "cursor-pool":
+        pct = obj.get("pct")
+        out["pct"] = pct if _is_num(pct) and 0 <= pct <= 100 else None
+        if (stale := _sanitize_bool(obj.get("stale"))) is not None:
+            out["stale"] = stale
+        fields = ("resets",)
+    elif pool == "composer-trial":
+        for key in ("count", "limit"):
+            value = obj.get(key)
+            out[key] = value if _is_int(value) and value >= 0 else None
+        fields = ()
+    else:
+        fields = ("reason", "since")
+    for key in fields:
+        value = obj.get(key)
+        out[key] = mask_secrets(value, key)[:200] if isinstance(value, str) else None
     return out
 
 
@@ -418,12 +462,29 @@ def _sanitize_item(obj: dict[str, Any]) -> dict[str, Any]:
     for key in (
         "id", "builder", "builder_label", "model", "provider", "branch", "stage",
         "problem", "reason", "percent_kind", "now", "started_at", "queue",
-        "verdict", "title", "why", "run_id", "usage", "version"
+        "verdict", "title", "why", "run_id", "usage", "version", "family", "effort", "account"
     ):
         if key in obj:
             v = _sanitize_nullable_str(obj[key], key)
             if v is not _DROP:
                 out[key] = v
+    if "profile" in obj and obj["profile"] in (None, "p1", "p2"):
+        out["profile"] = obj["profile"]
+    if "cost_usd" in obj:
+        cost = _sanitize_nullable_num(obj["cost_usd"])
+        if cost is None or (cost is not _DROP and 0 <= cost < float("inf")):
+            out["cost_usd"] = cost
+    if "review_age_s" in obj:
+        age = _sanitize_nullable_int(obj["review_age_s"])
+        if age is None or (age is not _DROP and age >= 0):
+            out["review_age_s"] = age
+    if isinstance(obj.get("tokens"), dict):
+        out["tokens"] = {}
+        for key in ("in", "out"):
+            if key in obj["tokens"]:
+                count = _sanitize_nullable_int(obj["tokens"][key])
+                if count is None or (count is not _DROP and count >= 0):
+                    out["tokens"][key] = count
     # percent: nullable num
     if "percent" in obj:
         v = _sanitize_nullable_num(obj["percent"])
@@ -471,11 +532,15 @@ def _sanitize_provider(obj: dict[str, Any]) -> dict[str, Any]:
             v = _sanitize_nullable_int(obj[key])
             if v is not _DROP:
                 out[key] = v
-    # last_success: nullable str
-    if "last_success" in obj:
-        v = _sanitize_nullable_str(obj["last_success"], "last_success")
-        if v is not _DROP:
-            out["last_success"] = v
+    for key in ("last_success", "reset_at", "blocked_reason"):
+        if key in obj:
+            value = _sanitize_nullable_str(obj[key], key)
+            if value is not _DROP:
+                out[key] = value[:200] if value is not None else None
+    if obj.get("state") in ("green", "amber", "red", "unknown", "stale"):
+        out["state"] = obj["state"]
+    if (backoff := _sanitize_bool(obj.get("backoff_now"))) is not None:
+        out["backoff_now"] = backoff
     return out
 
 
@@ -496,6 +561,13 @@ def _sanitize_needs_sarge(obj: dict[str, Any]) -> dict[str, Any]:
                 if key == "via" and v is not None and v not in ("board", "chat"):
                     continue
                 out[key] = v
+    if obj.get("severity") in ("warn", "error"):
+        out["severity"] = obj["severity"]
+    for key in ("text", "since"):
+        if key in obj:
+            value = _sanitize_nullable_str(obj[key], key)
+            if value is not _DROP:
+                out[key] = value[:200] if value is not None else None
     # option_index: nullable int
     if "option_index" in obj:
         v = _sanitize_nullable_int(obj["option_index"])
@@ -618,12 +690,14 @@ def _sanitize_freetier_ref(obj: dict[str, Any]) -> dict[str, Any]:
 
 def _sanitize_freetier_digest(obj: dict[str, Any]) -> dict[str, Any]:
     out: dict[str, Any] = {}
-    # at, line: str
-    for key in ("at", "line"):
-        if key in obj:
-            v = _sanitize_str(obj[key], key)
-            if v is not None:
-                out[key] = v
+    if "at" in obj:
+        at = _sanitize_str(obj["at"], "at")
+        if at is not None:
+            out["at"] = at
+    if "line" in obj:
+        line = _sanitize_nullable_str(obj["line"], "line")
+        if line is not _DROP:
+            out["line"] = line
     return out
 
 
@@ -680,6 +754,34 @@ def _sanitize_freetier(obj: dict[str, Any]) -> dict[str, Any]:
             for item in obj["holds"][:500]
             if isinstance(item, dict)
         ]
+    if isinstance(obj.get("daemon"), dict):
+        daemon = obj["daemon"]
+        out["daemon"] = {}
+        for key in ("alive", "pid_alive"):
+            if key in daemon:
+                value = _sanitize_nullable_bool(daemon[key])
+                if value is not _DROP:
+                    out["daemon"][key] = value
+        if "since" in daemon:
+            since = _sanitize_nullable_str(daemon["since"], "since")
+            if since is not _DROP:
+                out["daemon"]["since"] = since
+    if isinstance(obj.get("jobtools"), dict):
+        out["jobtools"] = {}
+        for key in ("wakegate", "pregate", "poll_precheck"):
+            tool = obj["jobtools"].get(key)
+            if not isinstance(tool, dict):
+                continue
+            clean = {}
+            if "present" in tool:
+                present = _sanitize_nullable_bool(tool["present"])
+                if present is not _DROP:
+                    clean["present"] = present
+            if "age_s" in tool:
+                age = _sanitize_nullable_int(tool["age_s"])
+                if age is None or (age is not _DROP and age >= 0):
+                    clean["age_s"] = age
+            out["jobtools"][key] = clean
     # digest: {at, line} or null; other types dropped
     if "digest" in obj:
         digest = obj["digest"]
@@ -720,6 +822,10 @@ def sanitize_workboard(raw: dict[str, Any]) -> dict[str, Any]:
     # queues: list[obj]
     if "queues" in raw and isinstance(raw["queues"], list):
         cleaned["queues"] = [_sanitize_queue(q) for q in raw["queues"][:500] if isinstance(q, dict)]
+
+    if "pools" in raw and isinstance(raw["pools"], list):
+        cleaned["pools"] = [pool for row in raw["pools"][:20]
+                            if isinstance(row, dict) and (pool := _sanitize_pool(row)) is not None]
 
     # items: list[obj]
     if "items" in raw and isinstance(raw["items"], list):
