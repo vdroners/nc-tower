@@ -1,7 +1,8 @@
 # NC Tower Work page redesign: review and Claude build plan (WP round)
 
 Written by Grok Bot, Thu Dec 3 2026, 9:32 AM PT, after Sarge's 9:21 AM PT answers (t2347s15851).
-**r2, 9:42 AM PT:** applies Sarge's 9:36 and 9:39 AM PT rulings (section 0). Plan only. Nothing built, merged, deployed or restarted.
+**r2, 9:42 AM PT:** applies Sarge's 9:36 and 9:39 AM PT rulings (section 0).
+**r3, 9:47 AM PT:** adds Sarge's 9:45 AM PT Free route visuals (section 0.3): a cascade ladder, per-model testing progress, and a Simple-view summary strip. WP-U5 is split (WP-U5b is the ladder). Plan only. Nothing built, merged, deployed or restarted.
 Repo state read: `/media/4TB/nc-tower`, main at `8d937f3`, app 1.19.1. Plan lives on branch `docs/work-page-redesign-plan` (this file).
 Live data read: `/media/4TB/ops/state/workboard.json` (09:23 PT), `~/claw/freetier/*`, `~/claude-jobs/queue/*`, `~/claude-jobs/triage/*`, `~/.local/state/pushdeploy/*`.
 No secrets, tokens or env files were opened or printed.
@@ -34,6 +35,14 @@ These override any older text in this plan.
 | Retired FU queue | **Remove it and its controls entirely** (Start runner, Pause, Save order, drag-reorder). |
 | Problems | **Auto-collapse** problems older than 24 h or marked superseded, with a count, expandable. |
 | Rollout | **No `?ui=classic` fallback.** The new view replaces the old one outright as the slices land. The **version bump stays Sarge's call.** |
+
+### 0.3 Free route visuals (Sarge, 9:45 AM PT)
+
+These add to the Free route work; they do not change the r2 rulings.
+
+1. **Cascade ladder (WP-U5b).** The Free route tab draws the tiers as a **vertical ladder in rank order**. Each running ftq job is shown at its current rung. **Arrows** follow that job's handoffs from lane to lane, labelled with the reason and whether it waited or handed off. Disabled lanes and lanes in timeout are greyed or marked. **Pure SVG or CSS**, no new heavy dependencies. `mount()` tests required. Split out of WP-U5 so the slice stays within about 6 files and 500 lines.
+2. **Per-model testing progress (WP-D1, WP-D5, WP-U5).** For models in the test queue or on probation, show trial progress: jobs done out of the target count, pass/fail so far, and the distance to being ranked, timed out or disabled. Cover the **probe-pending** state too. Collector fields land in WP-D1; sanitizer entries in WP-D5.
+3. **Free route summary strip on the Simple view (WP-U1).** Show active lanes, lanes in testing, lanes in timeout, the next reset countdown, and the top-ranked model. Tapping it opens the Free route tab.
 
 ## 1. Current-state findings
 
@@ -106,18 +115,19 @@ One route, `/apps/nc_tower/work`, with a view switch **Simple | Detail** stored 
 
 1. **Status bar** (sticky). One verdict pill: *All good*, *Needs attention (n)*, *Blocked (n)*. Then "Updated 12 s ago", a Refresh button, the Simple/Detail switch. Replaces the run-on chip line.
 2. **Needs you** (hidden when empty). Rows for: Needs Sarge questions, pushdeploy stops or flags, STOP files, overage waiting for approval or about to expire, usage stops. The retired "FU queue is stopped" item is not shown (collector stops emitting it, WP-D2). Each row has one sentence of cause, the age, and the one action that clears it (Answer, Approve, Open detail, Clear flag).
-3. **Running now.** One compact card per running job. Title (humanized), **model** and **lane** chips (account colour dot: Claude p1, Claude p2, Codex, Cursor, free lane name), a four-step ribbon *Build → Review → Merge test → Merged* with the current step lit, elapsed time, and "attempt 2 · same tier" or "step-up". Reviewer family shown when in review ("reviewing: Codex").
-4. **Accounts** (tiles, 3×2 on desktop, stacked on a phone): Claude p1 (Team), Claude p2 (Pro), Codex, Cursor, SuperGrok, Free lanes. Each tile: state dot, plan label, running/limit (p1 1/1, p2 1/1, Codex 1/1, Cursor 2/5, free 6/…), the usage windows with bars and reset times (5 h, weekly), **real** today and week figures (percent, jobs, tokens, overage dollars when the provider reports them) **and** an API-equivalent estimate clearly labelled "estimate". Overage: p1 shows *Overage: never* with no button. Every other account that can incur overage shows Approve or Revoke and the countdown timer (section 6.3). Free lanes have no overage control.
-5. **Next up.** The next five jobs across ftq and jobadvance with "why waiting" (queue position, a held reason, "waiting for Claude p1 5 h window, resets 11:40 AM"). A "+n more" link goes to Detail > Queue.
-6. **Shipping.** One card: pushdeploy on/off, last run and result, commits waiting per repo (GCS 0, Tower 0), any flag. Pause, Resume and Run now arrive in WP-S4.
-7. **Today.** One line from the digest: merged, failed attempts, escalated, blocked.
+3. **Free route strip** (WP-U1). One tappable summary row: active lanes, lanes in testing, lanes in timeout, the next reset countdown, and the top-ranked model (for example `6 active · 4 testing · 2 in timeout · next reset 42m (gemini) · top: kimi`). Hidden only when the collector has no `freetier.summary` (the strip is omitted, not filled with zeros). A click or Enter opens Detail on the Free route tab (`?view=detail&tab=free`). It is not a live ladder; the ladder lives on that tab (WP-U5b).
+4. **Running now.** One compact card per running job. Title (humanized), **model** and **lane** chips (account colour dot: Claude p1, Claude p2, Codex, Cursor, free lane name), a four-step ribbon *Build → Review → Merge test → Merged* with the current step lit, elapsed time, and "attempt 2 · same tier" or "step-up". Reviewer family shown when in review ("reviewing: Codex").
+5. **Accounts** (tiles, 3×2 on desktop, stacked on a phone): Claude p1 (Team), Claude p2 (Pro), Codex, Cursor, SuperGrok, Free lanes. Each tile: state dot, plan label, running/limit (p1 1/1, p2 1/1, Codex 1/1, Cursor 2/5, free 6/…), the usage windows with bars and reset times (5 h, weekly), **real** today and week figures (percent, jobs, tokens, overage dollars when the provider reports them) **and** an API-equivalent estimate clearly labelled "estimate". Overage: p1 shows *Overage: never* with no button. Every other account that can incur overage shows Approve or Revoke and the countdown timer (section 6.3). Free lanes have no overage control.
+6. **Next up.** The next five jobs across ftq and jobadvance with "why waiting" (queue position, a held reason, "waiting for Claude p1 5 h window, resets 11:40 AM"). A "+n more" link goes to Detail > Queue.
+7. **Shipping.** One card: pushdeploy on/off, last run and result, commits waiting per repo (GCS 0, Tower 0), any flag. Pause, Resume and Run now arrive in WP-S4.
+8. **Today.** One line from the digest: merged, failed attempts, escalated, blocked.
 
 ### 3.2 Detail view (tabs; each tab is a set of `Section`s)
 
 | Tab | Content |
 |---|---|
 | **Pipeline** | Dense table (not tall cards) of jobs: stage, title, builder to reviewer, model, attempt and ladder step, elapsed, verdict. Filters: account, stage, family, problems only, text search. **Problems grouped by cause** (usage stop, no commits, gate fail, stalled, timeout) with counts, oldest first, bulk Acknowledge for superseded items. **Problems older than 24 h, or marked superseded, start collapsed** under a count ("14 older / superseded") and expand on click. Row expand shows attempts timeline, review verdicts, checklist (today's card content). |
-| **Free route** | Tier ranking table: rank, lane, model, family, pass rate over the last 10 jobs, status (active, idle, 12 h timeout until HH:MM, probe pending, probation, disabled). Disabled lanes collapsed under one row ("59 disabled"). Cascade timeline (last 20 handoffs: lane to lane, reason, wait or hand off, reset source log/probe). Reset strip per provider with countdowns. Test queue (untested models first). Local auto-merge feed. Catalog changes. OR quota and daily floors. |
+| **Free route** | **Cascade ladder** (WP-U5b): a vertical ladder of tiers in rank order (pure SVG or CSS). Each running ftq job sits on its current rung; arrows show that job's handoffs from lane to lane, labelled with the reason and whether it waited or handed off. Disabled and timeout lanes are greyed or marked; a text alternative (ordered list) sits beside or under the drawing for accessibility. **Testing progress** (WP-U5): for each model in the test queue or on probation, jobs done out of the target, pass/fail so far, distance to ranked / timed out / disabled, and probe-pending. Tier ranking table: rank, lane, model, family, pass rate over the last 10 jobs, status (active, idle, 12 h timeout until HH:MM, probe pending, probation, disabled). Disabled lanes collapsed under one row ("59 disabled"). Cascade event list (last 20) remains as a readable log under the ladder. Reset strip per provider with countdowns. Local auto-merge feed. Catalog changes. OR quota and daily floors. |
 | **Accounts** | Per account: windows, concurrency, **real** cost (percent, jobs, tokens, overage dollars) and the **estimate**, per-model breakdown, provider health (replaces `WorkUsagePanel`), overage timer and controls where allowed. |
 | **Queue** | ftq queue by state; jobadvance queue and chains in flight; held items with reason. **The retired FU queue is not shown and has no controls.** |
 | **Ship** | pushdeploy: ENABLED, timer, per-repo commits ahead, last result, flags and STOP files, scrubbed log tail, last backup path, Pause / Resume / Run now (WP-S4). |
@@ -146,6 +156,9 @@ Principle: **one sanitized document, additive fields, sliced responses.** Collec
 | `freetier.tiers[]` | `state/test-queue.json` | lane, rank, rate, passes, jobs (last 10), model, enabled |
 | `freetier.cascade[]` | `state/cascade-decisions.jsonl` (last 20) | t, event, action, lane, job, kind, reset_s, source, reason |
 | `freetier.timeouts[]` | `state/model-timeouts.json`, `probation.json` | lane, until, probe_pending, consec_fail, last_kind |
+| `freetier.testing[]` | `state/test-queue.json`, `state/probation.json`, `state/model-timeouts.json`, ftq rules | Per model in the test queue or on probation (and any lane with `probe_pending`): `lane`, `model`, `state` (`testing` / `probation` / `probe_pending` / `timeout` / `disabled`), `jobs_done`, `jobs_target` (10 unless ftq says otherwise), `passes`, `fails`, `distance` `{to_ranked, to_timeout, to_disabled}` (remaining jobs or remaining failures, or `null` if not applicable), `probe_pending`, `probe_job`, `timeout_until`, `consec_fail`, `consec_ok`, `timeouts_in_7d`. The collector applies the existing ftq rules (rank after the target window; 2 consecutive real failures then a 12 h timeout and a probe; a 3rd timeout within 7 days then disabled) so the UI does not reimplement policy. |
+| `freetier.summary` | derived from the blocks above | For the Simple strip and the `view=summary` payload: `active`, `testing`, `timeout`, `next_reset` `{provider, until, remaining_s, source}`, `top_ranked` `{lane, model, rate}`. Bounded and small. |
+| `freetier.ladder` | `tiers`, `cascade`, running ftq jobs | Bounded join for the ladder: `rungs[]` `{lane, model, rank, status}` in rank order, plus `jobs[]` `{id, lane, handoffs[]}` each with `{from, to, action: wait or handoff, reason, t}`. No job bodies. |
 | `freetier.resets[]` | `state/reset-cache.json` | provider:model, kind, until, source |
 | `freetier.queue` | `~/claw/freetier/queue.json` | counts by state, next 10 with reason; no job bodies |
 | `freetier.lanes[].job` fix | ftq jobs | job mapping so busy counts match (F6) |
@@ -175,6 +188,8 @@ Match NC Tower, then raise the polish:
 - **Status language**: four semantic states (ok, warn, crit, idle) mapped to `--color-success`, `--color-warning`, `--color-error`, `--color-text-maxcontrast`; used the same way for dots, ribbons, bars and chips. Never colour alone: every state has a text or icon too.
 - **Account identity**: a small fixed dot per account (p1, p2, Codex, Cursor, SuperGrok, free) reused on running cards, tiles, queue rows and tables.
 - **Stage ribbon**: four segments with the current one lit, a stall or failure turning it amber or red.
+- **Cascade ladder**: a vertical SVG or CSS drawing, Nextcloud colours only, no new libraries (no D3, mermaid, or npm dependency). Rank 1 at the top. A running job is a labelled token on its rung. Handoff arrows are solid; a wait is a dashed or annotated arrow. Disabled and timeout rungs use muted colour **and** a text mark (`disabled`, `timeout until 8:50 PM`), never colour alone. A visually hidden or adjacent ordered list is the accessible equivalent. On a phone the drawing may scroll vertically in a capped-height pane; arrows remain readable as a short list (from, to, reason, waited or handed off).
+- **Free route strip**: one compact row, same card chrome as the rest of Simple, clearly a button or link (focus ring, a real button or anchor), not a dead summary.
 - **Numbers**: tabular figures, one time format (PT, `9:16 AM`, relative "4 min ago", tooltip with full timestamp), one money format. Estimates always carry the word "estimate".
 - **Overage timer**: a compact countdown (`1h 42m`) next to the Approve / Revoke control, with a stepper or typed duration to adjust it. Expired reads "Off". p1 has no timer.
 - **Density**: Simple is airy (24 px card padding, 16 px base); Detail is dense (tables, 8 px grid, 32 px rows).
@@ -256,17 +271,18 @@ Common traps (every slice must list the ones that apply in its progress file; nu
 
 | ID | Title | Kind | Depends | Size |
 |---|---|---|---|---|
-| WP-D1 | Collector: free-route block (tiers, cascade, timeouts, resets, ftq queue, lane job fix) | data (Python) | none | M |
+| WP-D1 | Collector: free-route block (tiers, cascade, timeouts, resets, ftq queue, lane job fix) **plus** `testing[]`, `summary`, and `ladder` joins | data (Python) | none | M |
 | WP-D2 | Collector: pipeline and triage blocks (chains, reviews, STOP/PUSHDEPLOY, digest); stop emitting `fu-queue-stopped`; mark superseded / ended_at | data (Python) | none | M |
 | WP-D3 | Collector: `accounts[]` with real usage and a labelled estimate; overage state from approval files | data (Python) | D1 | M |
 | WP-D4 | Collector: `pushdeploy` block | data (Python) | none | S |
-| WP-D5 | Sidecar sanitizers and `?view=` slices, ETag, PHP whitelist, payload test | data (Python + PHP) | D1–D4 | M |
+| WP-D5 | Sidecar sanitizers (including `testing[]`, `summary`, `ladder`) and `?view=` slices, ETag, PHP whitelist, payload test | data (Python + PHP) | D1–D4 | M |
 | WP-U0 | Work shell: split `Work.vue`, Simple/Detail switch, 30 s poll + refresh button + "updated" text, design tokens. **No classic fallback.** Old sections remain temporarily until later slices replace them. | UI | none (uses current `GET /tower/workboard` until D5) | L, split in two if over limit |
-| WP-U1 | Simple: status bar, Needs you strip (no FU-queue item) | UI | U0, D2 | M |
+| WP-U1 | Simple: status bar, Needs you strip (no FU-queue item), **and the tappable Free route summary strip** | UI | U0, D1, D2 | M |
 | WP-U2 | Simple: Running now cards with stage ribbon | UI | U0, D2 | M |
 | WP-U3 | Simple: Accounts tiles (real + estimate, p1 has no overage control); Detail: Accounts tab | UI | U0, D3 | M |
 | WP-U4 | Simple: Next up; Detail: Queue tab. **Remove the FU queue and its controls**; update or drop the mount tests that asserted them. | UI | U0, D1, D2 | M |
-| WP-U5 | Detail: Free route tab | UI | U0, D1 | L |
+| WP-U5 | Detail: Free route tab (ranking table, **per-model testing progress**, resets, catalog, OR, auto-merge). Ladder is WP-U5b. | UI | U0, D1 | M |
+| WP-U5b | Detail: **cascade ladder** (SVG or CSS, running jobs, handoff arrows, greyed timeout/disabled rungs, text alternative, mount tests) | UI | U0, D1, U5 | M |
 | WP-U6 | Detail: Pipeline tab (dense table, problem grouping, auto-collapse older than 24 h or superseded, expand) | UI | U0, D2, D5 | L |
 | WP-U7 | Simple Shipping card; Detail: Ship (read-only until S4) and Digest tabs | UI | U0, D2, D4 | M |
 | WP-S1 | **SAFETY** Host: approval store, new verbs (pause/resume/run-now, overage approve/revoke), retire FU and dormant `approve_deploy` verbs, preview and audit endpoints, hard-limit table including p1 | host Python + PHP | D5 | L |
@@ -275,16 +291,16 @@ Common traps (every slice must list the ones that apply in its progress file; nu
 | WP-S4 | **SAFETY** UI: wire pushdeploy Pause / Resume / Run now and per-account overage controls (not p1) into Needs you, Shipping, Accounts | UI | S2, S3, U1, U3, U7 | M |
 | WP-U8 | Polish: responsive, dark mode, a11y pass, empty and error states, before/after screenshots, docs and CHANGELOG. **No version bump.** | UI | all U | M |
 
-Suggested rounds: **Round 1** D1 D2 D4 and U0 in parallel (two Claude profiles plus Codex or Composer reviews), then D3 D5. **Round 2** U1 to U4 (Needs you moves to the top; FU queue comes out). **Round 3** U5 to U7. **Round 4** S1 to S4 (sequential, Alfred line-by-line review). **Round 5** U8; Sarge chooses the release version. The new view is the Work page as soon as each slice merges; there is no compatibility URL.
+Suggested rounds: **Round 1** D1 D2 D4 and U0 in parallel (two Claude profiles plus Codex or Composer reviews), then D3 D5. **Round 2** U1 to U4 (Needs you and the Free route strip move to the top; FU queue comes out). **Round 3** U5, U5b, U6, U7 (U5 then U5b). **Round 4** S1 to S4 (sequential, Alfred line-by-line review). **Round 5** U8; Sarge chooses the release version. The new view is the Work page as soon as each slice merges; there is no compatibility URL.
 
 ### 7.2 Slice details
 
 Each block lists scope, files, mount() or test requirement, and the traps to list in the progress file (WT = section 7 list, numbers = KNOWN-TRAPS).
 
 **WP-D1 Free-route block.**
-Scope: read the five ftq state files listed in 4.1, bounded and read-only; emit `freetier.tiers/cascade/timeouts/resets/queue`; fix the lane to job mapping after confirming the cause in code (F6) and say so in the progress file.
-Files: `tools/workboard/freetier.py`, `collect.py` (wiring), tests under `tools/workboard/tests/`.
-Tests: unittest with fixtures copied from the live files (secrets absent): tiers sorted by rank; epoch floats to ISO; missing file gives block absent, not zero; busy count equals running jobs.
+Scope: read the ftq state files listed in 4.1, bounded and read-only; emit `freetier.tiers/cascade/timeouts/resets/queue`; **also emit `freetier.testing[]`, `freetier.summary`, and `freetier.ladder`** (r3). Derive testing progress from the existing ftq rules (target window, usually 10 jobs; 2 consecutive real failures then a 12 h timeout and a probe; a 3rd timeout within 7 days then disabled) so the UI does not reimplement policy. Include probe-pending lanes even when they are not otherwise in the test queue. `summary` is small enough for `view=summary`. `ladder` is a bounded join of rungs plus running jobs and their handoff lists, no job bodies. Fix the lane to job mapping after confirming the cause in code (F6) and say so in the progress file.
+Files: `tools/workboard/freetier.py`, `collect.py` (wiring), tests under `tools/workboard/tests/`. If this exceeds about 500 lines excluding tests, split the testing / summary / ladder derivation into `tools/workboard/freetier_testing.py` in the same slice only if it still fits; otherwise stop and cut a WP-D1b before merge.
+Tests: unittest with fixtures copied from the live files (secrets absent): tiers sorted by rank; epoch floats to ISO; missing file gives block absent, not zero; busy count equals running jobs; a probation lane with 8/10 passes reports `jobs_done=8`, `jobs_target=10`, `distance.to_ranked=2`; a lane with one consecutive real failure reports `distance.to_timeout=1`; a lane with two timeouts in 7 days reports `distance.to_disabled=1`; `probe_pending: true` appears in `testing[]`; `summary.active/testing/timeout` and `top_ranked` match the fixtures; `ladder.jobs` handoffs preserve wait versus handoff and the reason; a missing cascade file yields empty handoffs, not an error.
 Traps: WT-1 WT-2 WT-7 WT-10 WT-12, 16.
 
 **WP-D2 Pipeline and triage blocks.**
@@ -306,9 +322,9 @@ Tests: unittest with a temp git repo; a missing state file gives `enabled: false
 Traps: WT-1 WT-2 WT-10, 16.
 
 **WP-D5 Sidecar slices and PHP whitelist.**
-Scope: sanitizers for every D1–D4 field; `?view=` slicing; ETag and 304; PHP query whitelist and pass-through of `If-None-Match`; payload size test.
+Scope: sanitizers for every D1–D4 field, **including r3 `freetier.testing[]`, `freetier.summary`, and `freetier.ladder`**; `?view=` slicing; ETag and 304; PHP query whitelist and pass-through of `If-None-Match`; payload size test. `view=summary` carries `freetier.summary` only (not the full lane list or ladder). `view=freeroute` carries tiers, testing, ladder, cascade, resets, catalog, and OR quota.
 Files: `sidecar/workboard.py`, `sidecar/app.py`, `lib/Controller/TowerController.php`, `appinfo/routes.php` (only if a route changes), `sidecar/test_workboard.py`, `tests/unit` PHP test.
-Tests: sanitizer drops unknown keys and keeps known ones for every new block; 400 on an unknown view; 304 round trip; summary under 60 KB on the fixture; the unsliced `GET /tower/workboard` still returns a schema-1 document for the Home tile and nav badge.
+Tests: sanitizer drops unknown keys and keeps known ones for every new block, including `testing[].distance` and ladder handoffs; a bad `action` or `state` is dropped or nulled, not passed through; 400 on an unknown view; 304 round trip; summary under 60 KB on the fixture and does not include `ladder` or the full `lanes` list; the unsliced `GET /tower/workboard` still returns a schema-1 document for the Home tile and nav badge.
 Traps: WT-1 WT-10 WT-11 WT-12, 70, 74.
 
 **WP-U0 Shell.**
@@ -317,10 +333,10 @@ Files: `src/views/Work.vue` (shrinks), new `src/components/work/WorkShell.vue`, 
 mount() tests: mount `Work` with a mocked `fetchBoard`; assert Simple is default; switch persists in `localStorage` and URL; fake timers: one poll per 30 s, none while hidden, none after destroy; the refresh button triggers one load and is disabled while loading; "Updated 12 s ago" and the amber and red thresholds; `problem-count` still emitted; there is no classic query that restores the old chrome.
 Traps: WT-3 WT-4 WT-5 WT-6 WT-9, 17.
 
-**WP-U1 Status bar and Needs you.**
-Scope: verdict pill from attention items, Needs you rows (Needs Sarge answers reuse the current Answer dialog; pushdeploy and STOP rows are read-only until S4), each with cause, age and the single clearing action or "Open detail". The `fu-queue-stopped` item is not rendered even if an old board still sends it.
-mount() tests: empty board shows "All good" and no Needs you section; a Needs Sarge ask, a STOP and a pushdeploy flag each render; a `fu-queue-stopped` fixture row is ignored; Answer still posts `answer_needs_sarge` with the right args; verdict severity ordering; phone width.
-Traps: WT-2 WT-3 WT-4 WT-8, 15, 17.
+**WP-U1 Status bar, Needs you, and Free route strip.**
+Scope: verdict pill from attention items, Needs you rows (Needs Sarge answers reuse the current Answer dialog; pushdeploy and STOP rows are read-only until S4), each with cause, age and the single clearing action or "Open detail". The `fu-queue-stopped` item is not rendered even if an old board still sends it. **Free route summary strip** (r3): from `freetier.summary`, show active count, testing count, timeout count, the next reset countdown (PT, cleaned up on destroy), and the top-ranked model. The whole strip is a button or link that sets `?view=detail&tab=free` (the same switch WP-U0 already owns). Omit the strip when `freetier` or `summary` is absent. No ladder drawing in this slice.
+mount() tests: empty board shows "All good" and no Needs you section; a Needs Sarge ask, a STOP and a pushdeploy flag each render; a `fu-queue-stopped` fixture row is ignored; Answer still posts `answer_needs_sarge` with the right args; verdict severity ordering; phone width. Strip: a fixture with `active=6`, `testing=4`, `timeout=2`, a `next_reset`, and `top_ranked` renders those facts; clicking or pressing Enter on the strip emits or performs the Detail / Free route navigation; a 1 s reset countdown ticks with fake timers and stops on destroy; the strip is absent when `summary` is missing.
+Traps: WT-2 WT-3 WT-4 WT-6 WT-7 WT-8, 15, 17.
 
 **WP-U2 Running now.**
 Scope: running card with title, model chip, lane or account chip, four-step ribbon, elapsed, attempt and ladder text, reviewer family. Stalled items show amber and "no output for N min".
@@ -337,10 +353,17 @@ Scope: merged next-five list with reasons; Queue tab shows ftq counts, jobadvanc
 mount() tests: no element with `data-verb` of `fu_queue_pause`, `fu_queue_resume` or `reorder_queue`; no "Start runner" / "Save order" text; "why waiting" text for usage stop, held and queue position; "+n more" opens the Queue tab; a fixture that still includes a FU `queues[]` entry is ignored.
 Traps: WT-3 WT-4 WT-8, 17 (cite the r2 ruling).
 
-**WP-U5 Free route tab.**
-Scope: tier ranking table with disabled lanes collapsed ("59 disabled", expandable); status chips including `timeout until 8:50 PM`, `probe pending`; cascade timeline; reset countdowns (a 1 s ticker local to the tab, cleaned on destroy); test queue; auto-merge feed; catalog and OR quota.
-mount() tests: 79-lane fixture renders under 200 DOM rows with the collapsed group; tiers sorted by rank; a timeout lane shows its end time in PT; cascade rows show hand-off versus wait; countdown ticks with fake timers and stops on destroy; absent `tiers` hides the table and shows "Not reported yet".
+**WP-U5 Free route tab (no ladder).**
+Scope: the Free route tab chrome and everything except the cascade ladder (that is WP-U5b). Tier ranking table with disabled lanes collapsed ("59 disabled", expandable); status chips including `timeout until 8:50 PM`, `probe pending`. **Per-model testing progress** (r3): a compact row or card per `freetier.testing[]` entry showing jobs done out of the target (for example `8 / 10`), pass/fail so far, the distance to ranked, timed out or disabled ("2 more jobs to rank", "1 more fail to timeout", "1 more timeout in 7 d to disable"), and a probe-pending mark when `probe_pending` is true. Reset countdowns (a 1 s ticker local to the tab, cleaned on destroy); the cascade event list as a readable log (the drawing is U5b); auto-merge feed; catalog and OR quota. Leave a named slot or mount point in the tab (`FreeRouteLadder` or an empty `data-ladder` region) for U5b to fill; U5 must render cleanly with that slot empty.
+Files (keep to about 6): `src/components/work/FreeRouteTab.vue`, `src/components/work/TestingProgress.vue`, a small view-model helper if needed, the tab styles, and the specs. If this would exceed about 500 lines excluding tests, stop and split before merge.
+mount() tests: 79-lane fixture renders under 200 DOM rows with the collapsed group; tiers sorted by rank; a timeout lane shows its end time in PT; a testing row shows `8 / 10`, pass/fail, and the three distance phrases from the fixture; a `probe_pending` row is marked as such; countdown ticks with fake timers and stops on destroy; absent `tiers` hides the table and shows "Not reported yet"; absent `testing` hides the progress panel, not the tab; the ladder slot is present and empty (U5b fills it).
 Traps: WT-2 WT-6 WT-7 WT-13, 15.
+
+**WP-U5b Cascade ladder.**
+Scope: one presentational component, **pure SVG or CSS**, no new heavy dependencies and no `npm install` (trap 25). Draw `freetier.ladder.rungs` as a **vertical ladder in rank order** (rank 1 at the top). Show each running ftq job from `ladder.jobs` as a token on its current rung. Draw arrows for that job's `handoffs`, from lane to lane, labelled with the reason and whether it waited or handed off (solid arrow for a handoff, dashed or annotated for a wait). Disabled and timeout rungs are greyed **and** marked with text (`disabled`, `timeout until 8:50 PM`). Include a text alternative (an ordered list of rungs and a list of "job: from → to · reason · waited/handed off") so the drawing is not the only representation. Phone: the drawing sits in a capped-height pane that scrolls vertically; the text alternative stays visible. Colours are Nextcloud CSS variables only. No D3, mermaid, canvas library, or icon font. Mount into the slot U5 reserved; if U5 is not yet merged, the component must still be testable in isolation.
+Files: `src/components/work/FreeRouteLadder.vue`, its scoped styles (in the SFC or a small adjacent scss file), `src/__tests__/freeRouteLadder.spec.js`, plus a fixture. Stay under about 6 files and 500 lines excluding tests.
+mount() tests: a three-rung fixture with one running job renders rungs in rank order; the job token is on the current lane; a handoff arrow is labelled with the reason and "handed off"; a wait arrow is labelled "waited" (or the agreed wording) and is visually distinct in a way the test can assert (a class or `data-action`); a disabled rung and a timeout rung have a muted class **and** the text mark; the text alternative lists the same rungs and handoffs; an empty `jobs` list draws the ladder with no tokens or arrows; a missing `ladder` block renders nothing (or a "Not reported yet" from the parent, not a throw); no import of a chart or graph library.
+Traps: WT-2 WT-5 WT-8 WT-9 WT-13, 15, 25.
 
 **WP-U6 Pipeline tab.**
 Scope: dense table with filters (account, stage, family, problems only, search), problem groups by cause with counts and bulk Acknowledge for superseded items, **auto-collapse of problems older than 24 h or marked superseded** under a count that expands on click, expand row with timeline, review verdicts and checklist (reuse today's markup), existing per-row actions kept (Stop, Mark grade, Requeue, Move builder).
