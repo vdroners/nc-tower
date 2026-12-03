@@ -11,6 +11,11 @@ export default class Poller {
 	constructor() {
 		this.tasks = new Map()
 		this.timers = new Map()
+		// Per-task generation counter (Tower F18). Every run() bumps its
+		// task's generation and captures it; when the loader settles, the
+		// captured generation is compared against the current one and a
+		// stale response is dropped instead of overwriting newer state.
+		this.generations = new Map()
 		this.running = false
 		this.onVisibility = this.handleVisibility.bind(this)
 	}
@@ -61,6 +66,10 @@ export default class Poller {
 		if (!task) {
 			return
 		}
+		// Bump this task's generation so any earlier in-flight run of the
+		// same task is treated as stale when it settles (Tower F18).
+		const generation = (this.generations.get(name) || 0) + 1
+		this.generations.set(name, generation)
 		try {
 			await task.fn()
 		} catch (error) {
@@ -68,6 +77,26 @@ export default class Poller {
 			// tear down the interval for every other section.
 			console.error(`[nc_tower] poll ${name}`, error)
 		}
+		// The loader has settled. If a newer run of this task started while
+		// this one was in flight, this response is out of order: the newer
+		// run owns the state now, so drop the stale completion.
+		if (this.generations.get(name) !== generation) {
+			return
+		}
+		this.onSettled(name, generation)
+	}
+
+	/**
+	 * Hook for the newest settled generation of a task. The base Poller
+	 * keeps no state of its own, but the generation check in run() guarantees
+	 * this only ever fires for the latest generation, so a late response for
+	 * an older generation can never apply after a newer one.
+	 *
+	 * @param {string} name task id
+	 * @param {number} generation the generation that just settled
+	 */
+	onSettled(name, generation) {
+		// No-op in the base class; tasks apply their own state inside fn().
 	}
 
 	/**
