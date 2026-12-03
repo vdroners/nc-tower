@@ -117,3 +117,16 @@ Verification: 155/155 sidecar tests passed. The installed hook passed for both t
 Known traps: 21 (reproduce the original gate failure), 25 (leave shared dependencies alone), 30 (run the complete Tower sidecar suite and compare progress copies), 75 (record item status and commit).
 
 Found, not fixed: no new findings in this round.
+
+## Fix round 2
+
+After merging local main, the following commands ran at `efb1602c57098a5bf5831fd2bb7cd22ca3f84595`.
+
+| Command | Result |
+| --- | --- |
+| `TMPDIR=/media/4TB/tmp python3 -B -m unittest discover -s sidecar -p 'test_*.py'` | 163/163 passed on rerun |
+| `TMPDIR=/media/4TB/tmp python3 -B -m unittest discover -s sidecar -p 'test_exec.py'` | 11/11 passed |
+
+**Found, not fixed**
+
+- `sidecar/test_parity.py:189` compares two live free-space readings on the root filesystem. They differed on the first full run (one failure in 163 tests). The unchanged suite passed on the second run.
