@@ -445,6 +445,23 @@ class CollectorTest(unittest.TestCase):
         alpha = next(item for item in collect.collect_board(self.config(), now=self.now)["items"] if item["id"] == "alpha")
         self.assertEqual((alpha["verdict"], alpha["review_age_s"]), ("PASS", 5))
 
+    def test_builder_labels_from_live_locks_and_records(self):
+        (self.jobs / ".lock").write_text("123")
+        (self.jobs / ".lock.name").write_text("codex:live-build")
+        runs = self.jobs / "runs"
+        runs.mkdir()
+        (runs / "live.json").write_text(json.dumps({
+            "item": "live-build", "builder": "claude", "started_at": self.now - 300,
+        }))
+        (runs / "bot.json").write_text(json.dumps({"item": "bot-build", "builder": "grokbot"}))
+        (runs / "family.json").write_text(json.dumps({"item": "family-build", "family": "openai"}))
+        with mock.patch.object(collect.locks, "pid_alive", return_value=True):
+            with mock.patch.object(collect.locks, "running_claw_jobs", return_value=["free-build"]):
+                board = collect.collect_board(self.config(), now=self.now)
+        items = {item["id"]: (item["builder"], item["builder_label"]) for item in board["items"]}
+        self.assertEqual(items, {"live-build": ("codex", "Codex"), "bot-build": ("grokbot", "Grok Bot"),
+                                 "family-build": ("codex", "Codex"), "free-build": ("openclaw", "OpenClaw")})
+
     def test_bad_fixtures_do_not_abort(self):
         (self.jobs / "done.log").write_text("not a done row\n")
         (self.jobs / "queue.json").write_text("[]")

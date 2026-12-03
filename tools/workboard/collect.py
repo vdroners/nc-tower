@@ -81,6 +81,9 @@ _BUILDER_IDS = {
     "claude": "cc",
     "grok": "grok",
     "grokjob": "grok",
+    "grokbot": "grokbot",
+    "codex": "codex",
+    "codexjob": "codex",
     "supergrok": "grok",
     "cursor": "cursor",
     "cursorjob": "cursor",
@@ -91,7 +94,7 @@ _BUILDER_IDS = {
 
 
 def _builder_id(value):
-    """Map a lock prefix, tool name, or progress Builder line to cc/grok/cursor/openclaw."""
+    """Normalize a lock prefix, launcher tool, or progress Builder line."""
     if not isinstance(value, str):
         return None
     parts = value.strip().lower().split()
@@ -879,7 +882,7 @@ def _item_tokens(record, usage):
 def _item_account(builder, profile):
     if builder == "cc":
         return f"claude {profile}" if profile else None
-    return {"grok": "supergrok", "codex": "codex", "cursor": "cursor",
+    return {"grok": "supergrok", "grokbot": "supergrok", "codex": "codex", "cursor": "cursor",
             "openclaw": "free lane"}.get(builder)
 
 
@@ -895,11 +898,18 @@ def _make_item(name, facts, records, config, cache, now, history=None):
     parsed_progress = _progress_for(record, name, cache)
     if not isinstance(parsed_progress, dict):
         parsed_progress = {}
+    slot_builder = _builder_id(slot.get("builder"))
+    family = record.get("family")
+    record_builder = _builder_id(record.get("builder")) or _builder_id(record.get("tool"))
+    if record_builder is None and isinstance(family, str):
+        record_builder = "codex" if family.lower() == "openai" else _builder_id(family)
     builder = (
-        _builder_id(record.get("builder"))
-        or _builder_id(queue_row.get("builder"))
-        or _builder_id(slot.get("builder"))
+        (slot_builder if slot.get("alive") else None)
+        or ("openclaw" if facts.get("claw_running") else None)
+        or record_builder
         or _builder_id(done.get("tool"))
+        or slot_builder
+        or _builder_id(queue_row.get("builder"))
         or _builder_id(parsed_progress.get("builder"))
     )
     done_extra = done.get("extra") or {}
@@ -1742,7 +1752,7 @@ def collect_board(config=None, now=None):
             if slot.get("alive"):
                 facts[slot["job"]]["running"] = True
     for name in claw_jobs:
-        facts.setdefault(name, {})["running"] = True
+        facts.setdefault(name, {}).update(running=True, claw_running=True)
     queues = []
     stopped_at = _file_stamp(config.jobs_dir / ".fu-queue.stop")
     queue_pid = queuestate.parse_lock_pid(_tail_text(config.jobs_dir / ".fu-queue.lock", cache))
