@@ -215,7 +215,7 @@ describe('Work view', () => {
 		expect(done.classList.contains('nc-tower-section--open')).toBe(false)
 
 		const work = findNamed(vm, 'Work')
-		expect(work.poller.tasks.get('board').intervalMs).toBe(15000)
+		expect(work.poller.tasks.get('work-summary').intervalMs).toBe(30000)
 		const stop = vi.spyOn(work.poller, 'stop')
 		vm.$destroy()
 		expect(stop).toHaveBeenCalled()
