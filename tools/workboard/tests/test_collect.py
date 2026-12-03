@@ -73,7 +73,7 @@ class CollectorTest(unittest.TestCase):
             board = collect.collect_board(self.config(), now=self.now)
         self.assertEqual(board["schema"], 1)
         self.assertEqual(set(board), {"schema", "generated_at", "collector", "claude", "slots",
-                                      "queues", "items", "providers", "needs_sarge", "ledger",
+                                      "queues", "pools", "items", "providers", "needs_sarge", "ledger",
                                       "freetier"})
         self.assertEqual(board["freetier"]["lanes"], [])
         demo = next(item for item in board["items"] if item["id"] == "demo")
@@ -105,6 +105,227 @@ class CollectorTest(unittest.TestCase):
         ids = {item["id"] for item in board["items"]}
         self.assertIn("old-failed", ids)
         self.assertNotIn("old-ok", ids)
+
+    def test_claude_profiles_from_probe_logs(self):
+        queue = self.jobs / "queue"
+        queue.mkdir()
+        def reading(kind, five, seven):
+            return {"type": kind, "rate_limit_info": {
+                "status": "allowed", "overageInUse": False,
+                "unifiedWindows": {
+                    "five_hour": {"utilization": five, "resetsAt": self.now + 3600},
+                    "seven_day": {"utilization": seven, "resetsAt": self.now + 86400},
+                },
+            }}
+        p1 = queue / "usage-probe-p1.log"
+        p1.write_text("\n".join(map(json.dumps, [
+            reading("result", 0.1, 0.1),
+            reading("result", 0.2, 0.95),
+            reading("rate_limit_event", 0.3, 0.3),
+        ])) + "\n{incomplete")
+        p2 = queue / "usage-probe-p2.log"
+        p2.write_text(json.dumps(reading("rate_limit_event", 0.8, 0.5)))
+        os.utime(p1, (self.now - 12, self.now - 12))
+        os.utime(p2, (self.now - 30, self.now - 30))
+        (self.jobs / ".cc-profile1-hold-until").write_text(collect._iso(self.now + 600))
+
+        claude = collect.collect_board(self.config(), now=self.now)["claude"]
+        self.assertEqual((claude["five_hour"], claude["seven_day"]), (0.8, 0.95))
+        self.assertEqual(claude["resets"]["five_hour"], collect._iso(self.now + 3600))
+        self.assertEqual(claude["profiles"]["p1"]["age_s"], 12)
+        self.assertEqual(claude["profiles"]["p1"]["hold_until"], collect._iso(self.now + 600))
+        self.assertFalse(claude["profiles"]["p2"]["overage"])
+
+        os.utime(p2, (self.now - 1801, self.now - 1801))
+        claude = collect.collect_board(self.config(), now=self.now)["claude"]
+        self.assertTrue(claude["profiles"]["p2"]["stale"])
+        self.assertEqual(claude["five_hour"], 0.2)
+
+        p1.unlink()
+        claude = collect.collect_board(self.config(), now=self.now)["claude"]
+        self.assertIsNone(claude["five_hour"])
+        self.assertTrue(claude["stale"])
+        self.assertEqual(claude["profiles"]["p1"]["status"], "unknown")
+
+        (self.jobs / "claude-usage.json").write_text(json.dumps({
+            "five_hour": 0, "read_at": collect._iso(self.now - 10),
+        }))
+        claude = collect.collect_board(self.config(), now=self.now)["claude"]
+        self.assertEqual(claude["five_hour"], 0)
+        self.assertIn("p2", claude["profiles"])
+
+    def test_launcher_queue_and_pools(self):
+        queue = self.jobs / "queue"
+        queue.mkdir()
+        (queue / "queue.json").write_text(json.dumps({
+            "settings": {"padding": "x" * collect.TAIL_BYTES, "name": "settings"},
+            "jobs": [{"name": "active", "status": "launched"},
+                     {"name": "ready", "status": "queued"},
+                     {"name": "later", "status": "held"},
+                     {"name": "finished", "status": "finished"}],
+        }))
+        fixture = {
+            "cursor-pool": {"pct": 76.5, "resets": "Monday", "as_of_epoch": self.now - 60},
+            "composer-trial": {"count": 0, "limit": 5, "jobs": []},
+            "grok-paid-wait": {"reason": "Usage balance exhausted", "at": collect._iso(self.now - 300),
+                               "first_at": collect._iso(self.now - 600)},
+        }
+        for name, value in fixture.items():
+            (queue / f"{name}.json").write_text(json.dumps(value))
+
+        board = collect.collect_board(self.config(), now=self.now)
+        manifest, = board["queues"]
+        self.assertEqual(manifest["current"], "active")
+        self.assertEqual(manifest["remaining"], 2)
+        self.assertEqual({row["id"]: row["state"] for row in manifest["rows"]},
+                         {"active": "STARTED", "ready": "queued", "later": "held"})
+        pools = {row["id"]: row for row in board["pools"]}
+        self.assertEqual(pools["cursor-pool"], {"id": "cursor-pool", "pct": 76.5,
+                                                "resets": "Monday", "stale": False})
+        self.assertEqual(pools["composer-trial"], {"id": "composer-trial", "count": 0, "limit": 5})
+        self.assertEqual(pools["grok-paid-wait"]["since"], collect._iso(self.now - 600))
+        self.assertEqual(pools["grok-paid-wait"]["reason"], "Usage balance exhausted")
+        stale = collect.collect_board(self.config(), now=self.now + collect.DAY_S)["pools"][0]
+        self.assertTrue(stale["stale"])
+        self.assertIsNone(stale["pct"])
+
+    def test_ledger_reconciles_csv_and_run_costs_in_pacific_time(self):
+        now = datetime.fromisoformat("2026-12-01T02:30:00+00:00").timestamp()
+        (self.jobs / "usage.csv").write_text(
+            "time,job,model,turns,in_tok,out_tok,cache_read,est_cost_usd,result\n"
+            "2026-11-29T18:00,demo,opus,1,2,3,4,1.00,ok\n"
+            "2026-11-25T18:00,earlier,opus,1,2,3,4,3.00,ok\n"
+            "2026-11-23T00:00,monday,opus,1,2,3,4,4.00,ok\n"
+            "2026-11-22T23:59,prior-week,opus,1,2,3,4,8.00,ok\n"
+            "2026-11-29T17:00,csv-only,opus,1,2,3,4,0.50,ok\n"
+            "2026-11-29T16:00,unknown,opus,1,2,3,4,,ok\n"
+        )
+        queue = self.jobs / "queue"
+        queue.mkdir()
+        (queue / "queue.json").write_text('{"jobs":[{"name":"csv-only","status":"held"},'
+                                           '{"name":"unknown","status":"held"}]}')
+        runs = self.jobs / "runs"
+        runs.mkdir()
+        for name, cost, ended in [
+            ("demo", 1.25, "2026-11-30T02:00:12+00:00"),
+            ("run-only", 2.00, "2026-11-30T00:00:00+00:00"),
+            ("record-earlier", 0.75, "2026-11-26T02:00:00+00:00"),
+            ("same-job-retry", 0.25, "2026-11-29T22:00:00+00:00"),
+        ]:
+            path = runs / f"{name}.json"
+            path.write_text(json.dumps({
+                "run_id": name, "item": "demo" if name == "same-job-retry" else name,
+                "builder": "claude", "kind": "build", "status": "ok",
+                "ended_at": ended, "cost_usd": cost,
+            }))
+            stamp = datetime.fromisoformat(ended).timestamp()
+            os.utime(path, (stamp, stamp))
+
+        board = collect.collect_board(self.config(), now=now - 86400)
+        self.assertEqual(board["ledger"], {"today_usd": 4.0, "week_usd": 11.75,
+                                           "saved_usd": None, "saved_basis": "unknown", "partial": True})
+        items = {item["id"]: item for item in board["items"]}
+        self.assertEqual(items["demo"]["usage"], "$1.25")
+        self.assertEqual(items["csv-only"]["usage"], "$0.50")
+        self.assertIsNone(items["unknown"]["usage"])
+
+    def test_ledger_without_sources_keeps_amounts_unknown(self):
+        board = collect.collect_board(self.config(), now=self.now)
+        self.assertIsNone(board["ledger"]["today_usd"])
+        self.assertIsNone(board["ledger"]["week_usd"])
+        self.assertIsNone(board["ledger"]["saved_usd"])
+        self.assertTrue(board["ledger"]["partial"])
+
+    def test_needs_sarge_uses_host_signals_without_echoing_source_text(self):
+        queue = self.jobs / "queue"
+        queue.mkdir()
+        secret = "sk-ant-api03-" + "a" * 48
+        (queue / "grok-paid-wait.json").write_text(json.dumps({"reason": secret}))
+        (self.jobs / ".cc-profile1-hold-until").write_text(collect._iso(self.now + 3600))
+        for name, weekly, short, age in [("p1", 0.95, 0.90, 10), ("p2", 1, 1, 1801)]:
+            probe = queue / f"usage-probe-{name}.log"
+            probe.write_text(json.dumps({"type": "result", "unifiedWindows": {
+                "five_hour": {"utilization": short}, "seven_day": {"utilization": weekly},
+            }}))
+            os.utime(probe, (self.now - age, self.now - age))
+        (self.jobs / ".lock.s2").write_text("12345\n")
+        (self.jobs / ".lock.s2.name").write_text("claude:p2:" + secret)
+        (self.jobs / ".lock.s3").write_text("invalid")
+        (self.jobs / ".lock.s4").write_text("12346")
+        (self.jobs / ".fu-queue.stop").touch()
+        daemon = self.home / "claw" / "freetier" / "daemon.pid"
+        daemon.parent.mkdir(parents=True)
+        daemon.write_text("12347\n")
+        os.utime(daemon, (self.now - 100, self.now - 100))
+        (self.jobs / "needs-sarge.jsonl").write_text(
+            '{"id":"operator-ask","type":"ask","question":"Pick a lane"}\n')
+
+        with mock.patch.object(collect.locks, "pid_alive", side_effect=lambda pid: pid == 12346):
+            board = collect.collect_board(self.config(), now=self.now)
+        rows = {row["id"]: row for row in board["needs_sarge"]}
+        self.assertEqual(set(rows), {"grok-paid-wait", "claude-p1-hold", "claude-p1-weekly",
+                                     "claude-p1-five-hour", "orphaned-slot-2", "ftq-daemon-dead",
+                                     "fu-queue-stopped", "operator-ask"})
+        self.assertEqual(rows["ftq-daemon-dead"]["since"], collect._iso(self.now - 100))
+        self.assertEqual(rows["claude-p1-five-hour"]["since"], collect._iso(self.now - 10))
+        self.assertEqual(rows["ftq-daemon-dead"]["severity"], "error")
+        self.assertNotIn(secret, json.dumps(rows))
+
+    def test_provider_cards_include_paid_runs_and_resolve_legacy_ids(self):
+        runs = self.jobs / "runs"
+        runs.mkdir()
+        queue = self.jobs / "queue"
+        queue.mkdir()
+        (queue / "grok-paid-wait.json").write_text('{"reason":"Usage balance exhausted"}')
+        reset = self.now + 900
+        probe = queue / "usage-probe-p2.log"
+        probe.write_text(json.dumps({"type": "rate_limit_event", "rate_limit_info": {
+            "status": "rejected", "unifiedWindows": {
+                "five_hour": {"utilization": 1, "resetsAt": reset},
+            },
+        }}))
+        os.utime(probe, (self.now - 10, self.now - 10))
+        cc_log = self.jobs / "cc-example.log"
+        cc_log.write_text("===== ccjob profile=2 config_dir=fixture =====\n")
+        chain_log = self.home / "claw-jobs" / "legacy-chain.log"
+        chain_log.parent.mkdir()
+        chain_log.write_text('{"result":{"meta":{"agentMeta":{"provider":"zai"}}}}')
+        cache = collect.FileCache(self.config().cache)
+        collect._tail_text(cc_log, cache)
+        collect._tail_text(chain_log, cache)
+        cache.save()
+
+        def run(name, builder, **values):
+            record = dict(run_id=name, item=name, builder=builder, kind="build", status="ok",
+                          ended_at=collect._iso(self.now - 20))
+            record.update(values)
+            (runs / f"{name}.json").write_text(json.dumps(record))
+        run("cc-a", "claude", profile="p1")
+        run("cc-b", "claude", log=str(cc_log), status="throttled")
+        run("grok-a", "grok", provider="xai")
+        run("codex-a", "codex", provider="openai", status="failed",
+            reason={"category":"provider","detail":"timeout"})
+        run("legacy", "openclaw", provider="nvidia", model="nvidia/moonshotai/kimi")
+        run("model-chain", "openclaw", provider="chain", model="chain", tokens={"zai":{"in":4}})
+        run("legacy-with-log", "openclaw", provider="chain", model="chain", log=str(chain_log))
+        run("unresolved-chain", "openclaw", provider="chain", model="chain")
+        run("unknown-profile", "claude", provider="anthropic")
+
+        providers = {row["id"]: row for row in collect.collect_board(self.config(), now=self.now)["providers"]}
+        self.assertEqual(set(providers), {"claude-p1", "claude-p2", "grok", "codex", "cursor",
+                                          "nvidia-trial", "zai"})
+        self.assertEqual((providers["claude-p1"]["runs"], providers["claude-p1"]["ok"]), (1, 1))
+        self.assertEqual(providers["claude-p2"]["rate_limits"], 1)
+        self.assertEqual(providers["claude-p2"]["state"], "amber")
+        self.assertEqual(providers["claude-p2"]["reset_at"], collect._iso(reset))
+        self.assertEqual(providers["claude-p2"]["backoff_s"], 900)
+        self.assertEqual(providers["grok"]["blocked_reason"], "Usage balance exhausted")
+        self.assertEqual(providers["grok"]["state"], "amber")
+        self.assertEqual(providers["codex"]["timeouts"], 1)
+        self.assertEqual(providers["cursor"]["state"], "unknown")
+        self.assertIsNone(providers["cursor"]["runs"])
+        self.assertEqual(providers["nvidia-trial"]["runs"], 1)
+        self.assertEqual(providers["zai"]["runs"], 2)
 
     def test_atomic_replace_mode_and_stdout(self):
         self.fixture()
@@ -142,8 +363,178 @@ class CollectorTest(unittest.TestCase):
         self.assertEqual(demo["branch"], "claw/demo")
         self.assertTrue((self.home / ".cache/workboard/state.json").is_file())
         with mock.patch.object(collect.donelog, "read_tail", side_effect=AssertionError("cache miss")):
-            second = collect.collect_board(self.config(), now=self.now + 1)
+            second = collect.collect_board(self.config(), now=self.now)
         self.assertEqual(second["items"], first["items"])
+
+    def test_slot_classes_and_free_tier_pause(self):
+        for slot, name in enumerate(("codex:build", "claude:revc2-build",
+                                     "codex:chain-build", "openclaw:free", "cursor:rev-build"), 1):
+            lock = self.jobs / (".lock" if slot == 1 else f".lock.s{slot}")
+            lock.write_text(str(slot))
+            lock.with_name(lock.name + ".name").write_text(name)
+        freetier = self.home / "claw/freetier"
+        freetier.mkdir(parents=True)
+        (freetier / "PAUSE").touch()
+        with mock.patch.object(collect.locks, "pid_alive", side_effect=lambda pid: pid in range(1, 5)):
+            with mock.patch.object(collect.locks, "running_claw_jobs", return_value=["free"]):
+                board = collect.collect_board(self.config(), now=self.now)
+        self.assertEqual(board["slots"], {
+            "used": 1, "max": 3, "builders_used": 1, "builders_max": 3,
+            "reviews": 1, "merge_tests": 1, "free_lanes_running": 1, "paid_slots_used": 3,
+        })
+        self.assertEqual(board["freetier"]["paid_slots"], 3)
+        self.assertIs(board["freetier"]["paused"], True)
+        (freetier / "PAUSE").unlink()
+        (freetier / "queue.json").write_text('{"paused": true}')
+        self.assertIs(collect.collect_board(self.config(), now=self.now)["freetier"]["paused"], True)
+
+    def test_claude_profile_lock_and_usage_model(self):
+        lock = self.jobs / ".lock.s2"
+        lock.write_text("22")
+        os.utime(lock, (self.now - 90, self.now - 90))
+        (self.jobs / ".lock.s2.name").write_text("claude:p2:mdu-s2")
+        (self.jobs / ".lock.s1").write_text("11")
+        (self.jobs / ".lock.s1.name").write_text("claude:p1:ccjob-p1-overage")
+        (self.jobs / "usage.csv").write_text(
+            "2026-11-30 14:52:00,mdu-s2,sonnet,2,1,2,0,0.05,ok\n"
+            "2026-11-30 14:53:00,mdu-s2,opus,2,1,2,0,0.05,ok\n")
+        with mock.patch.object(collect.locks, "pid_alive", return_value=True):
+            board = collect.collect_board(self.config(), now=self.now)
+        self.assertEqual([item["id"] for item in board["items"]], ["mdu-s2"])
+        item = board["items"][0]
+        self.assertEqual((item["builder"], item["profile"], item["model"]), ("cc", "p2", "opus"))
+        self.assertEqual(item["started_at"], collect._iso(self.now - 90))
+
+    def test_item_usage_and_latest_review(self):
+        runs = self.jobs / "runs"
+        runs.mkdir()
+        for name, offset, cost in [("old", 500, 2.50), ("new", 200, 0.375)]:
+            (runs / f"{name}.json").write_text(json.dumps({
+                "item": "alpha", "run_id": name, "builder": "claude", "profile": 2,
+                "family": "claude", "effort": "high", "cost_usd": cost,
+                "tokens": {"anthropic": {"in": 123, "out": 45}, "other": {"in": 10}},
+                "started_at": self.now - offset,
+            }))
+        (self.jobs / "done.log").write_text(
+            "2026-11-30 14:52:00 cursor legacy /missing status=ok model=composer effort=high family=cursor\n")
+        reviews = self.jobs / "reviews"
+        reviews.mkdir()
+        older = reviews / "rev-alpha.md"
+        older.write_text("VERDICT: PASS\n")
+        os.utime(older, (self.now - 100, self.now - 100))
+        latest = reviews / "rev-alpha-r2.md"
+        latest.write_text("# Review\n**VERDICT:** FIX NEEDED\nVERDICT: PASS\nBearer fake-secret\n")
+        os.utime(latest, (self.now - 30, self.now - 30))
+        foreign = reviews / "rev-alphabet.md"
+        foreign.write_text("VERDICT: PASS\n")
+        os.utime(foreign, (self.now - 10, self.now - 10))
+        items = {item["id"]: item for item in collect.collect_board(self.config(), now=self.now)["items"]}
+        alpha = items["alpha"]
+        self.assertEqual((alpha["family"], alpha["effort"], alpha["account"]), ("claude", "high", "claude p2"))
+        self.assertEqual((alpha["cost_usd"], alpha["usage"], alpha["tokens"]), (0.375, "$0.38", {"in": 133, "out": None}))
+        self.assertEqual((alpha["verdict"], alpha["review_age_s"]), ("FIX NEEDED", 30))
+        self.assertNotIn("fake-secret", json.dumps(alpha))
+        legacy = items["legacy"]
+        self.assertEqual((legacy["model"], legacy["family"], legacy["effort"], legacy["account"]),
+                         ("composer", "cursor", "high", "cursor"))
+        self.assertEqual((legacy["cost_usd"], legacy["tokens"], legacy["verdict"], legacy["review_age_s"]),
+                         (None, {"in": None, "out": None}, "pending", None))
+        findings = reviews / "rev-alpha.findings.json"
+        findings.write_text("[]")
+        os.utime(findings, (self.now - 5, self.now - 5))
+        alpha = next(item for item in collect.collect_board(self.config(), now=self.now)["items"] if item["id"] == "alpha")
+        self.assertEqual((alpha["verdict"], alpha["review_age_s"]), ("PASS", 5))
+
+    def test_builder_labels_from_live_locks_and_records(self):
+        (self.jobs / ".lock").write_text("123")
+        (self.jobs / ".lock.name").write_text("codex:live-build")
+        runs = self.jobs / "runs"
+        runs.mkdir()
+        (runs / "live.json").write_text(json.dumps({
+            "item": "live-build", "builder": "claude", "started_at": self.now - 300,
+        }))
+        (runs / "bot.json").write_text(json.dumps({"item": "bot-build", "builder": "grokbot"}))
+        (runs / "family.json").write_text(json.dumps({"item": "family-build", "family": "openai"}))
+        with mock.patch.object(collect.locks, "pid_alive", return_value=True):
+            with mock.patch.object(collect.locks, "running_claw_jobs", return_value=["free-build"]):
+                board = collect.collect_board(self.config(), now=self.now)
+        items = {item["id"]: (item["builder"], item["builder_label"]) for item in board["items"]}
+        self.assertEqual(items, {"live-build": ("codex", "Codex"), "bot-build": ("grokbot", "Grok Bot"),
+                                 "family-build": ("codex", "Codex"), "free-build": ("openclaw", "OpenClaw")})
+
+    def test_completed_stage_from_branch_ancestry_gate_and_activity(self):
+        repo = self.root / "fixture-repo"
+        repo.mkdir()
+
+        def git(*args):
+            subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True)
+
+        git("init", "-b", "main")
+        git("config", "user.name", "Fixture")
+        git("config", "user.email", "fixture@example.test")
+        git("commit", "--allow-empty", "-m", "Base")
+        git("switch", "-c", "feat/landed")
+        git("commit", "--allow-empty", "-m", "Build")
+        git("switch", "main")
+        git("merge", "--ff-only", "feat/landed")
+        git("switch", "-c", "feat/unmerged")
+        git("commit", "--allow-empty", "-m", "Unmerged")
+        runs = self.jobs / "runs"
+        runs.mkdir()
+        for name, branch, commits, kind in [
+            ("landed", "feat/landed", 1, "build"), ("unmerged", "feat/unmerged", 1, "build"),
+            ("rev-check-only", "feat/unmerged", 0, None),
+            ("empty", "feat/unmerged", 0, "build"),
+        ]:
+            (runs / f"{name}.json").write_text(json.dumps({
+                "item": name, "status": "ok", "builder": "cursor", "kind": kind,
+                "branch": branch, "worktree": str(repo), "commits_on_branch": commits,
+                "ended_at": self.now - 7 * 3600,
+            }))
+        (self.jobs / "done.log").write_text(
+            "2026-11-30 07:55:00 cursor rev-check-only /missing status=ok\n")
+        items = {row["id"]: row for row in collect.collect_board(self.config(), now=self.now)["items"]}
+        self.assertEqual(items["landed"]["stage"], "merged")
+        self.assertEqual(items["unmerged"]["stage"], "verifying")
+        self.assertEqual(items["unmerged"]["reason"], "waiting for merge/gate")
+        self.assertEqual(items["unmerged"]["last_activity_s"], 7 * 3600)
+        self.assertEqual(items["check-only"]["stage"], "verifying")
+        self.assertIsNone(items["check-only"]["problem"])
+        self.assertEqual(items["empty"]["stage"], "failed")
+
+    def test_live_item_uses_scrubbed_log_then_queue_metadata(self):
+        log = self.jobs / "live.log"
+        log.write_text("Fetched inputs\nWorking through check 2 (Bearer ghp_FAKE123456789ABCDE)\n")
+        os.utime(log, (self.now - 5, self.now - 5))
+        (self.jobs / ".lock").write_text("222")
+        (self.jobs / ".lock.name").write_text("codex:live-task")
+        queue = self.jobs / "queue"
+        queue.mkdir()
+        (queue / "q.state.json").write_text(json.dumps({"id": "q", "rows": [{
+            "id": "live-task", "state": "STARTED", "title": "Queue title", "why": "Queue why",
+            "now": "Queue activity", "reason": "Queue reason",
+        }]}))
+        runs = self.jobs / "runs"
+        runs.mkdir()
+        (runs / "run.json").write_text(json.dumps({"item": "live-task", "builder": "codex",
+                                                  "log": str(log), "title": "Run title"}))
+        with mock.patch.object(collect.locks, "pid_alive", return_value=True):
+            item = collect.collect_board(self.config(), now=self.now)["items"][0]
+            self.assertIn("Working through check 2", item["now"])
+            self.assertNotIn("FAKE123456789ABCDE", item["now"])
+            self.assertEqual((item["title"], item["why"], item["reason"]),
+                             ("Run title", "Queue why", "Queue reason"))
+            log.unlink()
+            item = collect.collect_board(self.config(), now=self.now)["items"][0]
+            self.assertEqual(item["now"], "Queue activity")
+            lock = self.jobs / ".lock"
+            os.utime(lock, (self.now - 15, self.now - 15))
+            minute = datetime.fromtimestamp(self.now - 15, collect.PT).strftime("%Y%m%d-%H%M")
+            launcher = self.jobs / f"{minute}-live-task.log"
+            launcher.write_text("Launcher activity\n")
+            os.utime(launcher, (self.now - 10, self.now - 10))
+            item = collect.collect_board(self.config(), now=self.now)["items"][0]
+            self.assertEqual(item["now"], "Launcher activity")
 
     def test_bad_fixtures_do_not_abort(self):
         (self.jobs / "done.log").write_text("not a done row\n")
@@ -151,7 +542,11 @@ class CollectorTest(unittest.TestCase):
         (self.jobs / "needs-sarge.jsonl").write_text("not-json\n")
         board = collect.collect_board(self.config(), now=self.now)
         self.assertEqual(board["items"], [])
-        self.assertEqual(board["slots"], {"used": 0, "max": 3})
+        self.assertEqual(board["slots"], {
+            "used": 0, "max": 3, "builders_used": 0, "builders_max": 3,
+            "reviews": 0, "merge_tests": 0, "free_lanes_running": 0, "paid_slots_used": 0,
+        })
+        self.assertIsNone(board["freetier"]["paused"])
 
     def test_once_writes_schema_v1(self):
         self.fixture()
@@ -582,6 +977,45 @@ class CollectorTest(unittest.TestCase):
         self.assertEqual(board["freetier"]["lanes"], [])
         self.assertEqual(board["freetier"]["digest"]["line"], "merged=1 built=2 failed=0")
         self.assertNotIn("RAW-JOB-LOG", json.dumps(board["freetier"]))
+
+    def test_freetier_digest_daemon_and_jobtools_from_live_file_fixtures(self):
+        claw, state, _ = self._freetier_tree()
+        reports = self.jobs / "digests"
+        reports.mkdir()
+        report = reports / "digest-20261130-1450.md"
+        report.write_text("## One-line for Sarge\nMarkdown summary\n")
+        os.utime(report, (self.now - 300, self.now - 300))
+        digest = state / "digest.json"
+        digest.write_text(json.dumps({"last": self.now - 240, "line": "State summary Bearer ghp_FAKE123456789ABCDE"}))
+        os.utime(digest, (self.now - 240, self.now - 240))
+        daemon = claw / "daemon.pid"
+        daemon.write_text("123\n")
+        os.utime(daemon, (self.now - 900, self.now - 900))
+        jobtools = self.home / ".local/bin"
+        jobtools.mkdir(parents=True)
+        (jobtools / "wakegate.py").touch()
+        os.utime(jobtools / "wakegate.py", (self.now - 120, self.now - 120))
+        (jobtools / "pregate.py").touch()
+        os.utime(jobtools / "pregate.py", (self.now - 180, self.now - 180))
+        with mock.patch.object(collect.locks, "pid_alive", side_effect=lambda pid: pid == 123):
+            ft = collect.collect_board(self.config(), now=self.now)["freetier"]
+        self.assertEqual(ft["digest"]["at"], collect._iso(self.now - 240))
+        self.assertIn("State summary", ft["digest"]["line"])
+        self.assertNotIn("FAKE123456789ABCDE", ft["digest"]["line"])
+        self.assertEqual(ft["daemon"], {"alive": True, "pid_alive": True, "since": collect._iso(self.now - 900)})
+        self.assertEqual(ft["jobtools"], {"wakegate": {"present": True, "age_s": 120},
+                                          "pregate": {"present": True, "age_s": 180},
+                                          "poll_precheck": {"present": False, "age_s": None}})
+        os.utime(report, (self.now - 60, self.now - 60))
+        ft = collect.collect_board(self.config(), now=self.now)["freetier"]
+        self.assertEqual(ft["digest"]["line"], "Markdown summary")
+        self.assertIs(ft["daemon"]["pid_alive"], False)
+        daemon.unlink()
+        digest.write_text(json.dumps({"last": self.now}))
+        os.utime(digest, (self.now, self.now))
+        ft = collect.collect_board(self.config(), now=self.now)["freetier"]
+        self.assertEqual(ft["digest"], {"at": collect._iso(self.now), "line": None})
+        self.assertEqual(ft["daemon"], {"alive": None, "pid_alive": None, "since": None})
 
     def test_freetier_call_error_omits_key(self):
         self.fixture()

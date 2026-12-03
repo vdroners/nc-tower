@@ -26,6 +26,8 @@ BUILDER_LABELS = {
     "grok": "SuperGrok",
     "cursor": "Cursor",
     "cc": "Claude",
+    "codex": "Codex",
+    "grokbot": "Grok Bot",
 }
 
 
