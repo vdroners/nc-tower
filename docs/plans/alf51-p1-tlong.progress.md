@@ -102,3 +102,10 @@ FAILED (failures=6, errors=1)
 - Full sidecar unittest rerun passed 167 tests.
 - The implementation range passed gitleaks before the progress commit. Final verification repeats the scan across the full branch and compares both progress files.
 - Systemd and Docker were verified through fixtures and static host checks only. Cost is unavailable in session telemetry.
+
+## Round 1 mergetest fix
+
+- Done in `82fa027`. The long jobs spec inherits Tower's `happy-dom` configuration. All 4 targeted tests passed in 1 file.
+- `fasttest` and `fasttest --full` exited 1 because the helper requires an NC GCS checkout. The direct Tower suites matched the prior Tower counts: 240 Vitest tests across 16 files and 167 sidecar tests passed.
+- `cmp.sh` on the Tower verification summary reported 16 passed files, `EXIT=0`, and an empty new-failures list. Its NC GCS baseline is for a different repository.
+- Known traps: 30 applies. This entry records full suite counts, and `cmp` confirmed the repository and home copies match.
