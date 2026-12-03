@@ -478,8 +478,8 @@ def command_status(command_id: str, commands_dir: str | Path | None = None) -> d
         root_real = root.resolve()
     except OSError:
         return {"ok": False, "state": "unknown", "reason": "unavailable", "http": 200}
-    # processing is still in flight: the runner has claimed it and not finished.
-    for folder, state in (("pending", "pending"), ("processing", "pending"), ("done", None)):
+    # The runner publishes done before removing processing, which may linger.
+    for folder, state in (("done", None), ("pending", "pending"), ("processing", "pending")):
         path = root / folder / f"{safe}.json"
         if not _contained(root_real, path):
             return {"ok": False, "error": "bad_id", "reason": "bad_id", "http": 400}

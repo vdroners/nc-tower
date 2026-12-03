@@ -19,9 +19,17 @@ export default class Poller {
 	 * @param {string} name task id
 	 * @param {Function} fn async loader
 	 * @param {number} intervalMs how often to repeat
+	 * @param {{jitterMs?: number, single?: boolean}} [opts] jitterMs spreads each
+	 *   wait by +/- that many ms; single skips a run while the last is in flight
 	 */
-	add(name, fn, intervalMs) {
-		this.tasks.set(name, { fn, intervalMs })
+	add(name, fn, intervalMs, opts = {}) {
+		this.tasks.set(name, {
+			fn,
+			intervalMs,
+			jitterMs: Number(opts.jitterMs) > 0 ? Number(opts.jitterMs) : 0,
+			single: opts.single === true,
+			inflight: null,
+		})
 	}
 
 	/** Run every task once, then schedule each on its own interval. */
@@ -39,6 +47,7 @@ export default class Poller {
 		document.removeEventListener('visibilitychange', this.onVisibility)
 		for (const timer of this.timers.values()) {
 			clearInterval(timer)
+			clearTimeout(timer)
 		}
 		this.timers.clear()
 	}
@@ -61,6 +70,23 @@ export default class Poller {
 		if (!task) {
 			return
 		}
+		if (task.single && task.inflight) {
+			return task.inflight
+		}
+		const call = this.call(name, task)
+		if (task.single) {
+			task.inflight = call
+			call.then(() => { task.inflight = null })
+		}
+		return call
+	}
+
+	/**
+	 * @param {string} name task id
+	 * @param {object} task the stored task
+	 * @return {Promise<void>} resolves when the loader settles
+	 */
+	async call(name, task) {
 		try {
 			await task.fn()
 		} catch (error) {
@@ -76,6 +102,22 @@ export default class Poller {
 	schedule(name) {
 		const task = this.tasks.get(name)
 		if (!task || this.timers.has(name)) {
+			return
+		}
+		if (task.jitterMs > 0) {
+			const wait = () => {
+				const delta = (Math.random() * 2 - 1) * task.jitterMs
+				this.timers.set(name, setTimeout(() => {
+					if (!this.running) {
+						return
+					}
+					if (document.visibilityState !== 'hidden') {
+						this.run(name)
+					}
+					wait()
+				}, Math.max(1000, task.intervalMs + delta)))
+			}
+			wait()
 			return
 		}
 		this.timers.set(name, setInterval(() => {

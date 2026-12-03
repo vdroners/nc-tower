@@ -61,6 +61,7 @@ _TERMINAL_STATUS = frozenset({
 })
 # Free-tier inputs stay bounded. queue.json is the large one; grades are small.
 _FT_MAX_BYTES = 2 * 1024 * 1024
+_FT_QUEUE_MAX_BYTES = 16 * 1024 * 1024
 _FT_DIGEST_TAIL = 64 * 1024
 _FT_FORBIDDEN = frozenset({".secrets", ".openclaw", ".grok"})
 _ONE_LINE_HEADING = re.compile(
@@ -1524,6 +1525,11 @@ def _freetier_paths(config):
         "lane_day": state / "lane-day.json",
         "grades": config.jobs_dir / "freetier-grades.csv",
         "catalog": state / "catalog.json",
+        "test_queue": state / "test-queue.json",
+        "probation": state / "probation.json",
+        "timeouts": state / "model-timeouts.json",
+        "resets": state / "reset-cache.json",
+        "cascade": state / "cascade-decisions.jsonl",
         "digest_state": state / "digest.json",
         "daemon": claw / "daemon.pid",
         "digests": config.jobs_dir / "digests",
@@ -1548,6 +1554,54 @@ def _load_ft_json(path, cache):
 
     value = cache.get(path, load)
     return value if isinstance(value, dict) else None
+
+
+def _load_ft_queue(path, cache):
+    """The ftq queue is about 3 MB, over _FT_MAX_BYTES. Load it with its own cap and
+    keep a slim copy. (F6: the generic loader returned None for it, so every lane
+    showed idle with no job.) Missing or unreadable returns None."""
+    path = Path(path)
+    if not _freetier_allowed(path) or not path.is_file():
+        return None
+
+    def load(target):
+        try:
+            if target.stat().st_size > _FT_QUEUE_MAX_BYTES or not _freetier_allowed(target):
+                return None
+            data = json.loads(target.read_text(encoding="utf-8"))
+        except (OSError, ValueError, UnicodeError):
+            return None
+        if not isinstance(data, dict):
+            return None
+        import tools.workboard.freetier_testing as freetier_testing
+        return freetier_testing.slim_queue(data)
+
+    value = cache.get(path, load, namespace="ftq-slim")
+    return value if isinstance(value, dict) else None
+
+
+def _load_ft_jsonl_tail(path, lines=20):
+    """Last ``lines`` JSON objects of a small jsonl file. Missing returns None."""
+    path = Path(path)
+    if not _freetier_allowed(path) or not path.is_file():
+        return None
+    try:
+        with path.open("rb") as handle:
+            handle.seek(0, os.SEEK_END)
+            size = handle.tell()
+            handle.seek(max(0, size - _FT_DIGEST_TAIL))
+            data = handle.read(_FT_DIGEST_TAIL)
+    except OSError:
+        return None
+    rows = []
+    for raw in data.decode("utf-8", errors="replace").splitlines()[-(lines + 1):]:
+        try:
+            row = json.loads(raw)
+        except ValueError:
+            continue
+        if isinstance(row, dict):
+            rows.append(row)
+    return rows[-lines:]
 
 
 def _load_grades(path, cache):
@@ -1771,7 +1825,7 @@ def _attach_freetier(board, config, paths, cache, now, done_records, daemon):
         import tools.workboard.freetier as freetier
 
         lanes = _load_ft_json(paths["lanes"], cache)
-        queue = _load_ft_json(paths["queue"], cache)
+        queue = _load_ft_queue(paths["queue"], cache)
         cooldown = _load_ft_json(paths["cooldown"], cache)
         or_quota = _load_ft_json(paths["or_quota"], cache)
         lane_day = _load_ft_json(paths["lane_day"], cache)
@@ -1794,6 +1848,17 @@ def _attach_freetier(board, config, paths, cache, now, done_records, daemon):
             if queue is not None and isinstance(queue.get("jobs"), list):
                 queue_lanes = freetier.running_lane_count(queue)
                 board["slots"]["free_lanes_running"] = max(board["slots"]["free_lanes_running"], queue_lanes)
+            import tools.workboard.freetier_testing as freetier_testing
+            payload.update(freetier_testing.build_blocks(
+                _load_ft_json(paths["test_queue"], cache),
+                _load_ft_json(paths["probation"], cache),
+                _load_ft_json(paths["timeouts"], cache),
+                _load_ft_json(paths["resets"], cache),
+                _load_ft_jsonl_tail(paths["cascade"]),
+                queue,
+                payload.get("lanes") or [],
+                now=now,
+            ))
             payload["daemon"] = daemon
             payload["jobtools"] = _jobtools(config.home, now)
             board["freetier"] = payload
