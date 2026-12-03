@@ -1,6 +1,6 @@
 # TWD S1 progress
 
-STATUS: IN_PROGRESS
+STATUS: DONE
 
 | Item | Status | Commit |
 | --- | --- | --- |
@@ -8,7 +8,7 @@ STATUS: IN_PROGRESS
 | 2. Queues and pools | done | 05aceba |
 | 3. Cost ledger | done | 0eec7b2 |
 | 4. Needs Sarge | done | 4be883d |
-| 10. Provider health | in_progress |  |
+| 10. Provider health | done | 77195b7 |
 
 Item 1 regression on the base: `KeyError: 'five_hour'` (1 failed).
 Item 1 verification: 702 Python tests passed. The installed fasttest targets the nc-gcs layout and rejects the NC Tower worktree.
@@ -20,3 +20,20 @@ Item 4 regression on the prior commit: all seven source-derived fixture alerts w
 Item 4 verification: 708 Python tests passed.
 Item 10 regression on the prior commit: all five paid provider rows were absent and both legacy IDs appeared (1 failed).
 Item 10 verification: 710 Python tests passed. The prior run had one transient failure in the unchanged live-mount free-space assertion.
+
+Final verification from the NC Tower worktree:
+
+- `python3 -m pytest -q tools/workboard/tests sidecar` — 710 passed.
+- Work view Vitest — 1 file, 17 passed.
+- Full NC Tower Vitest — 15 files, 232 passed. The Vite cache was isolated in a temporary directory.
+- `fasttest --full` — EXIT=1 before running suites because the installed runner requires an NC GCS checkout. Its `cmp.sh` reported zero new entries and 11 NC GCS baseline entries absent from that rejected run. The comparison provides no applicable NC Tower counts.
+- The committed progress file and the external progress copy were verified with `cmp`.
+
+Collector decisions:
+
+- Claude's top-level reading uses the highest fresh utilization for each window and carries the reset from that same reading. The fallback handles the launcher’s rate-limit events. A stale override gives way to probe data.
+- The CSV and run ledger reconciles same-job Claude completions within five minutes, preserves distinct retries, and gives a recorded run cost precedence over the CSV estimate.
+- Legacy chain runs contribute only when a real provider is attributable. Claude records without profile evidence are omitted from per-profile counts.
+- S1 supplies the schema 1 alert and provider fields for the later Work view integration.
+
+Known traps — T-a / E14–E17 use nulls, staleness, and partial coverage for unknown data. T-c uses read-only source access and temporary fixture files. Secret masking applies on every new string field. F19 / 19 use the existing Work view mount suite for compatibility. 21 records each fixture regression before implementation. 27 records every slice item and commit. 30 records the full-suite runner mismatch, the direct NC Tower counts, and matching progress files. 32 applies to the later stacked-slice check. 33 uses a uniquely named temporary verification directory.
