@@ -25,3 +25,8 @@ Directories are listed with `os.scandir` (stat only). Reviews: one open per sele
 - `fasttest` / `cmp.sh` unavailable for this worktree (see above).
 - `superseded` is a heuristic (a later `-rN` / `-fix-rN` sibling, status `superseded`, `superseded_by`, or "superseded" in the note). Worth confirming against Sarge's idea of superseded.
 - `triage` flag ids are the file name lower-cased (`stop-alf51-a`), not the raw name.
+
+## Fix round 1 (merge up with main)
+- Merged local `main` `1bde0f8` into the branch (merge commit `c6c6e2a`), clean; `merge-base --is-ancestor main HEAD` exit 0.
+- Fresh counts: `test_pipeline` 12 OK; `discover -s tools/workboard/tests` 590 OK; `sidecar.test_workboard` 93 OK; gitleaks no leaks.
+- Details: `docs/plans/wp-d2-fix-r1.progress.md`.
