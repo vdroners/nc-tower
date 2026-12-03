@@ -19,3 +19,6 @@ Status: **complete** (code commit a53a8c1)
 - Tab list is empty by design; the Free route tab arrives with its slice.
 
 Known traps: 19/20 (all UI tests mount Work and click the real buttons; Simple/Detail and Refresh are always rendered, no seat gating); WT-3 (no existing control removed, all old sections still render under the shell; no FU UI touched, so no r2 ruling cited); WT-4 (problem-count kept, one test updated, see above); WT-5 (Vue 2.7 Options API, no script setup); WT-6 (poller, 1 s ticker and popstate listener all cleaned in beforeDestroy; load guards _isDestroyed; no second poll, App still skips polling on the Work page); WT-9 (theme variables only, test); 25 (no npm install; only a symlink to shared node_modules); 30 (counts above; fasttest unavailable); 33 (mktemp only, nothing deleted). Other listed traps (1, 12, 27-29, 31-32, 34-40, 45, 47-49, 55-56, 58, 60, 63, 66, 71) do not touch this UI-only slice.
+
+## Fix round 1
+Merged main (5a725ea) as 379c819; see wp-u0-fix-r1.progress.md. Full vitest 19 files / 268 passed.
