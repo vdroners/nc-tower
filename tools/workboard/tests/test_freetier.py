@@ -732,7 +732,7 @@ class TestFreetier(unittest.TestCase):
         self.assertIsNone(empty["catalog"]["age_s"])
         self.assertEqual(empty["or_floor"], 100)
         self.assertIsNone(empty["paid_slots"])
-        self.assertIs(empty["paused"], False)
+        self.assertIsNone(empty["paused"])
 
         garbage = build_freetier(
             "lanes",

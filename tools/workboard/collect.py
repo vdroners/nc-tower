@@ -1377,6 +1377,7 @@ def _freetier_paths(config):
     state = claw / "state"
     return {
         "lanes": claw / "lanes.json",
+        "pause": claw / "PAUSE",
         "queue": claw / "queue.json",
         "cooldown": state / "cooldown.json",
         "or_quota": state / "or-quota.json",
@@ -1614,8 +1615,14 @@ def _attach_freetier(board, config, cache, now, done_records):
             catalog if isinstance(catalog, dict) else {},
             _digest_input(config, done_records),
             now=now,
+            paid_slots=board["slots"]["paid_slots_used"],
+            paid_max=board["slots"]["builders_max"],
+            pause_flag=_freetier_allowed(paths["pause"]) and _file_stamp(paths["pause"]) is not None,
         )
         if isinstance(payload, dict):
+            if queue is not None and isinstance(queue.get("jobs"), list):
+                queue_lanes = freetier.running_lane_count(queue)
+                board["slots"]["free_lanes_running"] = max(board["slots"]["free_lanes_running"], queue_lanes)
             board["freetier"] = payload
     except Exception as exc:
         print("workboard-collect: freetier skipped (%s)" % type(exc).__name__, file=sys.stderr)
@@ -1709,7 +1716,7 @@ def collect_board(config=None, now=None):
                          stopped_at if queue_state["state"] == "paused" else None)
     board = {"schema": 1, "generated_at": _iso(now), "collector": VERSION,
              "claude": claude,
-             "slots": {"used": locks.builder_count(slots, claw_jobs), "max": config.max_slots},
+             "slots": locks.slot_summary(slots, claw_jobs, config.max_slots),
              "queues": queues, "pools": pools, "items": items, "providers": providers,
              "needs_sarge": needs, "ledger": ledger_summary}
     _attach_freetier(board, config, cache, now, done_records)

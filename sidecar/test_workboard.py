@@ -357,6 +357,14 @@ class TestWorkboardBF1Fixes(unittest.TestCase):
         # needs_sarge[0].options should be dropped (list of non-str)
         self.assertNotIn("options", data["needs_sarge"][0])
 
+    def test_slots_class_counts_are_allowlisted_nonnegative_integers(self):
+        slots = {"builders_used": 1, "builders_max": 3, "reviews": 2, "merge_tests": 0,
+                 "free_lanes_running": 4, "paid_slots_used": 3}
+        self.assertEqual(sanitize_workboard({"schema": 1, "slots": slots})["slots"], slots)
+        malformed = dict.fromkeys(slots, True)
+        malformed["reviews"] = -1
+        self.assertEqual(sanitize_workboard({"schema": 1, "slots": malformed})["slots"], {})
+
     def test_slots_used_bool_dropped(self):
         payload = {
             "schema": 1,

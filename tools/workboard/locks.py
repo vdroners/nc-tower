@@ -246,9 +246,33 @@ def running_claw_jobs(cmdlines: Optional[Iterable[list[str]]] = None) -> list[st
     return sorted(jobs)
 
 
+def slot_kind(slot: dict) -> str:
+    job = slot.get("job") or ""
+    if slot.get("builder") in {"claw", "openclaw", "freetier"}:
+        return "free_lanes_running"
+    if job.startswith(("chain-", "mergetest-", "merge-test-")):
+        return "merge_tests"
+    if re.match(r"^(?:rev(?:c[0-9]*)?|gate|cg)-", job) or re.search(r"-composer-g[0-9]+$", job):
+        return "reviews"
+    return "builders_used"
+
+
 def builder_count(slots: list[dict], claw_jobs: list[str]) -> int:
-    """
-    Count alive slots + number of claw jobs.
-    """
-    alive_slots = sum(1 for s in slots if s.get('alive', False))
-    return alive_slots + len(claw_jobs)
+    free_jobs = set(claw_jobs)
+    return sum(slot.get("job") not in free_jobs and slot_kind(slot) == "builders_used"
+               for slot in slots if slot.get("alive"))
+
+
+def slot_summary(slots: list[dict], claw_jobs: list[str], maximum: int) -> dict:
+    running = [slot for slot in slots if slot.get("alive")]
+    free_jobs = set(claw_jobs)
+    free_jobs.update(slot["job"] for slot in running
+                     if slot_kind(slot) == "free_lanes_running" and slot.get("job"))
+    reviews = sum(slot_kind(slot) == "reviews" and slot.get("job") not in free_jobs for slot in running)
+    merges = sum(slot_kind(slot) == "merge_tests" and slot.get("job") not in free_jobs for slot in running)
+    builders = builder_count(running, claw_jobs)
+    return {
+        "used": builders, "max": maximum, "builders_used": builders, "builders_max": maximum,
+        "reviews": reviews, "merge_tests": merges, "free_lanes_running": len(free_jobs),
+        "paid_slots_used": builders + reviews + merges,
+    }

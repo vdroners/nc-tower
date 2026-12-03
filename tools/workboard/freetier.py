@@ -554,6 +554,11 @@ def _running(queue):
     return by_lane, escalations, holds
 
 
+def running_lane_count(queue):
+    running, _, _ = _running(queue)
+    return len(running)
+
+
 def _pick_run(slot):
     """Gate wins over build when a lane is doing both, matching status order."""
     if not isinstance(slot, dict):
@@ -671,18 +676,25 @@ def build_freetier(
     catalog,
     digest,
     now=None,
+    *,
+    paid_slots=None,
+    paid_max=PAID_MAX,
+    pause_flag=False,
 ):
     """Build the free-tier object from already-loaded data.
 
-    ``paid_slots`` stays null and ``paused`` stays false: the paid-slot locks
-    and the PAUSE file are host facts this function is not given. ``paid_max``
-    is the fixed cap of 3. ``or_floor`` comes from
+    ``or_floor`` comes from
     lanes_cfg.providers.openrouter.daily_floor when that is an int, else 100.
     """
     now = _clock(now)
     remaining_by, cooldown_rows = _cooldowns(cooldown, now)
     bucket = _day_bucket(lane_day, now)
     running, escalations, holds = _running(queue)
+    paused = queue.get("paused") if isinstance(queue, dict) else None
+    if pause_flag:
+        paused = True
+    elif not isinstance(paused, bool):
+        paused = False if isinstance(queue, dict) and isinstance(queue.get("jobs"), list) else None
     or_remaining, or_limit = _or_quota(or_quota)
     rows = grades_rows if isinstance(grades_rows, (list, tuple)) else []
 
@@ -710,9 +722,9 @@ def build_freetier(
         "or_remaining": or_remaining,
         "or_limit": or_limit,
         "or_floor": _or_floor(lanes_cfg),
-        "paid_slots": None,
-        "paid_max": PAID_MAX,
-        "paused": False,
+        "paid_slots": paid_slots,
+        "paid_max": paid_max,
+        "paused": paused,
         "cooldowns": cooldown_rows,
         "lanes": lanes,
         "catalog": _catalog(catalog, now),

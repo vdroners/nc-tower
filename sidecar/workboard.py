@@ -330,16 +330,11 @@ def _sanitize_claude(obj: dict[str, Any]) -> dict[str, Any]:
 
 def _sanitize_slots(obj: dict[str, Any]) -> dict[str, Any]:
     out = {}
-    # used: int
-    if "used" in obj:
-        v = _sanitize_int(obj["used"])
-        if v is not None:
-            out["used"] = v
-    # max: int
-    if "max" in obj:
-        v = _sanitize_int(obj["max"])
-        if v is not None:
-            out["max"] = v
+    for key in ("used", "max", "builders_used", "builders_max", "reviews", "merge_tests",
+                "free_lanes_running", "paid_slots_used"):
+        value = _sanitize_int(obj.get(key))
+        if value is not None and value >= 0:
+            out[key] = value
     return out
 
 

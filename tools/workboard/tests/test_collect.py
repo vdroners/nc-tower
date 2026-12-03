@@ -366,13 +366,39 @@ class CollectorTest(unittest.TestCase):
             second = collect.collect_board(self.config(), now=self.now + 1)
         self.assertEqual(second["items"], first["items"])
 
+    def test_slot_classes_and_free_tier_pause(self):
+        for slot, name in enumerate(("codex:build", "claude:revc2-build",
+                                     "codex:chain-build", "openclaw:free", "cursor:rev-build"), 1):
+            lock = self.jobs / (".lock" if slot == 1 else f".lock.s{slot}")
+            lock.write_text(str(slot))
+            lock.with_name(lock.name + ".name").write_text(name)
+        freetier = self.home / "claw/freetier"
+        freetier.mkdir(parents=True)
+        (freetier / "PAUSE").touch()
+        with mock.patch.object(collect.locks, "pid_alive", side_effect=lambda pid: pid in range(1, 5)):
+            with mock.patch.object(collect.locks, "running_claw_jobs", return_value=["free"]):
+                board = collect.collect_board(self.config(), now=self.now)
+        self.assertEqual(board["slots"], {
+            "used": 1, "max": 3, "builders_used": 1, "builders_max": 3,
+            "reviews": 1, "merge_tests": 1, "free_lanes_running": 1, "paid_slots_used": 3,
+        })
+        self.assertEqual(board["freetier"]["paid_slots"], 3)
+        self.assertIs(board["freetier"]["paused"], True)
+        (freetier / "PAUSE").unlink()
+        (freetier / "queue.json").write_text('{"paused": true}')
+        self.assertIs(collect.collect_board(self.config(), now=self.now)["freetier"]["paused"], True)
+
     def test_bad_fixtures_do_not_abort(self):
         (self.jobs / "done.log").write_text("not a done row\n")
         (self.jobs / "queue.json").write_text("[]")
         (self.jobs / "needs-sarge.jsonl").write_text("not-json\n")
         board = collect.collect_board(self.config(), now=self.now)
         self.assertEqual(board["items"], [])
-        self.assertEqual(board["slots"], {"used": 0, "max": 3})
+        self.assertEqual(board["slots"], {
+            "used": 0, "max": 3, "builders_used": 0, "builders_max": 3,
+            "reviews": 0, "merge_tests": 0, "free_lanes_running": 0, "paid_slots_used": 0,
+        })
+        self.assertIsNone(board["freetier"]["paused"])
 
     def test_once_writes_schema_v1(self):
         self.fixture()
