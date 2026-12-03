@@ -82,44 +82,47 @@ def classify(row):
     cause = "unknown"
     label = ""
 
-    # Check for rate limit / throttled / provider_wait
-    if any(k in combined for k in ("rate_limit", "throttled", "provider_wait", "rate limit")):
+    # Check specific/prioritized causes before broader substrings
+    if any(k in combined for k in ("rate_limit", "rate_limited", "throttled", "provider_wait", "rate limit", "too many requests")):
         cause = "rate_limit"
         label = "Rate limited or throttled by provider"
-    elif any(k in combined for k in ("context_overflow", "413", "request_too_large", "payload too large")):
+    elif any(k in combined for k in ("context_overflow", "413", "request_too_large", "request too large", "payload too large")):
         cause = "request_too_large"
         label = "Request too large or context overflow"
     elif any(k in combined for k in ("denied_exec", "aborted_denied_execs", "denied command")):
         cause = "denied_exec"
         label = "Denied command execution"
-    elif any(k in combined for k in ("empty_reply", "empty response", "no response content")):
+    elif any(k in combined for k in ("empty_reply", "empty reply", "empty response", "no response content")):
         cause = "empty_reply"
         label = "Empty reply from model"
     elif any(k in combined for k in ("no_commits", "no commits", "zero commits")):
         cause = "no_commits"
         label = "No commits produced"
-    elif any(k in combined for k in ("tests_failed", "test failed", "pytest failed", "phpunit failed")):
-        cause = "tests_failed"
-        label = "Tests failed"
-    elif any(k in combined for k in ("merge_conflict", "merge conflict", "conflict")):
-        cause = "merge_conflict"
-        label = "Merge conflict"
     elif any(k in combined for k in ("merge_test_failed", "merge test failed")):
         cause = "merge_test_failed"
         label = "Merge test failed"
-    elif any(k in combined for k in ("gate_failed", "gate failed", "gate_verdict: fail")):
-        cause = "gate_failed"
-        label = "Gate verification failed"
+    elif any(k in combined for k in ("merge_conflict", "merge conflict", "conflict")):
+        cause = "merge_conflict"
+        label = "Merge conflict"
+    elif any(k in combined for k in ("tests_failed", "tests failed", "test failed", "pytest failed", "phpunit failed", "vitest failed")):
+        cause = "tests_failed"
+        label = "Tests failed"
     elif any(k in combined for k in ("gate_fix_needed", "fix needed", "fix_needed")):
         cause = "gate_fix_needed"
         label = "Gate fix needed"
-    elif any(k in combined for k in ("timeout", "timed out", "deadline exceeded")):
+    elif (
+        any(k in combined for k in ("gate_failed", "gate failed", "gate_verdict: fail"))
+        or gate_verdict in ("fail", "failed", "gate_failed")
+    ):
+        cause = "gate_failed"
+        label = "Gate verification failed"
+    elif any(k in combined for k in ("timeout", "timed out", "deadline exceeded", "maxturns")):
         cause = "timeout"
         label = "Execution timeout"
-    elif any(k in combined for k in ("blocked_input", "blocked input", "input blocked")):
+    elif any(k in combined for k in ("blocked_input", "blocked input", "input blocked", "blocked-secret-scan")):
         cause = "blocked_input"
         label = "Blocked input"
-    elif any(k in combined for k in ("incomplete_unverified", "incomplete", "unverified", "built/incomplete_unverified")):
+    elif any(k in combined for k in ("incomplete_unverified", "incomplete", "unverified")):
         cause = "incomplete_unverified"
         label = "Incomplete or unverified build"
     elif any(k in combined for k in ("provider_error", "provider error", "api error", "gateway error")):
@@ -151,29 +154,41 @@ def _format_age(epoch_diff):
         return f"{int(epoch_diff // 86400)}d ago"
 
 
+def _to_epoch(val):
+    if val is None:
+        return None
+    if hasattr(val, "timestamp"):
+        return float(val.timestamp())
+    try:
+        return float(val)
+    except (TypeError, ValueError):
+        return None
+
+
 def group(items, now):
     """
     items: list of {"job", "ts_epoch", "row": {...}, "review_path": str|None}
     now: current epoch timestamp (or datetime/int/float)
     returns list sorted by severity then count; dedupes the same job+cause.
     """
-    if hasattr(now, "timestamp"):
-        now_epoch = now.timestamp()
-    else:
-        now_epoch = float(now)
+    now_epoch = _to_epoch(now)
 
     if not items:
         return []
 
-    # Deduplicate same job + cause (keeping newest ts_epoch or first encountered)
+    # Deduplicate same job + cause (keeping newest ts_epoch)
     seen_job_cause = set()
     unique_items = []
-    
+
     # Sort items by ts_epoch descending so newest come first for job lists
-    sorted_items = sorted(items, key=lambda x: x.get("ts_epoch", 0), reverse=True)
+    sorted_items = sorted(
+        items,
+        key=lambda x: (_to_epoch(x.get("ts_epoch")) is not None, _to_epoch(x.get("ts_epoch")) or 0.0),
+        reverse=True,
+    )
 
     for item in sorted_items:
-        job = item.get("job")
+        job = item.get("job") or "(unknown)"
         row = item.get("row", {})
         classified = classify(row)
         cause = classified["cause"]
@@ -181,8 +196,9 @@ def group(items, now):
         if key in seen_job_cause:
             continue
         seen_job_cause.add(key)
-        
+
         item_copy = dict(item)
+        item_copy["_job"] = job
         item_copy["_cause"] = cause
         item_copy["_classified"] = classified
         unique_items.append(item_copy)
@@ -201,27 +217,28 @@ def group(items, now):
                 "ts_epochs": [],
             }
         g = groups_map[cause]
-        job = item.get("job")
-        if job and job not in g["jobs"]:
+        job = item["_job"]
+        if job not in g["jobs"]:
             g["jobs"].append(job)
         review_path = item.get("review_path")
         if review_path:
             g["review_paths"].add(review_path)
-        ts = item.get("ts_epoch")
+        ts = _to_epoch(item.get("ts_epoch"))
         if ts is not None:
-            g["ts_epochs"].append(float(ts))
+            g["ts_epochs"].append(ts)
 
     result_groups = []
     for cause, g in groups_map.items():
         jobs = g["jobs"]
         ts_epochs = g["ts_epochs"]
-        oldest_ts = min(ts_epochs) if ts_epochs else now_epoch
-        newest_ts = max(ts_epochs) if ts_epochs else now_epoch
+        if ts_epochs and now_epoch is not None:
+            oldest_age_text = _format_age(now_epoch - min(ts_epochs))
+            newest_age_text = _format_age(now_epoch - max(ts_epochs))
+        else:
+            oldest_age_text = "unknown"
+            newest_age_text = "unknown"
 
-        oldest_age_text = _format_age(now_epoch - oldest_ts)
-        newest_age_text = _format_age(now_epoch - newest_ts)
-
-        review_paths = sorted(list(g["review_paths"]))
+        review_paths = sorted(g["review_paths"])
 
         result_groups.append({
             "cause": cause,
