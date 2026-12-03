@@ -61,6 +61,66 @@
 import NcTowerIcon from './NcTowerIcon.vue'
 
 /**
+ * Compare two cell values for sorting.
+ *
+ * Plain numbers and plain strings keep their old behaviour, but three shapes
+ * that used to fall through to a string compare are now compared properly:
+ *
+ * - dotted version strings ("1.10.0" vs "1.2.0"): compared segment by
+ *   segment, numerically when both segments are numeric ("1.10" > "1.2").
+ *   A prerelease suffix ("-rc.1") sorts after the bare release of the same
+ *   version, matching how the tower lists candidate builds as newer.
+ * - ISO-8601 timestamps with a zone offset ("2026-12-02T11:02:03+00:00"):
+ *   compared as instants (Date.parse), so a later clock time on an earlier
+ *   day no longer wins over string order.
+ * - mixed/garbage values fall back to string compare, as before.
+ *
+ * @param {*} a
+ * @param {*} b
+ * @return {number} negative when a sorts before b
+ */
+function compareCell(a, b) {
+	const sa = String(a ?? '')
+	const sb = String(b ?? '')
+
+	const fa = parseFloat(sa)
+	const fb = parseFloat(sb)
+	if (sa.trim() !== '' && sb.trim() !== '' && !Number.isNaN(fa) && !Number.isNaN(fb)
+		&& String(fa) === sa.trim() && String(fb) === sb.trim()) {
+		return fa - fb
+	}
+
+	const versionRe = /^v?\d+(\.\d+)+(-[0-9A-Za-z.-]+)?$/
+	if (versionRe.test(sa) && versionRe.test(sb)) {
+		const pa = sa.replace(/^v/, '').split('-')
+		const pb = sb.replace(/^v/, '').split('-')
+		const na = pa[0].split('.').map(Number)
+		const nb = pb[0].split('.').map(Number)
+		const len = Math.max(na.length, nb.length)
+		for (let i = 0; i < len; i++) {
+			const d = (na[i] || 0) - (nb[i] || 0)
+			if (d !== 0) return d
+		}
+		// Prerelease suffix: the tower shows "1.10.0-rc.1" as the newer
+		// candidate build, so it sorts after the bare "1.10.0".
+		const preA = pa.length > 1 ? pa[1] : ''
+		const preB = pb.length > 1 ? pb[1] : ''
+		if (preA === preB) return 0
+		if (preA === '') return -1
+		if (preB === '') return 1
+		return preA < preB ? -1 : 1
+	}
+
+	const ta = Date.parse(sa)
+	const tb = Date.parse(sb)
+	if (!Number.isNaN(ta) && !Number.isNaN(tb) && /\d{4}-\d{2}-\d{2}T/.test(sa) && /\d{4}-\d{2}-\d{2}T/.test(sb)) {
+		return ta - tb
+	}
+
+	return sa.localeCompare(sb)
+}
+
+/**
  * One markup, two layouts: a real table on desktop, and below 720 px each row
  * reflows into a stacked card with the column label rendered from data-label.
  * Duplicating the markup per breakpoint is what makes responsive tables rot.
@@ -120,15 +180,7 @@ export default {
 			const col = this.columns.find((c) => c.key === this.sortKey)
 			const key = col?.sortBy || this.sortKey
 			const direction = this.sortAsc ? 1 : -1
-			return [...this.rows].sort((a, b) => {
-				const left = a[key]
-				const right = b[key]
-				const bothNumeric = !Number.isNaN(parseFloat(left)) && !Number.isNaN(parseFloat(right))
-				if (bothNumeric) {
-					return (parseFloat(left) - parseFloat(right)) * direction
-				}
-				return String(left ?? '').localeCompare(String(right ?? '')) * direction
-			})
+			return [...this.rows].sort((a, b) => compareCell(a[key], b[key]) * direction)
 		},
 	},
 	methods: {
