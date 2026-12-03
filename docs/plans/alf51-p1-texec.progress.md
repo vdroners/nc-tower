@@ -4,7 +4,7 @@ Builder: Codex. Model: gpt-6.2-sol. Effort: medium. Family: GPT-6.2 Sol. Cost: u
 
 - [x] 1. Bind exec to the approved diagnostic argv | done | (commit d3c06bccbe2ead656084e2f65041f81a87bef7fe)
 - [x] 2. Fail-first tests, fix, and commit by path | done | (commit d3c06bccbe2ead656084e2f65041f81a87bef7fe)
-- [x] 3. Integrate main, verify gitleaks and worktree cleanliness | done | (commit d3c06bccbe2ead656084e2f65041f81a87bef7fe)
+- [x] 3. Integrate main and verify ancestry | done | (commit efb1602c57098a5bf5831fd2bb7cd22ca3f84595)
 
 Test counts: initial focused run 11 tests with 4 failing subtests; fixed focused run 11/11 passing; post-merge full sidecar suite 155/155 passing. Both used mocked Docker and fixture authorization.
 Known traps: 16 (explicit refusal for unapproved argv), 21 (run red on base), 23 (replace basename acceptance as explicitly required by this job), 30 (run the complete sidecar suite and compare both progress copies), 37 (refuse before Docker exec), 75 (checkbox progress with commit).
@@ -14,12 +14,11 @@ Found, not fixed:
 
 Scope: The Exec dialog default is the approved diagnostic. The existing sidecar spec is included because it encoded basename-based acceptance and the brief requests regression coverage. The UI was used to identify its default and had no edits.
 
-## Final verification
+## Initial verification
 
-- Rebased at start. The closing merge reported “Already up to date” and verified local main `84b5e1721e77792cccf5583282622ca8fcd8c7a9` was an ancestor.
 - Full suite: `PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s sidecar -p 'test_*.py' -v`. Ran 155 tests, OK.
 - `fasttest --full` and the review `cmp.sh` target nc-gcs PHP and JS suites. This Tower slice used the complete sidecar suite and byte-for-byte `cmp` for its progress files.
-- Gitleaks found no leaks in `main..HEAD` before recording progress. Item 3 references the code commit verified above.
+- Gitleaks found no leaks in `main..HEAD` before recording the initial results.
 
 ## Fail-first output
 
@@ -120,7 +119,17 @@ Found, not fixed: no new findings in this round.
 
 ## Fix round 2
 
-After merging local main, the following commands ran at `efb1602c57098a5bf5831fd2bb7cd22ca3f84595`.
+Builder Codex, model gpt-6.2-astra, high effort, GPT-6.2 family. Cost unavailable in session telemetry.
+
+- [x] 1. Merge local main and verify ancestry | done | (commit efb1602c57098a5bf5831fd2bb7cd22ca3f84595)
+- [x] 2. Run full and focused sidecar tests and record counts | done | (commit ab691dbf51cee7825efafe49f4fc044b6fa3473a)
+- [x] 3. Correct F1 and synchronize the repository and job progress copies | done
+
+Before integration, `git merge-base --is-ancestor main HEAD` exited 1. Merge commit `efb1602c5` brought in local main `73848e71c14e49a2c5fe8331d2a9bab8197ff376`, after which the same check exited 0.
+
+Known traps 21, 30, 62 and 75 apply. The ancestry check reproduced the gate failure. The full sidecar rerun, byte comparison of the progress copies, stale-SHA check and per-item commit tracker cover the round-two verification.
+
+The following commands ran at `efb1602c57098a5bf5831fd2bb7cd22ca3f84595`.
 
 | Command | Result |
 | --- | --- |
