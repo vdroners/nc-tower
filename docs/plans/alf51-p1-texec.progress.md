@@ -97,3 +97,23 @@ Ran 11 tests in 0.546s
 
 FAILED (failures=4)
 ```
+
+## Fix round 1
+
+Builder: Codex. Model: gpt-6.2-sol. Effort: medium. Family: GPT-6.2 Sol. Cost: unavailable in session telemetry.
+
+- [x] 1. Run the Tower sidecar suite in pregate | done | (commit 43d766dd2c7fc6223256681fec3d3077b0282495)
+
+The installed gate hook loads `docs/plans/alf51-p1-texec.pregate.json` for this slice. The override runs the full Tower sidecar unittest suite.
+
+Fail-first output from the installed hook (tests exit 1):
+
+```text
+fasttest: /media/4TB/nc-tower-wt/alf51-p1-texec is not an nc-gcs checkout
+```
+
+Verification: 155/155 sidecar tests passed. The installed hook passed for both the plain slice name and the Composer job name. Gitleaks and tests passed in both runs. The bundle and lint checks reported their usual skips for this diff.
+
+Known traps: 21 (reproduce the original gate failure), 25 (leave shared dependencies alone), 30 (run the complete Tower sidecar suite and compare progress copies), 75 (record item status and commit).
+
+Found, not fixed: no new findings in this round.
