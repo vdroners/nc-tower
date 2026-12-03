@@ -80,6 +80,16 @@ class TestWorkboard(unittest.TestCase):
         self.assertIsNone(grok["since"])
         self.assertNotIn(secret, json.dumps(pools))
 
+    def test_needs_sarge_alert_fields(self):
+        secret = "sk-ant-api03-" + "a" * 48
+        alerts = sanitize_workboard({"needs_sarge": [
+            {"id": "orphaned-slot-2", "severity": "error", "text": secret, "since": None, "raw": secret},
+            {"id": "bad-fields", "severity": secret, "text": True, "since": 123},
+        ]})["needs_sarge"]
+        self.assertEqual(set(alerts[0]), {"id", "severity", "text", "since"})
+        self.assertEqual(alerts[1], {"id": "bad-fields"})
+        self.assertNotIn(secret, json.dumps(alerts))
+
     def test_unknown_keys_and_sanitization(self):
         payload = {
             "schema": 1,

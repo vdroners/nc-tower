@@ -368,7 +368,7 @@ def _launcher_queue_state(row):
     return "STARTED" if str(state).lower() in ("launched", "started") else state
 
 
-def _manifests(config, cache):
+def _manifests(config, cache, state):
     paths = sorted(config.jobs_dir.glob("queue/*.state.json"))
     launcher = config.jobs_dir / "queue" / "queue.json"
     paths += [launcher, config.jobs_dir / "queue.json", config.ops_root / "queue.json"]
@@ -386,13 +386,6 @@ def _manifests(config, cache):
         started = {_job_name(row) for row in rows if str(row.get("state", "")).upper() == "STARTED"}
         waiting = [row for row in queuestate.waiting_rows(rows, started)
                    if str(row.get("state", "queued")).lower() in ("queued", "held", "paid_wait", "")]
-        lock_path = config.jobs_dir / ".fu-queue.lock"
-        stop_path = config.jobs_dir / ".fu-queue.stop"
-        try:
-            lock_text = lock_path.read_text(encoding="utf-8")[:100]
-        except OSError:
-            lock_text = None
-        state = queuestate.queue_state(queuestate.parse_lock_pid(lock_text), locks.pid_alive, stop_path.exists())
         current = next((_job_name(row) for row in rows if str(row.get("state", "")).upper() == "STARTED"), None)
         yield data if isinstance(data, dict) else {}, rows, waiting, {
             "id": queue_id,
@@ -1184,6 +1177,61 @@ def _ledger(config, cache, now, records):
                    "saved_usd": None, "saved_basis": "unknown", "partial": partial}
 
 
+def _file_stamp(path):
+    try:
+        return _iso(path.stat().st_mtime)
+    except OSError:
+        return None
+
+
+def _needs_sarge(config, cache, claude, pools, slots, stopped_at):
+    rows = []
+
+    def add(id_, severity, text, since):
+        rows.append({"id": id_, "severity": severity, "text": text, "since": since})
+
+    grok_path = config.jobs_dir / "queue" / "grok-paid-wait.json"
+    if (grok_stamp := _file_stamp(grok_path)) is not None:
+        paid_wait = next((pool for pool in pools if pool["id"] == "grok-paid-wait"), {})
+        add("grok-paid-wait", "warn", "Grok is waiting for paid usage.", paid_wait.get("since") or grok_stamp)
+
+    profiles = claude["profiles"]
+    p1 = profiles["p1"]
+    if p1["on_hold"]:
+        add("claude-p1-hold", "warn", "Claude profile 1 is on hold.",
+            _file_stamp(config.jobs_dir / ".cc-profile1-hold-until"))
+    if not p1["stale"] and p1["seven_day"] is not None and p1["seven_day"] >= 0.95:
+        add("claude-p1-weekly", "warn", "Claude profile 1 weekly usage has reached 95%.", p1["read_at"])
+    for name, profile in profiles.items():
+        usage = profile["five_hour"]
+        if not profile["stale"] and usage is not None and usage >= 0.90:
+            add(f"claude-{name}-five-hour", "warn",
+                f"Claude profile {name[-1]} five-hour usage has reached 90%.", profile["read_at"])
+
+    for slot in slots:
+        if slot["orphaned"]:
+            number = slot["slot"]
+            path = config.jobs_dir / (".lock" if number == 1 else f".lock.s{number}")
+            add(f"orphaned-slot-{number}", "error", f"Builder slot {number} has an orphaned lock.", _file_stamp(path))
+
+    daemon = config.home / "claw" / "freetier" / "daemon.pid"
+    if _freetier_allowed(daemon):
+        pid = queuestate.parse_lock_pid(_tail_text(daemon, cache))
+        if pid is not None and not locks.pid_alive(pid):
+            add("ftq-daemon-dead", "error", "The free-tier queue daemon is down.", _file_stamp(daemon))
+    if stopped_at:
+        add("fu-queue-stopped", "warn", "The FU queue is stopped.", stopped_at)
+
+    for line in _tail_text(config.jobs_dir / "needs-sarge.jsonl", cache).splitlines()[-100:]:
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(event, dict):
+            rows.append(event)
+    return rows
+
+
 def _freetier_allowed(path):
     """True when path is not a secret, env, prompt, or home-agent file.
 
@@ -1477,7 +1525,10 @@ def collect_board(config=None, now=None):
     for name in claw_jobs:
         facts.setdefault(name, {})["running"] = True
     queues = []
-    for _, rows, waiting, summary in _manifests(config, cache):
+    stopped_at = _file_stamp(config.jobs_dir / ".fu-queue.stop")
+    queue_pid = queuestate.parse_lock_pid(_tail_text(config.jobs_dir / ".fu-queue.lock", cache))
+    queue_state = queuestate.queue_state(queue_pid, locks.pid_alive, stopped_at is not None)
+    for _, rows, waiting, summary in _manifests(config, cache, queue_state):
         queues.append(summary)
         for position, row in enumerate(waiting, 1):
             name = _job_name(row)
@@ -1537,18 +1588,14 @@ def collect_board(config=None, now=None):
                   "rate_limits": value["rate_limits"], "timeouts": value["timeouts"],
                   "backoff_s": 0 if value["backoff_now"] else None,
                   "last_success": value["last_success"]} for key, value in sorted(health.items())]
-    needs = []
-    for line in _tail_text(config.jobs_dir / "needs-sarge.jsonl", cache).splitlines()[-100:]:
-        try:
-            value = json.loads(line)
-        except ValueError:
-            continue
-        if isinstance(value, dict):
-            needs.append(value)
+    claude = _usage(config, cache, now)
+    pools = _pool_summaries(config, cache, now)
+    needs = _needs_sarge(config, cache, claude, pools, slots,
+                         stopped_at if queue_state["state"] == "paused" else None)
     board = {"schema": 1, "generated_at": _iso(now), "collector": VERSION,
-             "claude": _usage(config, cache, now),
+             "claude": claude,
              "slots": {"used": locks.builder_count(slots, claw_jobs), "max": config.max_slots},
-             "queues": queues, "pools": _pool_summaries(config, cache, now), "items": items, "providers": providers,
+             "queues": queues, "pools": pools, "items": items, "providers": providers,
              "needs_sarge": needs, "ledger": ledger_summary}
     _attach_freetier(board, config, cache, now, done_records)
     cache.save()

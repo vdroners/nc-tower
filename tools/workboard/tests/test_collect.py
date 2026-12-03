@@ -236,6 +236,41 @@ class CollectorTest(unittest.TestCase):
         self.assertIsNone(board["ledger"]["saved_usd"])
         self.assertTrue(board["ledger"]["partial"])
 
+    def test_needs_sarge_uses_host_signals_without_echoing_source_text(self):
+        queue = self.jobs / "queue"
+        queue.mkdir()
+        secret = "sk-ant-api03-" + "a" * 48
+        (queue / "grok-paid-wait.json").write_text(json.dumps({"reason": secret}))
+        (self.jobs / ".cc-profile1-hold-until").write_text(collect._iso(self.now + 3600))
+        for name, weekly, short, age in [("p1", 0.95, 0.90, 10), ("p2", 1, 1, 1801)]:
+            probe = queue / f"usage-probe-{name}.log"
+            probe.write_text(json.dumps({"type": "result", "unifiedWindows": {
+                "five_hour": {"utilization": short}, "seven_day": {"utilization": weekly},
+            }}))
+            os.utime(probe, (self.now - age, self.now - age))
+        (self.jobs / ".lock.s2").write_text("12345\n")
+        (self.jobs / ".lock.s2.name").write_text("claude:p2:" + secret)
+        (self.jobs / ".lock.s3").write_text("invalid")
+        (self.jobs / ".lock.s4").write_text("12346")
+        (self.jobs / ".fu-queue.stop").touch()
+        daemon = self.home / "claw" / "freetier" / "daemon.pid"
+        daemon.parent.mkdir(parents=True)
+        daemon.write_text("12347\n")
+        os.utime(daemon, (self.now - 100, self.now - 100))
+        (self.jobs / "needs-sarge.jsonl").write_text(
+            '{"id":"operator-ask","type":"ask","question":"Pick a lane"}\n')
+
+        with mock.patch.object(collect.locks, "pid_alive", side_effect=lambda pid: pid == 12346):
+            board = collect.collect_board(self.config(), now=self.now)
+        rows = {row["id"]: row for row in board["needs_sarge"]}
+        self.assertEqual(set(rows), {"grok-paid-wait", "claude-p1-hold", "claude-p1-weekly",
+                                     "claude-p1-five-hour", "orphaned-slot-2", "ftq-daemon-dead",
+                                     "fu-queue-stopped", "operator-ask"})
+        self.assertEqual(rows["ftq-daemon-dead"]["since"], collect._iso(self.now - 100))
+        self.assertEqual(rows["claude-p1-five-hour"]["since"], collect._iso(self.now - 10))
+        self.assertEqual(rows["ftq-daemon-dead"]["severity"], "error")
+        self.assertNotIn(secret, json.dumps(rows))
+
     def test_atomic_replace_mode_and_stdout(self):
         self.fixture()
         target = self.ops / "state" / "workboard.json"

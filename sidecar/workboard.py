@@ -545,6 +545,13 @@ def _sanitize_needs_sarge(obj: dict[str, Any]) -> dict[str, Any]:
                 if key == "via" and v is not None and v not in ("board", "chat"):
                     continue
                 out[key] = v
+    if obj.get("severity") in ("warn", "error"):
+        out["severity"] = obj["severity"]
+    for key in ("text", "since"):
+        if key in obj:
+            value = _sanitize_nullable_str(obj[key], key)
+            if value is not _DROP:
+                out[key] = value[:200] if value is not None else None
     # option_index: nullable int
     if "option_index" in obj:
         v = _sanitize_nullable_int(obj["option_index"])
