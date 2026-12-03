@@ -90,6 +90,17 @@ class TestWorkboard(unittest.TestCase):
         self.assertEqual(alerts[1], {"id": "bad-fields"})
         self.assertNotIn(secret, json.dumps(alerts))
 
+    def test_provider_hints_are_allowlisted_and_masked(self):
+        secret = "sk-ant-api03-" + "a" * 48
+        good, bad = sanitize_workboard({"providers": [
+            {"id": "grok", "state": "amber", "backoff_now": True, "reset_at": None,
+             "blocked_reason": secret, "extra": secret},
+            {"id": "codex", "state": secret, "backoff_now": 1, "reset_at": False},
+        ]})["providers"]
+        self.assertEqual(set(good), {"id", "state", "backoff_now", "reset_at", "blocked_reason"})
+        self.assertEqual(bad, {"id": "codex"})
+        self.assertNotIn(secret, json.dumps(good))
+
     def test_unknown_keys_and_sanitization(self):
         payload = {
             "schema": 1,

@@ -520,11 +520,15 @@ def _sanitize_provider(obj: dict[str, Any]) -> dict[str, Any]:
             v = _sanitize_nullable_int(obj[key])
             if v is not _DROP:
                 out[key] = v
-    # last_success: nullable str
-    if "last_success" in obj:
-        v = _sanitize_nullable_str(obj["last_success"], "last_success")
-        if v is not _DROP:
-            out["last_success"] = v
+    for key in ("last_success", "reset_at", "blocked_reason"):
+        if key in obj:
+            value = _sanitize_nullable_str(obj[key], key)
+            if value is not _DROP:
+                out[key] = value[:200] if value is not None else None
+    if obj.get("state") in ("green", "amber", "red", "unknown", "stale"):
+        out["state"] = obj["state"]
+    if (backoff := _sanitize_bool(obj.get("backoff_now"))) is not None:
+        out["backoff_now"] = backoff
     return out
 
 

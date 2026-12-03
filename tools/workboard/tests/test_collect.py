@@ -271,6 +271,62 @@ class CollectorTest(unittest.TestCase):
         self.assertEqual(rows["ftq-daemon-dead"]["severity"], "error")
         self.assertNotIn(secret, json.dumps(rows))
 
+    def test_provider_cards_include_paid_runs_and_resolve_legacy_ids(self):
+        runs = self.jobs / "runs"
+        runs.mkdir()
+        queue = self.jobs / "queue"
+        queue.mkdir()
+        (queue / "grok-paid-wait.json").write_text('{"reason":"Usage balance exhausted"}')
+        reset = self.now + 900
+        probe = queue / "usage-probe-p2.log"
+        probe.write_text(json.dumps({"type": "rate_limit_event", "rate_limit_info": {
+            "status": "rejected", "unifiedWindows": {
+                "five_hour": {"utilization": 1, "resetsAt": reset},
+            },
+        }}))
+        os.utime(probe, (self.now - 10, self.now - 10))
+        cc_log = self.jobs / "cc-example.log"
+        cc_log.write_text("===== ccjob profile=2 config_dir=fixture =====\n")
+        chain_log = self.home / "claw-jobs" / "legacy-chain.log"
+        chain_log.parent.mkdir()
+        chain_log.write_text('{"result":{"meta":{"agentMeta":{"provider":"zai"}}}}')
+        cache = collect.FileCache(self.config().cache)
+        collect._tail_text(cc_log, cache)
+        collect._tail_text(chain_log, cache)
+        cache.save()
+
+        def run(name, builder, **values):
+            record = dict(run_id=name, item=name, builder=builder, kind="build", status="ok",
+                          ended_at=collect._iso(self.now - 20))
+            record.update(values)
+            (runs / f"{name}.json").write_text(json.dumps(record))
+        run("cc-a", "claude", profile="p1")
+        run("cc-b", "claude", log=str(cc_log), status="throttled")
+        run("grok-a", "grok", provider="xai")
+        run("codex-a", "codex", provider="openai", status="failed",
+            reason={"category":"provider","detail":"timeout"})
+        run("legacy", "openclaw", provider="nvidia", model="nvidia/moonshotai/kimi")
+        run("model-chain", "openclaw", provider="chain", model="chain", tokens={"zai":{"in":4}})
+        run("legacy-with-log", "openclaw", provider="chain", model="chain", log=str(chain_log))
+        run("unresolved-chain", "openclaw", provider="chain", model="chain")
+        run("unknown-profile", "claude", provider="anthropic")
+
+        providers = {row["id"]: row for row in collect.collect_board(self.config(), now=self.now)["providers"]}
+        self.assertEqual(set(providers), {"claude-p1", "claude-p2", "grok", "codex", "cursor",
+                                          "nvidia-trial", "zai"})
+        self.assertEqual((providers["claude-p1"]["runs"], providers["claude-p1"]["ok"]), (1, 1))
+        self.assertEqual(providers["claude-p2"]["rate_limits"], 1)
+        self.assertEqual(providers["claude-p2"]["state"], "amber")
+        self.assertEqual(providers["claude-p2"]["reset_at"], collect._iso(reset))
+        self.assertEqual(providers["claude-p2"]["backoff_s"], 900)
+        self.assertEqual(providers["grok"]["blocked_reason"], "Usage balance exhausted")
+        self.assertEqual(providers["grok"]["state"], "amber")
+        self.assertEqual(providers["codex"]["timeouts"], 1)
+        self.assertEqual(providers["cursor"]["state"], "unknown")
+        self.assertIsNone(providers["cursor"]["runs"])
+        self.assertEqual(providers["nvidia-trial"]["runs"], 1)
+        self.assertEqual(providers["zai"]["runs"], 2)
+
     def test_atomic_replace_mode_and_stdout(self):
         self.fixture()
         target = self.ops / "state" / "workboard.json"

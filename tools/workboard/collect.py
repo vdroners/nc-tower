@@ -45,7 +45,7 @@ from sidecar.workboard import sanitize_workboard
 VERSION = "1.0.0"
 DAY_S = 86400
 PT = ZoneInfo("America/Los_Angeles")
-CLAUDE_STALE_S = 30 * 60
+CLAUDE_STALE_S = readat.AMBER_AFTER_S
 CLAUDE_WINDOWS = ("five_hour", "seven_day")
 TAIL_BYTES = 256 * 1024
 _GATE_NAME = re.compile(r"^revc\d+-")
@@ -195,9 +195,11 @@ class FileCache:
         except (OSError, ValueError, UnicodeError):
             pass
 
-    def get(self, path, loader):
+    def get(self, path, loader, namespace=None):
         path = Path(path)
         key = str(path.absolute())
+        if namespace:
+            key = f"{namespace}:{key}"
         try:
             stat = path.stat()
         except OSError:
@@ -1177,6 +1179,123 @@ def _ledger(config, cache, now, records):
                    "saved_usd": None, "saved_basis": "unknown", "partial": partial}
 
 
+def _provider_log_path(value, root):
+    if not isinstance(value, str):
+        return None
+    try:
+        path = Path(value).resolve()
+        return path if path.is_relative_to(root.resolve()) and not _blocked(path) else None
+    except (OSError, ValueError, RuntimeError):
+        return None
+
+
+def _claude_log_profile(path):
+    try:
+        with path.open("rb") as handle:
+            match = re.match(rb"===== ccjob profile=([12])\b", handle.read(128))
+            return f"p{match[1].decode('ascii')}" if match else None
+    except OSError:
+        return None
+
+
+def _chain_log_provider(path):
+    # Legacy chain records can omit the provider saved in OpenClaw's agent metadata.
+    try:
+        with path.open("rb") as handle:
+            handle.seek(0, os.SEEK_END)
+            handle.seek(max(0, handle.tell() - TAIL_BYTES))
+            text = handle.read(TAIL_BYTES).decode("utf-8", errors="replace")
+    except OSError:
+        return None
+    decoder = json.JSONDecoder()
+    provider = None
+    for match in re.finditer(r'"agentMeta"\s*:\s*(?=\{)', text):
+        try:
+            meta, _ = decoder.raw_decode(text, match.end())
+        except ValueError:
+            continue
+        value = meta.get("provider")
+        if isinstance(value, str) and re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,39}", value):
+            provider = value
+    return provider
+
+
+def _provider_records(config, cache, records, done_records):
+    done_profiles = {
+        row["log"]: profile
+        for row in done_records
+        if _builder_id(row.get("tool")) == "cc"
+        and (profile := provider_health.claude_profile(row.get("extra", {}).get("profile")))
+    }
+    for record in records:
+        log = record.get("log")
+        if record.get("builder") in provider_health.CLAUDE_BUILDERS:
+            profile = provider_health.claude_profile(record.get("profile") or record.get("cc_profile"))
+            if not profile and isinstance(log, str):
+                profile = done_profiles.get(log)
+            if not profile and (path := _provider_log_path(log, config.jobs_dir)):
+                profile = cache.get(path, _claude_log_profile, namespace="claude-profile")
+            if profile:
+                record = dict(record, profile=profile)
+        elif record.get("builder") == "openclaw" and record.get("provider") == "chain":
+            if not record.get("tokens") and not record.get("resolved_provider"):
+                if path := _provider_log_path(log, config.claw_jobs_dir):
+                    record = dict(record, resolved_provider=cache.get(path, _chain_log_provider, namespace="chain-provider"))
+        yield record
+
+
+def _claude_provider_hint(profile, now):
+    resets = {key: when for key, value in profile["resets"].items()
+              if (when := _epoch(value)) is not None and when > now}
+    if profile.get("on_hold"):
+        return "amber", profile["hold_until"], "Claude profile is on hold."
+    if profile["stale"]:
+        return "stale", None, None
+
+    short = profile["five_hour"]
+    weekly = profile["seven_day"]
+    limits = []
+    if short is not None and short >= 0.85:
+        limits.append("five_hour")
+    if weekly is not None and weekly >= 0.98:
+        limits.append("seven_day")
+    if limits or profile["status"] == "rejected" or profile["overage"]:
+        reset = max((resets[key] for key in limits if key in resets), default=None)
+        if not limits and not profile["overage"]:
+            reset = resets.get("five_hour") or resets.get("seven_day")
+        return "amber", _iso(reset), "Claude usage gate is active."
+    if profile["status"] == "allowed_warning":
+        return "amber", _iso(resets.get("five_hour") or resets.get("seven_day")), None
+    if short is not None or weekly is not None:
+        return None, _iso(resets.get("five_hour") or resets.get("seven_day")), None
+    return None, None, None
+
+
+def _provider_summaries(config, cache, now, records, done_records, claude, pools):
+    records = _provider_records(config, cache, records, done_records)
+    health = provider_health.provider_health(records, now=datetime.fromtimestamp(now, timezone.utc))
+    hints = {f"claude-{name}": _claude_provider_hint(profile, now)
+             for name, profile in claude["profiles"].items()}
+    if _file_stamp(config.jobs_dir / "queue" / "grok-paid-wait.json") is not None:
+        grok = next((pool for pool in pools if pool["id"] == "grok-paid-wait"), {})
+        reason = grok.get("reason")
+        hints["grok"] = ("amber", None, reason if isinstance(reason, str) and reason.strip()
+                         else "Grok is waiting for paid usage.")
+
+    rows = []
+    for key in sorted(set(health) | set(provider_health.PAID_PROVIDERS)):
+        stats = health.get(key, {})
+        state, reset, blocked = hints.get(key, (None, None, None))
+        backoff = bool(blocked or stats.get("backoff_now"))
+        seconds = math.ceil(_epoch(reset) - now) if reset and backoff else None
+        rows.append({"id": key, "runs": stats.get("runs"), "ok": stats.get("ok"),
+                     "rate_limits": stats.get("rate_limits"), "timeouts": stats.get("timeouts"),
+                     "backoff_now": backoff, "backoff_s": seconds if seconds and seconds > 0 else None,
+                     "last_success": stats.get("last_success"), "state": state or stats.get("state", "unknown"),
+                     "reset_at": reset, "blocked_reason": blocked})
+    return rows
+
+
 def _file_stamp(path):
     try:
         return _iso(path.stat().st_mtime)
@@ -1583,13 +1702,9 @@ def collect_board(config=None, now=None):
                 continue
             items.append(item)
     items.sort(key=lambda item: item["id"])
-    health = provider_health.provider_health(records, now=datetime.fromtimestamp(now, timezone.utc))
-    providers = [{"id": key, "runs": value["runs"], "ok": value["ok"],
-                  "rate_limits": value["rate_limits"], "timeouts": value["timeouts"],
-                  "backoff_s": 0 if value["backoff_now"] else None,
-                  "last_success": value["last_success"]} for key, value in sorted(health.items())]
     claude = _usage(config, cache, now)
     pools = _pool_summaries(config, cache, now)
+    providers = _provider_summaries(config, cache, now, records, done_records, claude, pools)
     needs = _needs_sarge(config, cache, claude, pools, slots,
                          stopped_at if queue_state["state"] == "paused" else None)
     board = {"schema": 1, "generated_at": _iso(now), "collector": VERSION,
