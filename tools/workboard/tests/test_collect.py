@@ -225,9 +225,9 @@ class CollectorTest(unittest.TestCase):
         self.assertEqual(board["ledger"], {"today_usd": 4.0, "week_usd": 11.75,
                                            "saved_usd": None, "saved_basis": "unknown", "partial": True})
         items = {item["id"]: item for item in board["items"]}
-        self.assertEqual(items["demo"]["usage"], "2 builds, $1.50")
-        self.assertEqual(items["csv-only"]["usage"], "1 builds, $0.50")
-        self.assertEqual(items["unknown"]["usage"], "1 builds, cost unknown")
+        self.assertEqual(items["demo"]["usage"], "$1.25")
+        self.assertEqual(items["csv-only"]["usage"], "$0.50")
+        self.assertIsNone(items["unknown"]["usage"])
 
     def test_ledger_without_sources_keeps_amounts_unknown(self):
         board = collect.collect_board(self.config(), now=self.now)
@@ -404,6 +404,46 @@ class CollectorTest(unittest.TestCase):
         item = board["items"][0]
         self.assertEqual((item["builder"], item["profile"], item["model"]), ("cc", "p2", "opus"))
         self.assertEqual(item["started_at"], collect._iso(self.now - 90))
+
+    def test_item_usage_and_latest_review(self):
+        runs = self.jobs / "runs"
+        runs.mkdir()
+        for name, offset, cost in [("old", 500, 2.50), ("new", 200, 0.375)]:
+            (runs / f"{name}.json").write_text(json.dumps({
+                "item": "alpha", "run_id": name, "builder": "claude", "profile": 2,
+                "family": "claude", "effort": "high", "cost_usd": cost,
+                "tokens": {"anthropic": {"in": 123, "out": 45}, "other": {"in": 10}},
+                "started_at": self.now - offset,
+            }))
+        (self.jobs / "done.log").write_text(
+            "2026-11-30 14:52:00 cursor legacy /missing status=ok model=composer effort=high family=cursor\n")
+        reviews = self.jobs / "reviews"
+        reviews.mkdir()
+        older = reviews / "rev-alpha.md"
+        older.write_text("VERDICT: PASS\n")
+        os.utime(older, (self.now - 100, self.now - 100))
+        latest = reviews / "rev-alpha-r2.md"
+        latest.write_text("# Review\n**VERDICT:** FIX NEEDED\nVERDICT: PASS\nBearer fake-secret\n")
+        os.utime(latest, (self.now - 30, self.now - 30))
+        foreign = reviews / "rev-alphabet.md"
+        foreign.write_text("VERDICT: PASS\n")
+        os.utime(foreign, (self.now - 10, self.now - 10))
+        items = {item["id"]: item for item in collect.collect_board(self.config(), now=self.now)["items"]}
+        alpha = items["alpha"]
+        self.assertEqual((alpha["family"], alpha["effort"], alpha["account"]), ("claude", "high", "claude p2"))
+        self.assertEqual((alpha["cost_usd"], alpha["usage"], alpha["tokens"]), (0.375, "$0.38", {"in": 133, "out": None}))
+        self.assertEqual((alpha["verdict"], alpha["review_age_s"]), ("FIX NEEDED", 30))
+        self.assertNotIn("fake-secret", json.dumps(alpha))
+        legacy = items["legacy"]
+        self.assertEqual((legacy["model"], legacy["family"], legacy["effort"], legacy["account"]),
+                         ("composer", "cursor", "high", "cursor"))
+        self.assertEqual((legacy["cost_usd"], legacy["tokens"], legacy["verdict"], legacy["review_age_s"]),
+                         (None, {"in": None, "out": None}, "pending", None))
+        findings = reviews / "rev-alpha.findings.json"
+        findings.write_text("[]")
+        os.utime(findings, (self.now - 5, self.now - 5))
+        alpha = next(item for item in collect.collect_board(self.config(), now=self.now)["items"] if item["id"] == "alpha")
+        self.assertEqual((alpha["verdict"], alpha["review_age_s"]), ("PASS", 5))
 
     def test_bad_fixtures_do_not_abort(self):
         (self.jobs / "done.log").write_text("not a done row\n")

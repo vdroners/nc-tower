@@ -462,7 +462,7 @@ def _sanitize_item(obj: dict[str, Any]) -> dict[str, Any]:
     for key in (
         "id", "builder", "builder_label", "model", "provider", "branch", "stage",
         "problem", "reason", "percent_kind", "now", "started_at", "queue",
-        "verdict", "title", "why", "run_id", "usage", "version"
+        "verdict", "title", "why", "run_id", "usage", "version", "family", "effort", "account"
     ):
         if key in obj:
             v = _sanitize_nullable_str(obj[key], key)
@@ -470,6 +470,21 @@ def _sanitize_item(obj: dict[str, Any]) -> dict[str, Any]:
                 out[key] = v
     if "profile" in obj and obj["profile"] in (None, "p1", "p2"):
         out["profile"] = obj["profile"]
+    if "cost_usd" in obj:
+        cost = _sanitize_nullable_num(obj["cost_usd"])
+        if cost is None or (cost is not _DROP and 0 <= cost < float("inf")):
+            out["cost_usd"] = cost
+    if "review_age_s" in obj:
+        age = _sanitize_nullable_int(obj["review_age_s"])
+        if age is None or (age is not _DROP and age >= 0):
+            out["review_age_s"] = age
+    if isinstance(obj.get("tokens"), dict):
+        out["tokens"] = {}
+        for key in ("in", "out"):
+            if key in obj["tokens"]:
+                count = _sanitize_nullable_int(obj["tokens"][key])
+                if count is None or (count is not _DROP and count >= 0):
+                    out["tokens"][key] = count
     # percent: nullable num
     if "percent" in obj:
         v = _sanitize_nullable_num(obj["percent"])

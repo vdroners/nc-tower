@@ -5,8 +5,8 @@ STATUS: IN PROGRESS
 | Item | Status | Commit |
 | --- | --- | --- |
 | 5. Slots and free-tier pause | done | 82c4180 |
-| 6. Claude job identity | done | |
-| 7. Item usage and review verdicts | pending | |
+| 6. Claude job identity | done | 0e8085b |
+| 7. Item usage and review verdicts | done | |
 | 8. Builder labels and inference | pending | |
 | 9. Stage and activity | pending | |
 | 11. Free-tier digest and daemon | pending | |
@@ -14,3 +14,5 @@ STATUS: IN PROGRESS
 Item 5 baseline: 1 failed, missing slot classes. Verification: 712 Python tests passed. fasttest rejected the NC Tower worktree layout.
 
 Item 6 baseline: 1 failed, phantom p2:mdu-s2 identity. Verification: 714 Python tests passed.
+
+Item 7 baseline: 1 failed, missing family. Verification: 716 Python tests passed. Item cost uses the newest run, with legacy completion evidence where available. Ledger totals still include distinct attempts.

@@ -370,6 +370,18 @@ class TestWorkboardBF1Fixes(unittest.TestCase):
         self.assertEqual(sanitize_workboard({"schema": 1, "items": items})["items"],
                          [{"profile": "p2"}, {"profile": None}, {}])
 
+    def test_item_evidence_fields_are_allowlisted_and_scrubbed(self):
+        secret = "ghp_FAKE123456789ABCDE"
+        clean, malformed = sanitize_workboard({"schema": 1, "items": [{
+            "family": "claude", "effort": secret, "account": "claude p2", "cost_usd": 0.5,
+            "tokens": {"in": 0, "out": None, "extra": secret}, "verdict": "PASS", "review_age_s": 6,
+        }, {"tokens": {"in": True, "out": -1}, "cost_usd": float("inf"), "review_age_s": -1,
+            "family": {}, "account": True, "effort": 5}]})["items"]
+        self.assertEqual(clean, {"family": "claude", "effort": "[MASKED]", "account": "claude p2",
+                                 "cost_usd": 0.5, "tokens": {"in": 0, "out": None},
+                                 "verdict": "PASS", "review_age_s": 6})
+        self.assertEqual(malformed, {"tokens": {}})
+
     def test_slots_used_bool_dropped(self):
         payload = {
             "schema": 1,

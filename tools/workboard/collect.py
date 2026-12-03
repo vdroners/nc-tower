@@ -803,11 +803,91 @@ def _newer_log_mtime(record_log, done_log):
     return max(times)
 
 
-def _make_item(name, facts, records, config, cache, now, ledger_costs, history=None):
+_REVIEW_VERDICT = re.compile(
+    r"^\s*(?:#{1,6}\s+)?(?:[-*]\s+)?\**VERDICT\**\s*:\s*\**\s*(.*)$", re.IGNORECASE,
+)
+
+
+def _review_verdict(path):
+    try:
+        with path.open("rb") as handle:
+            data = handle.read(TAIL_BYTES + 1)
+        text = data[:TAIL_BYTES].decode("utf-8", errors="replace")
+        if path.name.endswith("findings.json"):
+            if len(data) > TAIL_BYTES:
+                return None
+            findings = json.loads(text)
+            if isinstance(findings, dict):
+                verdict = findings.get("verdict")
+                return verdict if verdict in ("PASS", "FIX NEEDED", "pending") else None
+            if isinstance(findings, list) and all(isinstance(row, dict) and row.get("id") for row in findings):
+                return "FIX NEEDED" if findings else "PASS"
+        else:
+            for line in text.splitlines():
+                match = _REVIEW_VERDICT.match(line)
+                if match:
+                    value = re.match(r"(PASS|FIX NEEDED)\b", match[1], re.IGNORECASE)
+                    return value[1].upper() if value else "pending"
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def _latest_review(directory, item_id, cache, now):
+    if not re.fullmatch(r"[A-Za-z0-9._:+-]+", item_id):
+        return "pending", None
+    prefix = "rev-" + item_id
+    candidates = []
+    for path in directory.glob(prefix + "*"):
+        suffix = path.name[len(prefix):]
+        if not suffix.startswith((".", "-", "_")) or not suffix.endswith((".md", "findings.json")):
+            continue
+        if path.is_symlink() or not _freetier_allowed(path) or not path.is_file():
+            continue
+        stamp = _log_mtime(str(path))
+        if stamp is not None and stamp <= now:
+            candidates.append((stamp, path.suffix == ".md", path))
+    if not candidates:
+        return "pending", None
+    stamp, _, path = max(candidates)
+    verdict = cache.get(path, _review_verdict, namespace="review-verdict")
+    return verdict or "pending", int(now - stamp)
+
+
+def _token_count(value):
+    if isinstance(value, str) and re.fullmatch(r"[0-9]{1,18}", value):
+        return int(value)
+    if type(value) is int and value >= 0:
+        return value
+    return None
+
+
+def _item_tokens(record, usage):
+    tokens = record.get("tokens")
+    if not isinstance(tokens, dict):
+        tokens = usage.get("tokens") or {}
+    if "in" in tokens or "out" in tokens:
+        return {key: _token_count(tokens.get(key)) for key in ("in", "out")}
+    blocks = [block for block in tokens.values() if isinstance(block, dict)]
+    result = {}
+    for key in ("in", "out"):
+        values = [_token_count(block.get(key)) for block in blocks]
+        result[key] = sum(values) if values and None not in values else None
+    return result
+
+
+def _item_account(builder, profile):
+    if builder == "cc":
+        return f"claude {profile}" if profile else None
+    return {"grok": "supergrok", "codex": "codex", "cursor": "cursor",
+            "openclaw": "free lane"}.get(builder)
+
+
+def _make_item(name, facts, records, config, cache, now, history=None):
     done = facts.get("done") or {}
     slot = facts.get("slot") or {}
     queue_row = facts.get("queue_row") or {}
-    ordered = sorted(records, key=lambda row: _epoch(row.get("started_at")) or 0)
+    ordered = sorted(records, key=lambda row: _epoch(row.get("started_at")) or _epoch(row.get("ended_at")) or 0)
     record = ordered[-1] if ordered else {}
     running = bool(facts.get("running"))
     queued = facts.get("queue_state") in ("queued", "held")
@@ -823,7 +903,7 @@ def _make_item(name, facts, records, config, cache, now, ledger_costs, history=N
         or _builder_id(parsed_progress.get("builder"))
     )
     done_extra = done.get("extra") or {}
-    usage_row = facts.get("claude_usage") or {}
+    usage_row = (facts.get("claude_usage") or {}) if builder in (None, "cc") else {}
     profile = None
     if builder == "cc":
         raw_profile = slot.get("profile") or record.get("profile") or done_extra.get("profile")
@@ -929,18 +1009,24 @@ def _make_item(name, facts, records, config, cache, now, ledger_costs, history=N
                          "reason": done.get("reason"), "started_at": _iso(started), "ended_at": _iso(ended)})
     checklist = [{"label": _scrub_text(row.get("label")), "state": row.get("state"),
                   "commit": row.get("commit")} for row in rows if isinstance(row, dict)]
-    cost = ledger_costs.get(cost_rollup.item_id(name), {})
-    usage = None
-    if cost:
-        amount = "$%.2f" % cost["cost_usd"] if cost.get("cost_known") else "cost unknown"
-        if cost.get("cost_known") and cost.get("cost_missing"):
-            amount += " known"
-        usage = f"{cost['builds']} builds, {amount}"
+    item_id = cost_rollup.item_id(name)
+    verdict, review_age = _latest_review(config.jobs_dir / "reviews", item_id, cache, now)
+    completed_usage = usage_row if not record and not running else {}
+    cost = _usd(record.get("cost_usd"))
+    if cost is None:
+        cost = _usd(done_extra.get("cost_usd")) if not running else None
+    if cost is None:
+        cost = _usd(completed_usage.get("cost_usd"))
+    tokens = _item_tokens(record, completed_usage)
     item = {
-        "id": cost_rollup.item_id(name), "builder": builder,
+        "id": item_id, "builder": builder,
         "builder_label": donelog.BUILDER_LABELS.get(builder, builder) if builder else None,
         "model": record.get("model") or queue_row.get("model") or done_extra.get("model") or usage_row.get("model"),
         "profile": profile,
+        "family": _scrub_text(record.get("family") or done_extra.get("family")),
+        "effort": _scrub_text(record.get("effort") or done_extra.get("effort")),
+        "account": _item_account(builder, profile),
+        "cost_usd": cost, "tokens": tokens,
         "provider": record.get("provider") or queue_row.get("provider"), "branch": branch, "stage": stage_info["stage"],
         "problem": stage_info.get("problem"),
         "reason": _scrub_text(_reason_text(done.get("reason")) or _reason_text(record.get("reason")) or _reason_text(stage_info.get("detail"))),
@@ -948,10 +1034,11 @@ def _make_item(name, facts, records, config, cache, now, ledger_costs, history=N
         "claimed_unverified": pct.get("claimed_unverified", 0), "now": now_label,
         "started_at": _iso(started), "elapsed_s": max(0, int((ended or now) - started)) if started is not None else None,
         "last_activity_s": max(0, int(now - log_mtime)) if log_mtime is not None else None,
-        "queue": queue_text, "verdict": record.get("verdict"),
+        "queue": queue_text, "verdict": verdict, "review_age_s": review_age,
         "title": _scrub_text(record.get("title") or queue_row.get("title")),
         "why": _scrub_text(record.get("why") or queue_row.get("why")),
-        "run_id": record.get("run_id"), "usage": usage, "attempts": attempts, "checklist": checklist,
+        "run_id": record.get("run_id"), "usage": f"${cost:.2f}" if cost is not None else None,
+        "attempts": attempts, "checklist": checklist,
         "_ended": ended, "_active": running or queued,
     }
     if version:
@@ -1107,7 +1194,9 @@ def _csv_costs(path):
                     continue
                 rows.append({"item": fields[1].strip(), "builder": "claude", "kind": "build",
                              "ended": fields[0], "cost_kind": "estimate",
-                             "model": fields[2].strip() or None if len(fields) > 2 else None,
+                             "model": (fields[2].strip() or None) if len(fields) > 2 else None,
+                             "tokens": {"in": _token_count(fields[4]), "out": _token_count(fields[5])}
+                             if len(fields) > 5 else None,
                              "cost_usd": _usd(fields[7]) if len(fields) > 7 else None})
             return rows
     except (OSError, csv.Error):
@@ -1162,7 +1251,6 @@ def _cost_rows(records, csv_rows):
 
 def _ledger(now, records, csv_rows):
     rows = _cost_rows(records, csv_rows)
-    costs = cost_rollup.rollup(rows)
     today = datetime.fromtimestamp(now, PT).date()
     week_start = today.toordinal() - today.weekday()
     today_amounts = []
@@ -1172,10 +1260,6 @@ def _ledger(now, records, csv_rows):
         amount = row["cost_usd"]
         stamp = _ledger_stamp(row)
         partial |= amount is None or stamp is None
-        if row["item"]:
-            item_cost = costs[cost_rollup.item_id(row["item"])]
-            flag = "cost_missing" if amount is None else "cost_known"
-            item_cost[flag] = True
         if stamp is None or stamp > now:
             continue
         date = datetime.fromtimestamp(stamp, PT).date()
@@ -1183,7 +1267,7 @@ def _ledger(now, records, csv_rows):
             today_amounts.append(amount)
         if date.toordinal() >= week_start and amount is not None:
             week_amounts.append(amount)
-    return costs, {"today_usd": math.fsum(today_amounts) if today_amounts else None,
+    return {"today_usd": math.fsum(today_amounts) if today_amounts else None,
                    "week_usd": math.fsum(week_amounts) if week_amounts else None,
                    "saved_usd": None, "saved_basis": "unknown", "partial": partial}
 
@@ -1699,11 +1783,12 @@ def collect_board(config=None, now=None):
         if name:
             facts.setdefault(name, {}).setdefault("records", []).append(record)
     usage_path = config.jobs_dir / "usage.csv"
-    usage_rows = (cache.get(usage_path, _csv_costs) or []) if not _blocked(usage_path) else []
-    costs, ledger_summary = _ledger(now, cost_records, usage_rows)
+    usage_rows = (cache.get(usage_path, _csv_costs, namespace="item-usage-v2") or []) if not _blocked(usage_path) else []
+    ledger_summary = _ledger(now, cost_records, usage_rows)
     claude_usage = {}
     for row in sorted(usage_rows, key=lambda entry: _ledger_stamp(entry) or 0):
-        if row.get("model"):
+        stamp = _ledger_stamp(row)
+        if stamp is not None and stamp <= now:
             claude_usage[cost_rollup.item_id(row["item"])] = row
     history = _eta_history(config, cache, now)
     acks = _read_acks(config)
@@ -1718,7 +1803,7 @@ def collect_board(config=None, now=None):
                                                   _done_epoch(pair[1].get("done")) or 0))
         group_records = [rec for _, entry in group for rec in entry.get("records", [])]
         fact["claude_usage"] = claude_usage.get(cost_rollup.item_id(name))
-        item = _make_item(name, fact, group_records, config, cache, now, costs, history)
+        item = _make_item(name, fact, group_records, config, cache, now, history)
         if item["_active"] or item["problem"] or item["_ended"] is None or item["_ended"] >= now - DAY_S:
             item.pop("_ended", None)
             item.pop("_active", None)
