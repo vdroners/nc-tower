@@ -189,6 +189,53 @@ class CollectorTest(unittest.TestCase):
         self.assertTrue(stale["stale"])
         self.assertIsNone(stale["pct"])
 
+    def test_ledger_reconciles_csv_and_run_costs_in_pacific_time(self):
+        now = datetime.fromisoformat("2026-12-01T02:30:00+00:00").timestamp()
+        (self.jobs / "usage.csv").write_text(
+            "time,job,model,turns,in_tok,out_tok,cache_read,est_cost_usd,result\n"
+            "2026-11-29T18:00,demo,opus,1,2,3,4,1.00,ok\n"
+            "2026-11-25T18:00,earlier,opus,1,2,3,4,3.00,ok\n"
+            "2026-11-23T00:00,monday,opus,1,2,3,4,4.00,ok\n"
+            "2026-11-22T23:59,prior-week,opus,1,2,3,4,8.00,ok\n"
+            "2026-11-29T17:00,csv-only,opus,1,2,3,4,0.50,ok\n"
+            "2026-11-29T16:00,unknown,opus,1,2,3,4,,ok\n"
+        )
+        queue = self.jobs / "queue"
+        queue.mkdir()
+        (queue / "queue.json").write_text('{"jobs":[{"name":"csv-only","status":"held"},'
+                                           '{"name":"unknown","status":"held"}]}')
+        runs = self.jobs / "runs"
+        runs.mkdir()
+        for name, cost, ended in [
+            ("demo", 1.25, "2026-11-30T02:00:12+00:00"),
+            ("run-only", 2.00, "2026-11-30T00:00:00+00:00"),
+            ("record-earlier", 0.75, "2026-11-26T02:00:00+00:00"),
+            ("same-job-retry", 0.25, "2026-11-29T22:00:00+00:00"),
+        ]:
+            path = runs / f"{name}.json"
+            path.write_text(json.dumps({
+                "run_id": name, "item": "demo" if name == "same-job-retry" else name,
+                "builder": "claude", "kind": "build", "status": "ok",
+                "ended_at": ended, "cost_usd": cost,
+            }))
+            stamp = datetime.fromisoformat(ended).timestamp()
+            os.utime(path, (stamp, stamp))
+
+        board = collect.collect_board(self.config(), now=now - 86400)
+        self.assertEqual(board["ledger"], {"today_usd": 4.0, "week_usd": 11.75,
+                                           "saved_usd": None, "saved_basis": "unknown", "partial": True})
+        items = {item["id"]: item for item in board["items"]}
+        self.assertEqual(items["demo"]["usage"], "2 builds, $1.50")
+        self.assertEqual(items["csv-only"]["usage"], "1 builds, $0.50")
+        self.assertEqual(items["unknown"]["usage"], "1 builds, cost unknown")
+
+    def test_ledger_without_sources_keeps_amounts_unknown(self):
+        board = collect.collect_board(self.config(), now=self.now)
+        self.assertIsNone(board["ledger"]["today_usd"])
+        self.assertIsNone(board["ledger"]["week_usd"])
+        self.assertIsNone(board["ledger"]["saved_usd"])
+        self.assertTrue(board["ledger"]["partial"])
+
     def test_atomic_replace_mode_and_stdout(self):
         self.fixture()
         target = self.ops / "state" / "workboard.json"

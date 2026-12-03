@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import math
 import os
 import re
 import subprocess
@@ -436,16 +437,20 @@ def _run_records(config, cache, names, now):
                 mtime = path.stat().st_mtime
             except OSError:
                 continue
-            if now - mtime <= DAY_S or any(name in path.name for name in names):
-                candidates.append((mtime, path))
+            recent = now - mtime <= DAY_S or any(name in path.name for name in names)
+            if recent or now - mtime <= 8 * DAY_S:
+                candidates.append((mtime, path, recent))
     except OSError:
-        return []
+        return [], []
     records = []
-    for _, path in sorted(candidates, reverse=True)[:1000]:
+    cost_records = []
+    for _, path, recent in sorted(candidates, reverse=True)[:1000]:
         record = _read_json(path, cache)
         if isinstance(record, dict):
-            records.append(record)
-    return records
+            cost_records.append(record)
+            if recent:
+                records.append(record)
+    return records, cost_records
 
 
 def _log_candidates(record, builder, worktree, cache, log_path=None):
@@ -923,7 +928,10 @@ def _make_item(name, facts, records, config, cache, now, ledger_costs, history=N
     cost = ledger_costs.get(cost_rollup.item_id(name), {})
     usage = None
     if cost:
-        usage = "%d builds, $%.2f" % (cost.get("builds", 0), cost.get("cost_usd", 0.0))
+        amount = "$%.2f" % cost["cost_usd"] if cost.get("cost_known") else "cost unknown"
+        if cost.get("cost_known") and cost.get("cost_missing"):
+            amount += " known"
+        usage = f"{cost['builds']} builds, {amount}"
     item = {
         "id": cost_rollup.item_id(name), "builder": builder,
         "builder_label": donelog.BUILDER_LABELS.get(builder, builder) if builder else None,
@@ -1075,33 +1083,105 @@ def _usage(config, cache, now):
     return aggregate
 
 
-def _ledger(config, cache, now):
+def _usd(value):
+    if isinstance(value, bool):
+        return None
+    try:
+        amount = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return amount if math.isfinite(amount) and amount >= 0 else None
+
+
+def _csv_costs(path):
+    try:
+        with path.open(encoding="utf-8", errors="replace", newline="") as handle:
+            rows = []
+            for fields in csv.reader(handle):
+                if len(fields) < 2 or not fields[1].strip() or fields[:2] == ["time", "job"]:
+                    continue
+                rows.append({"item": fields[1].strip(), "builder": "claude", "kind": "build",
+                             "ended": fields[0], "cost_kind": "estimate",
+                             "cost_usd": _usd(fields[7]) if len(fields) > 7 else None})
+            return rows
+    except (OSError, csv.Error):
+        return None
+
+
+def _ledger_stamp(row):
+    stamp = _pt_epoch(row.get("ended") or row.get("started"))
+    return stamp if _usage_iso(stamp) else None
+
+
+def _cost_rows(records, csv_rows):
     rows = []
-    for line in _tail_text(config.jobs_dir / "ledger.jsonl", cache).splitlines()[-2000:]:
-        try:
-            row = json.loads(line)
-        except ValueError:
+    by_job = {}
+    seen = set()
+    for record in records:
+        key = ledger.ledger_key(record)
+        if key in seen:
             continue
-        if isinstance(row, dict):
-            rows.append(row)
-    totals = ledger.totals(rows)
-    today = datetime.fromtimestamp(now, timezone.utc).date()
+        row = ledger.ledger_row(record)
+        if row is None:
+            continue
+        seen.add(key)
+        row["item"] = _job_name(record)
+        row["cost_usd"] = _usd(row["cost_usd"])
+        rows.append(row)
+        if row["item"] and _builder_id(row["builder"]) == "cc":
+            by_job.setdefault(row["item"], []).append((_ledger_stamp(row), row))
+
+    # Claude writes usage.csv to minute precision. Match each CSV completion to
+    # at most one nearby run record and keep distinct retries of the same job.
+    for csv_row in sorted(csv_rows, key=lambda row: _ledger_stamp(row) or 0):
+        stamp = _ledger_stamp(csv_row)
+        candidates = by_job.get(csv_row["item"], [])
+        nearby = [(abs(stamp - ended), index) for index, (ended, _) in enumerate(candidates)
+                  if stamp is not None and ended is not None and abs(stamp - ended) <= 300]
+        if nearby:
+            _, index = min(nearby)
+        elif len(candidates) == 1 and (stamp is None or candidates[0][0] is None):
+            index = 0
+        else:
+            rows.append(csv_row)
+            continue
+        _, match = candidates.pop(index)
+        if match["cost_usd"] is None:
+            match["cost_usd"] = csv_row["cost_usd"]
+            match["cost_kind"] = csv_row["cost_kind"]
+        if _ledger_stamp(match) is None:
+            match["ended"] = csv_row["ended"]
+    return rows
+
+
+def _ledger(config, cache, now, records):
+    path = config.jobs_dir / "usage.csv"
+    csv_rows = cache.get(path, _csv_costs) if not _blocked(path) else None
+    rows = _cost_rows(records, csv_rows or [])
+    costs = cost_rollup.rollup(rows)
+    today = datetime.fromtimestamp(now, PT).date()
     week_start = today.toordinal() - today.weekday()
-    today_usd = week_usd = saved = 0.0
+    today_amounts = []
+    week_amounts = []
+    partial = not rows
     for row in rows:
-        ended = _epoch(row.get("ended") or row.get("started"))
-        cost = row.get("cost_usd")
-        if ended is None or not isinstance(cost, (int, float)) or isinstance(cost, bool):
+        amount = row["cost_usd"]
+        stamp = _ledger_stamp(row)
+        partial |= amount is None or stamp is None
+        if row["item"]:
+            item_cost = costs[cost_rollup.item_id(row["item"])]
+            flag = "cost_missing" if amount is None else "cost_known"
+            item_cost[flag] = True
+        if stamp is None or stamp > now:
             continue
-        date = datetime.fromtimestamp(ended, timezone.utc).date()
-        if date == today:
-            today_usd += cost
-        if date.toordinal() >= week_start:
-            week_usd += cost
-        if isinstance(row.get("saved_usd"), (int, float)):
-            saved += row["saved_usd"]
-    return rows, cost_rollup.rollup(rows), {"today_usd": today_usd, "week_usd": week_usd,
-            "saved_usd": saved, "saved_basis": "ledger", "partial": any(v.get("partial") for v in totals.values())}
+        date = datetime.fromtimestamp(stamp, PT).date()
+        if date == today and amount is not None:
+            today_amounts.append(amount)
+        if date.toordinal() >= week_start and amount is not None:
+            week_amounts.append(amount)
+    return costs, {"today_usd": math.fsum(today_amounts) if today_amounts else None,
+                   "week_usd": math.fsum(week_amounts) if week_amounts else None,
+                   "saved_usd": None, "saved_basis": "unknown", "partial": partial}
 
 
 def _freetier_allowed(path):
@@ -1427,12 +1507,12 @@ def collect_board(config=None, now=None):
             # Missing, terminal, or scrolled-away status: leave running unset.
             if not done_row or _terminal_status(done_row.get("status")):
                 continue
-    records = _run_records(config, cache, set(facts), now)
+    records, cost_records = _run_records(config, cache, set(facts), now)
     for record in records:
         name = _job_name(record)
         if name:
             facts.setdefault(name, {}).setdefault("records", []).append(record)
-    ledger_rows, costs, ledger_summary = _ledger(config, cache, now)
+    costs, ledger_summary = _ledger(config, cache, now, cost_records)
     history = _eta_history(config, cache, now)
     acks = _read_acks(config)
     grouped = {}
