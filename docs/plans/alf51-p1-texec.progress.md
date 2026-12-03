@@ -1,0 +1,99 @@
+# alf51-p1-texec — P1-TWR-EXEC
+
+Builder: Codex. Model: gpt-6.2-sol. Effort: medium. Family: GPT-6.2 Sol. Cost: unavailable in session telemetry.
+
+- [x] 1. Bind exec to the approved diagnostic argv | done | (commit d3c06bccbe2ead656084e2f65041f81a87bef7fe)
+- [x] 2. Fail-first tests, fix, and commit by path | done | (commit d3c06bccbe2ead656084e2f65041f81a87bef7fe)
+- [x] 3. Integrate main, verify gitleaks and worktree cleanliness | done | (commit d3c06bccbe2ead656084e2f65041f81a87bef7fe)
+
+Test counts: initial focused run 11 tests with 4 failing subtests; fixed focused run 11/11 passing; post-merge full sidecar suite 155/155 passing. Both used mocked Docker and fixture authorization.
+Known traps: 16 (explicit refusal for unapproved argv), 21 (run red on base), 23 (replace basename acceptance as explicitly required by this job), 30 (run the complete sidecar suite and compare both progress copies), 37 (refuse before Docker exec), 75 (checkbox progress with commit).
+Found, not fixed:
+
+- src/views/Ops.vue:730 — The dialog has an editable argv field and generic command copy. UI changes are outside the declared backend slice.
+
+Scope: The Exec dialog default is the approved diagnostic. The existing sidecar spec is included because it encoded basename-based acceptance and the brief requests regression coverage. The UI was used to identify its default and had no edits.
+
+## Final verification
+
+- Rebased at start. The closing merge reported “Already up to date” and verified local main `84b5e1721e77792cccf5583282622ca8fcd8c7a9` was an ancestor.
+- Full suite: `PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s sidecar -p 'test_*.py' -v`. Ran 155 tests, OK.
+- `fasttest --full` and the review `cmp.sh` target nc-gcs PHP and JS suites. This Tower slice used the complete sidecar suite and byte-for-byte `cmp` for its progress files.
+- Gitleaks found no leaks in `main..HEAD` before recording progress. Item 3 references the code commit verified above.
+
+## Fail-first output
+
+```text
+test_approved_diagnostic_runs (test_exec.ContainerExecAllowlistTests.test_approved_diagnostic_runs) ... [audit] 2026-12-03T06:32:23Z container exec name=twatest_exec_box cmd=ls argc=2 exit=0
+ok
+test_cmd_must_be_an_argv_list (test_exec.ContainerExecAllowlistTests.test_cmd_must_be_an_argv_list) ... ok
+test_container_outside_allow_list_stays_forbidden (test_exec.ContainerExecAllowlistTests.test_container_outside_allow_list_stays_forbidden) ... [audit] 2026-12-03T06:32:23Z container exec name=other_box denied
+ok
+test_empty_container_allow_blocks_diagnostic (test_exec.ContainerExecAllowlistTests.test_empty_container_allow_blocks_diagnostic) ... [audit] 2026-12-03T06:32:23Z container exec name=twatest_exec_box denied
+ok
+test_interpreter_and_fetcher_paths_rejected (test_exec.ContainerExecAllowlistTests.test_interpreter_and_fetcher_paths_rejected) ... ok
+test_interpreters_fetchers_shells_and_package_managers_rejected (test_exec.ContainerExecAllowlistTests.test_interpreters_fetchers_shells_and_package_managers_rejected) ... ok
+test_metacharacters_still_rejected (test_exec.ContainerExecAllowlistTests.test_metacharacters_still_rejected) ... ok
+test_unapproved_diagnostic_argv_is_refused_before_exec (test_exec.ContainerExecAllowlistTests.test_unapproved_diagnostic_argv_is_refused_before_exec) ... [audit] 2026-12-03T06:32:23Z container exec name=twatest_exec_box cmd=ls argc=1 exit=0
+
+  test_unapproved_diagnostic_argv_is_refused_before_exec (test_exec.ContainerExecAllowlistTests.test_unapproved_diagnostic_argv_is_refused_before_exec) (cmd=['ls']) ... FAIL
+[audit] 2026-12-03T06:32:23Z container exec name=twatest_exec_box cmd=ls argc=2 exit=0
+  test_unapproved_diagnostic_argv_is_refused_before_exec (test_exec.ContainerExecAllowlistTests.test_unapproved_diagnostic_argv_is_refused_before_exec) (cmd=['ls', '-l']) ... FAIL
+[audit] 2026-12-03T06:32:23Z container exec name=twatest_exec_box cmd=ls argc=3 exit=0
+  test_unapproved_diagnostic_argv_is_refused_before_exec (test_exec.ContainerExecAllowlistTests.test_unapproved_diagnostic_argv_is_refused_before_exec) (cmd=['ls', '-la', '.']) ... FAIL
+[audit] 2026-12-03T06:32:23Z container exec name=twatest_exec_box cmd=pwd argc=1 exit=0
+  test_unapproved_diagnostic_argv_is_refused_before_exec (test_exec.ContainerExecAllowlistTests.test_unapproved_diagnostic_argv_is_refused_before_exec) (cmd=['pwd']) ... FAIL
+test_missing_or_wrong_token_does_not_run (test_exec.ExecRouteAuthTests.test_missing_or_wrong_token_does_not_run) ... ok
+test_post_with_no_configured_token_is_token_required (test_exec.ExecRouteAuthTests.test_post_with_no_configured_token_is_token_required) ... ok
+test_token_still_rejects_python3_and_runs_ls (test_exec.ExecRouteAuthTests.test_token_still_rejects_python3_and_runs_ls) ... [audit] 2026-12-03T06:32:23Z container exec name=twatest_exec_box cmd=ls argc=2 exit=0
+ok
+
+======================================================================
+FAIL: test_unapproved_diagnostic_argv_is_refused_before_exec (test_exec.ContainerExecAllowlistTests.test_unapproved_diagnostic_argv_is_refused_before_exec) (cmd=['ls'])
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/media/4TB/nc-tower-wt/alf51-p1-texec/sidecar/test_exec.py", line 133, in test_unapproved_diagnostic_argv_is_refused_before_exec
+    run.assert_not_called()
+  File "/usr/lib/python3.12/unittest/mock.py", line 905, in assert_not_called
+    raise AssertionError(msg)
+AssertionError: Expected '_run' to not have been called. Called 1 times.
+Calls: [call(['/usr/bin/docker', 'exec', 'twatest_exec_box', 'ls'], timeout=30, max_output=200000)].
+
+======================================================================
+FAIL: test_unapproved_diagnostic_argv_is_refused_before_exec (test_exec.ContainerExecAllowlistTests.test_unapproved_diagnostic_argv_is_refused_before_exec) (cmd=['ls', '-l'])
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/media/4TB/nc-tower-wt/alf51-p1-texec/sidecar/test_exec.py", line 133, in test_unapproved_diagnostic_argv_is_refused_before_exec
+    run.assert_not_called()
+  File "/usr/lib/python3.12/unittest/mock.py", line 905, in assert_not_called
+    raise AssertionError(msg)
+AssertionError: Expected '_run' to not have been called. Called 1 times.
+Calls: [call(['/usr/bin/docker', 'exec', 'twatest_exec_box', 'ls', '-l'], timeout=30, max_output=200000)].
+
+======================================================================
+FAIL: test_unapproved_diagnostic_argv_is_refused_before_exec (test_exec.ContainerExecAllowlistTests.test_unapproved_diagnostic_argv_is_refused_before_exec) (cmd=['ls', '-la', '.'])
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/media/4TB/nc-tower-wt/alf51-p1-texec/sidecar/test_exec.py", line 133, in test_unapproved_diagnostic_argv_is_refused_before_exec
+    run.assert_not_called()
+  File "/usr/lib/python3.12/unittest/mock.py", line 905, in assert_not_called
+    raise AssertionError(msg)
+AssertionError: Expected '_run' to not have been called. Called 1 times.
+Calls: [call(['/usr/bin/docker', 'exec', 'twatest_exec_box', 'ls', '-la', '.'], timeout=30, max_output=200000)].
+
+======================================================================
+FAIL: test_unapproved_diagnostic_argv_is_refused_before_exec (test_exec.ContainerExecAllowlistTests.test_unapproved_diagnostic_argv_is_refused_before_exec) (cmd=['pwd'])
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/media/4TB/nc-tower-wt/alf51-p1-texec/sidecar/test_exec.py", line 133, in test_unapproved_diagnostic_argv_is_refused_before_exec
+    run.assert_not_called()
+  File "/usr/lib/python3.12/unittest/mock.py", line 905, in assert_not_called
+    raise AssertionError(msg)
+AssertionError: Expected '_run' to not have been called. Called 1 times.
+Calls: [call(['/usr/bin/docker', 'exec', 'twatest_exec_box', 'pwd'], timeout=30, max_output=200000)].
+
+----------------------------------------------------------------------
+Ran 11 tests in 0.546s
+
+FAILED (failures=4)
+```
