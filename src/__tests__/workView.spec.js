@@ -215,7 +215,7 @@ describe('Work view', () => {
 		expect(done.classList.contains('nc-tower-section--open')).toBe(false)
 
 		const work = findNamed(vm, 'Work')
-		expect(work.poller.tasks.get('board').intervalMs).toBe(30000)
+		expect(work.poller.tasks.get('board').intervalMs).toBe(15000)
 		const stop = vi.spyOn(work.poller, 'stop')
 		vm.$destroy()
 		expect(stop).toHaveBeenCalled()
@@ -251,6 +251,111 @@ describe('Work view', () => {
 		}))
 		const stamped = await mount(Work)
 		expect(stamped.$el.querySelector('.nc-tower-work-usage-age').textContent.trim()).toBe('30 min')
+	})
+
+	it('renders the schema 1 additions at phone width alongside operator asks', async () => {
+		setWidth(375)
+		fetchBoard.mockResolvedValue({ ok: true, data: board({
+			claude: { profiles: {
+				p1: { five_hour: 0, seven_day: 0.95, age_s: 12, stale: false,
+					resets: { five_hour: '2026-12-03T03:00:00Z', seven_day: '2026-12-03T12:00:00Z' } },
+				p2: { five_hour: 0.2, seven_day: 0.35, age_s: 1900, stale: true, resets: {} },
+			} },
+			slots: { used: 3, max: 4, builders_used: 1, builders_max: 3, reviews: 1, merge_tests: 1, free_lanes_running: 0 },
+			pools: [
+				{ id: 'cursor-pool', pct: 64, stale: false, resets: '2026-12-03T12:00:00Z' },
+				{ id: 'composer-trial', count: 0, limit: 5 },
+				{ id: 'grok-paid-wait', reason: 'Usage balance exhausted', since: '2026-12-02T18:00:00-08:00' },
+			],
+			ledger: { today_usd: 0, week_usd: 12.43, saved_usd: null, partial: true },
+			providers: [
+				{ id: 'claude-p1', runs: 2, ok: 2, state: 'amber', blocked_reason: 'On hold', reset_at: '2026-12-03T12:00:00Z' },
+				{ id: 'claude-p2', runs: 2, ok: 2, state: 'stale' },
+				{ id: 'grok', runs: 3, ok: 3, state: 'amber', blocked_reason: 'Usage balance exhausted' },
+				{ id: 'codex', runs: 1, ok: 1, state: 'green' },
+				{ id: 'cursor', runs: null, ok: null, state: 'unknown' },
+			],
+			needs_sarge: [
+				{ id: 'daemon-dead', severity: 'error', text: 'The free-tier queue daemon is down.', since: '2026-12-02T18:00:00-08:00' },
+				{ id: 'ask', type: 'ask', question: 'Hold the next build?' },
+			],
+			items: [{
+				id: 'merge-test', stage: 'merge_test', builder_label: 'Claude p2', model: 'opus',
+				family: 'claude', effort: 'high', account: 'p2', cost_usd: 1.27, verdict: 'PASS',
+				tokens: { in: 12000, out: 480 }, review_age_s: 120,
+				reason: 'Waiting on the combined checks', now: 'Running Vitest',
+			}],
+			freetier: { paused: true, daemon: { alive: false, pid_alive: false },
+				digest: { at: new Date(Date.now() - 240000).toISOString(), line: null } },
+		}) })
+		const { $el } = await mount(Work)
+		const p1 = $el.querySelector('[data-profile="p1"]')
+		expect(p1).toBeTruthy()
+		for (const text of ['0%', '95%', 'Wed 7:00 PM PT', 'Thu 4:00 AM PT']) {
+			expect(p1.textContent).toContain(text)
+		}
+		const p2 = $el.querySelector('[data-profile="p2"]')
+		expect(p2.textContent).toContain('Stale')
+		expect(p2.querySelector('[role="progressbar"]')).toBeNull()
+		for (const text of ['Slots 1/3', 'Reviews 1', 'Merge tests 1', 'Free lanes 0',
+			'Cursor 64%', 'Composer trial 0/5', 'SuperGrok blocked', 'Today $0.00', 'This week $12.43']) {
+			expect($el.textContent).toContain(text)
+		}
+		expect([...$el.querySelectorAll('[data-provider]')].map((el) => el.dataset.provider))
+			.toEqual(['claude-p1', 'claude-p2', 'grok', 'codex', 'cursor'])
+		const provider = $el.querySelector('[data-provider="claude-p1"]')
+		expect(provider.dataset.state).toBe('amber')
+		expect(provider.textContent).toContain('On hold')
+		expect(provider.textContent).toContain('Thu 4:00 AM PT')
+		expect($el.querySelector('[data-provider="claude-p2"]').dataset.state).toBe('stale')
+		const needs = $el.querySelector('#work-needs')
+		expect(needs.textContent).toContain('The free-tier queue daemon is down.')
+		expect(needs.textContent).toContain('since Wed 6:00 PM PT')
+		expect(needs.querySelectorAll('[data-verb="answer_needs_sarge"]')).toHaveLength(1)
+		const card = $el.querySelector('.nc-tower-work-card')
+		for (const text of ['Merge test', 'Claude p2 · opus', 'Family claude', 'Effort high', 'Account p2',
+			'$1.27', '12000 input tokens', '480 output tokens', 'reviewed 2 min ago',
+			'Waiting on the combined checks', 'Running Vitest']) {
+			expect(card.textContent).toContain(text)
+		}
+		expect(card.querySelector('.nc-tower-work-verdict .nc-tower-chip').textContent).toContain('PASS')
+		const free = $el.querySelector('#work-free-lanes')
+		expect(free.textContent).toContain('Daemon dead')
+		expect(free.textContent).toContain('Digest age 4 min')
+		expect(free.textContent).toContain('Paused')
+	})
+
+	it('keeps absent measurements unknown and marks stale board readings', async () => {
+		fetchBoard.mockResolvedValue(board({
+			generated_at: new Date(Date.now() - 121000).toISOString(),
+			claude: { five_hour: 0.2, seven_day: 0.1, profiles: { p1: { five_hour: 0.2, seven_day: null } } },
+			pools: [{ id: 'cursor-pool', pct: 5, stale: true }, { id: 'composer-trial', count: null, limit: null }],
+			providers: [{ id: 'codex', runs: 4, ok: 4, state: 'green' }],
+			ledger: { today_usd: null, week_usd: null },
+			freetier: { daemon: { alive: null }, digest: null },
+			items: [{ id: 'unknown', stage: 'building', cost_usd: null, percent: null }],
+		}))
+		const { $el } = await mount(Work)
+		expect($el.querySelector('[data-profile="p1"]').textContent).toContain('Stale')
+		expect($el.querySelector('[data-profile="p2"]').textContent).toContain('Unknown')
+		expect($el.querySelector('[data-provider="codex"]').dataset.state).toBe('stale')
+		expect($el.querySelector('.nc-tower-work-header .nc-tower-usage')).toBeNull()
+		expect($el.querySelector('.nc-tower-work-card [role="progressbar"]')).toBeNull()
+		for (const text of ['Cursor 5%', 'Composer trial —/—', 'Today —', 'This week —', 'Daemon unknown', 'Digest age unknown', 'Cost —']) {
+			expect($el.textContent).toContain(text)
+		}
+	})
+
+	it('shows a live free-tier daemon and reads legacy Pacific digest timestamps', async () => {
+		vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-12-03T03:04:00Z'))
+		fetchBoard.mockResolvedValue(board({
+			generated_at: '2026-12-03T03:04:00Z',
+			freetier: { daemon: { alive: true }, digest: { at: '2026-12-02 19:00', line: 'No new jobs' } },
+		}))
+		const { $el } = await mount(Work)
+		const free = $el.querySelector('#work-free-lanes')
+		expect(free.textContent).toContain('Daemon alive')
+		expect(free.textContent).toContain('Digest age 4 min')
 	})
 
 	it('shows a problem card title and stage, est and verified bars, and claimed text', async () => {

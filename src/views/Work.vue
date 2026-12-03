@@ -5,7 +5,7 @@
 		<template v-else>
 			<WorkHeader :phone="phone" :header="header" :free-panel="freePanel" />
 
-			<WorkUsagePanel :board="sourceBoard" :phone="phone" />
+			<WorkUsagePanel :board="sourceBoard" :phone="phone" :stale="header.stale" />
 
 			<div class="nc-tower-work-queue-controls">
 				<div v-for="queue in queues" :key="'controls-' + queue.id" class="nc-tower-work-queue" :data-queue="queue.id">
@@ -58,14 +58,15 @@
 				@refresh="load">
 				<template v-if="section.name === 'needsSarge'">
 					<article v-for="ask in sections.needsSarge" :key="ask.id || ask.question" class="nc-tower-work-ask">
-						<p class="nc-tower-work-ask__question">{{ ask.question }}</p>
+						<p class="nc-tower-work-ask__question"><SeverityDot v-if="ask.alert" :level="ask.severity" />{{ ask.alert || ask.question }}</p>
+						<p v-if="ask.since" class="nc-tower-muted">since {{ ask.since }}</p>
 						<ol v-if="ask.options.length" class="nc-tower-work-ask__options">
 							<li v-for="(option, index) in ask.options" :key="(ask.id || 'ask') + '-' + index">
 								<span v-if="index === 0 && ask.rec">Rec: </span>{{ option }}
 							</li>
 						</ol>
 						<p v-if="ask.askedAt" class="nc-tower-muted">{{ ask.askedAt }}</p>
-						<div class="nc-tower-work-actions">
+						<div v-if="!ask.alert" class="nc-tower-work-actions">
 							<button type="button"
 								data-verb="answer_needs_sarge"
 								:disabled="isPending('answer:' + ask.id)"
@@ -109,10 +110,14 @@
 								<span class="nc-tower-chip nc-tower-work-stage" :class="row.stageClass">{{ row.stageLabel }}</span>
 							</div>
 							<p v-if="row.builderLine" class="nc-tower-work-builder-line">{{ row.builderLine }}</p>
+							<p v-if="row.family || row.effort || row.account || row.cost !== undefined || row.tokens" class="nc-tower-work-builder-line">
+								{{ itemUsage(row) }}
+							</p>
 							<p v-if="row.branch" class="nc-tower-work-branch">{{ row.branch }}</p>
 							<p v-if="row.why" class="nc-tower-work-why">{{ row.why }}</p>
+							<p v-if="row.reason && row.reason !== row.why" class="nc-tower-work-why">{{ row.reason }}</p>
 							<div class="nc-tower-work-percent" :class="percentClass(row)">
-								<div class="nc-tower-work-percent__track"
+								<div v-if="row.percent != null" class="nc-tower-work-percent__track"
 									role="progressbar"
 									:aria-label="progressName(row)"
 									:aria-valuenow="barNumber(row)"
@@ -125,7 +130,7 @@
 							</div>
 							<p v-if="row.now" class="nc-tower-work-now">Now: {{ row.now }}</p>
 							<p class="nc-tower-work-elapsed">{{ row.elapsedText }}</p>
-							<p v-if="row.verdict" class="nc-tower-work-verdict">{{ row.verdict }}</p>
+							<p v-if="row.verdict" class="nc-tower-work-verdict"><span class="nc-tower-chip">{{ row.verdict }}</span><span v-if="row.reviewAge" class="nc-tower-muted"> · reviewed {{ row.reviewAge }} ago</span></p>
 							<p v-if="row.queueText" class="nc-tower-work-queue">{{ row.queueText }}</p>
 							<div class="nc-tower-work-actions">
 								<button v-for="action in actionsFor(row, section.name)"
@@ -204,6 +209,7 @@ import WorkControlDialog from '../components/WorkControlDialog.vue'
 import WorkHeader from '../components/work/WorkHeader.vue'
 import WorkUsagePanel from '../components/WorkUsagePanel.vue'
 import Poller from '../services/poll.js'
+import { money } from '../services/workUsage.js'
 import {
 	BUILDER_OPTIONS,
 	GRADE_SCALE,
@@ -229,13 +235,14 @@ import {
 	buildSections,
 	checklistRowState,
 	commitUrl,
+	digestAge,
 	fetchBoard,
 	headerInfo,
 } from '../services/workboard.js'
 
 const FILTER_KEY = 'nc-tower-work-filters-v1'
 const DEFAULT_REPO = 'nc-tower'
-const POLL_MS = 30000
+const POLL_MS = 15000
 
 const STATE_LEVEL = {
 	done: 'ok',
@@ -516,7 +523,7 @@ function catalogView(catalog) {
  * @param {object} [header] headerInfo() result
  * @return {object}
  */
-function buildFreePanel(board, header) {
+function buildFreePanel(board, header, nowMs) {
 	const empty = {
 		show: false,
 		freeLine: '',
@@ -579,10 +586,19 @@ function buildFreePanel(board, header) {
 
 	const headerLine = header && typeof header.freeLine === 'string' ? header.freeLine : ''
 	const headerOr = header && typeof header.orText === 'string' ? header.orText : ''
-	const freeLine = headerLine || `Free ${laneBusy}/${laneTotal} busy · ${fallbackOr}`
+	const freeLine = Array.isArray(ft.lanes)
+		? headerLine || `Free ${laneBusy}/${laneTotal} busy · ${fallbackOr}`
+		: `Free lanes unknown · ${fallbackOr}`
 	const orText = headerOr || fallbackOr
 	const cooling = cooldownText(ft.cooldowns)
-	const summary = cooling ? `${freeLine} · ${cooling}` : freeLine
+	const alive = ft.daemon && (ft.daemon.alive ?? ft.daemon.pid_alive)
+	const daemonText = alive === true
+		? (header.stale ? 'Daemon alive (stale)' : 'Daemon alive')
+		: (alive === false ? (header.stale ? 'Daemon dead (stale)' : 'Daemon dead') : 'Daemon unknown')
+	const age = digestAge(ft.digest && ft.digest.at, nowMs)
+	const digestAgeText = age == null ? 'Digest age unknown' : `Digest age ${Math.floor(age / 60)} min`
+	const paused = ft.paused === true ? 'Paused' : ''
+	const summary = [freeLine, cooling, daemonText, digestAgeText, paused].filter(Boolean).join(' · ')
 	const catalog = catalogView(ft.catalog)
 	const escalations = pairList(ft.escalations)
 	const holds = pairList(ft.holds)
@@ -604,14 +620,14 @@ function buildFreePanel(board, header) {
 		escalations,
 		holds,
 		digest: digestLine(ft.digest),
-		severity: warn ? 'warn' : 'ok',
+		severity: alive === false ? 'crit' : (warn || paused ? 'warn' : (alive == null || header.stale ? 'idle' : 'ok')),
 		// Building, reviewing, disabled, or dead lanes, plus escalations and holds, start open.
-		defaultOpen: attention,
+		defaultOpen: attention || alive === false,
 	}
 }
 
 /**
- * Work board. Polls the schema-1 view-model every 30 seconds.
+ * Work board. Polls the schema-1 view-model every 15 seconds.
  * Controls only request a command. The runner re-checks before it runs one.
  * Dialog drafts and pending flags are keyed by item id (trap 8).
  */
@@ -651,7 +667,7 @@ export default {
 			return headerInfo(this.board, Date.now())
 		},
 		freePanel() {
-			return buildFreePanel(this.sourceBoard, this.header)
+			return buildFreePanel(this.sourceBoard, this.header, Date.now())
 		},
 		sections() {
 			return buildSections(this.board, Date.now())
@@ -703,7 +719,7 @@ export default {
 					id: 'work-needs',
 					name: 'needsSarge',
 					title: 'Needs Sarge',
-					severity: this.sections.needsSarge.length ? 'warn' : 'ok',
+					severity: this.sections.needsSarge.some((row) => row.severity === 'crit') ? 'crit' : 'warn',
 					defaultOpen: true,
 				},
 				{
@@ -839,6 +855,16 @@ export default {
 		toggleDetails(id) {
 			this.$set(this.openDetails, id, !this.openDetails[id])
 		},
+		itemUsage(row) {
+			return [
+				row.family && `Family ${row.family}`,
+				row.effort && `Effort ${row.effort}`,
+				row.account && `Account ${row.account}`,
+				row.cost !== undefined && `Cost ${money(row.cost)}`,
+				row.tokens && row.tokens.in != null && `${row.tokens.in} input tokens`,
+				row.tokens && row.tokens.out != null && `${row.tokens.out} output tokens`,
+			].filter(Boolean).join(' · ')
+		},
 		/**
 		 * @param {object} row card
 		 * @return {string}
@@ -871,8 +897,10 @@ export default {
 		 * @return {string}
 		 */
 		percentLabel(row) {
-			const n = Number(row.percent)
-			const body = Number.isFinite(n) ? `${Math.round(n)}%` : '—'
+			if (row.percent == null) {
+				return '—'
+			}
+			const body = `${Math.round(row.percent)}%`
 			if (row.percentKind === 'est') {
 				return `~${body} est.`
 			}

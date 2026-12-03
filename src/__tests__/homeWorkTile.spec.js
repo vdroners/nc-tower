@@ -185,6 +185,23 @@ describe('Home work board tile', () => {
 		expect(reasons[1].textContent).toBe('1 × stalled')
 	})
 
+	it('counts open Needs Sarge entries on schema 1 boards carrying the list', async () => {
+		const vm = await mountHome(board({
+			items: [{ id: 'failed-build', stage: 'failed', reason: 'Unrelated failure' }],
+			needs_sarge: [
+				{ id: 'dead', severity: 'error', text: 'The free-tier queue daemon is down.' },
+				{ id: 'ask', type: 'ask', question: 'Hold the next build?' },
+				{ id: 'closed', type: 'ask', question: 'Resolved question' },
+				{ id: 'closed', type: 'answer', answer: 'Yes' },
+			],
+		}))
+		expect(tileText(vm.$el)).toContain('2 problems')
+		expect(tileText(vm.$el)).toContain('The free-tier queue daemon is down.')
+		expect(tileText(vm.$el)).toContain('Hold the next build?')
+		expect(tileText(vm.$el)).not.toContain('Unrelated failure')
+		expect(tileText(vm.$el)).not.toContain('Resolved question')
+	})
+
 	it('paints the worst provider dot amber, and red below the floor', async () => {
 		const vm = await mountHome(board({
 			providers: [
