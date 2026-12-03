@@ -107,18 +107,27 @@ export default {
 			const text = this.themeColour('--color-text-maxcontrast', '#767676')
 			const primary = this.themeColour('--color-primary-element', '#0082c9')
 
-			const datasets = this.datasets.map((set, index) => ({
-				borderColor: primary,
-				backgroundColor: primary,
-				borderWidth: 2,
-				pointRadius: 0,
-				tension: 0.25,
-				fill: false,
-				...set,
+			const datasets = this.datasets.map((set, index) => {
+				// Defaults first, caller's set spread last: a colour the caller
+				// picked (e.g. --color-error for a critical series) must win
+				// over the theme primary, so the default only fills gaps.
+				const merged = {
+					borderColor: primary,
+					backgroundColor: primary,
+					borderWidth: 2,
+					pointRadius: 0,
+					tension: 0.25,
+					fill: false,
+					...set,
+				}
 				// A second series with no colour of its own would be invisible
 				// against the first; nudge it rather than repeat the primary.
-				...(index > 0 && !set.borderColor ? { borderColor: text, backgroundColor: text } : {}),
-			}))
+				if (index > 0 && !set.borderColor && !set.backgroundColor) {
+					merged.borderColor = text
+					merged.backgroundColor = text
+				}
+				return merged
+			})
 
 			this.chart = new Chart(canvas.getContext('2d'), {
 				type: this.type,
