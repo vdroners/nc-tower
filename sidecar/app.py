@@ -156,58 +156,8 @@ _SMART_SAMPLER: SmartTrendSampler | None = None
 _TEMP_SAMPLER: TempHistorySampler | None = None
 _META_RE = re.compile(r"[;|&$`]")
 _SAFE_EVENT_SINCE_RE = re.compile(r"^[0-9]{1,7}(?:s|m|h|d)?$")
-# argv0 allowlist for container exec (final path component, case-insensitive).
-# Shells, interpreters, fetchers, package managers, and anything that can run
-# another program (env, find, xargs, sort, awk, sed, busybox) are omitted.
-_EXEC_ALLOW = {
-    "ls",
-    "cat",
-    "head",
-    "tail",
-    "stat",
-    "wc",
-    "du",
-    "df",
-    "readlink",
-    "realpath",
-    "basename",
-    "dirname",
-    "file",
-    "pwd",
-    "ps",
-    "pgrep",
-    "pstree",
-    "free",
-    "uptime",
-    "uname",
-    "hostname",
-    "id",
-    "whoami",
-    "date",
-    "printenv",
-    "grep",
-    "egrep",
-    "fgrep",
-    "cut",
-    "uniq",
-    "tr",
-    "comm",
-    "paste",
-    "od",
-    "hexdump",
-    "strings",
-    "cmp",
-    "diff",
-    "md5sum",
-    "sha1sum",
-    "sha256sum",
-    "cksum",
-    "echo",
-    "printf",
-    "ss",
-    "netstat",
-    "findmnt",
-}
+# Exact diagnostic argv submitted by the Tower Exec dialog by default.
+_EXEC_DIAGNOSTIC = ("ls", "-la")
 
 
 def audit(message: str) -> None:
@@ -1681,15 +1631,15 @@ def container_exec(name: str, body: dict[str, Any]) -> dict[str, Any]:
         return {"ok": False, "error": "cmd_must_be_nonempty_argv_list", "http": 400}
     if any(not arg or _META_RE.search(arg) for arg in command):
         return {"ok": False, "error": "unsafe_argument", "http": 400}
-    if Path(command[0]).name.lower() not in _EXEC_ALLOW:
+    if tuple(command) != _EXEC_DIAGNOSTIC:
         return {"ok": False, "error": "forbidden_command", "http": 403}
     try:
         timeout = max(1, min(int(body.get("timeout", 30)), 60))
     except (TypeError, ValueError):
         return {"ok": False, "error": "invalid_timeout", "http": 400}
-    result = _run([_docker_bin(), "exec", name, *command], timeout=timeout, max_output=200_000)
-    audit(f"container exec name={name} cmd={command[0]} argc={len(command)} exit={result['exit']}")
-    return {"ok": result["exit"] == 0, "name": name, "cmd": command, **result}
+    result = _run([_docker_bin(), "exec", name, *_EXEC_DIAGNOSTIC], timeout=timeout, max_output=200_000)
+    audit(f"container exec name={name} cmd={_EXEC_DIAGNOSTIC[0]} argc={len(_EXEC_DIAGNOSTIC)} exit={result['exit']}")
+    return {"ok": result["exit"] == 0, "name": name, "cmd": list(_EXEC_DIAGNOSTIC), **result}
 
 
 def _compose_files_under(root: Path) -> list[Path]:

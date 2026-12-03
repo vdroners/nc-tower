@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Container exec allowlist. No docker, no live token, no live allow list."""
+"""Container exec diagnostic policy with mocked Docker and fixture authorization."""
 
 from __future__ import annotations
 
@@ -72,7 +72,7 @@ class _AllowPin:
         return False
 
 
-class ContainerExecAllowlistTests(unittest.TestCase):
+class ContainerExecDiagnosticTests(unittest.TestCase):
     def setUp(self):
         self.tmp = TemporaryDirectory(prefix="twa09-audit-")
         self._saved_audit = sidecar_app.AUDIT_LOG
@@ -115,24 +115,24 @@ class ContainerExecAllowlistTests(unittest.TestCase):
                     self.assertEqual(result.get("http"), 403)
                     run.assert_not_called()
 
-    def test_allowlisted_argv0_runs(self):
+    def test_approved_diagnostic_runs(self):
         with _AllowPin(["twatest_exec_*"]):
-            cases = (
-                ["ls", "-la", "/etc"],
-                ["cat", "/etc/os-release"],
-                ["ps", "aux"],
-                ["df", "-h"],
-                ["/bin/ls", "-la"],
-            )
-            for cmd in cases:
+            result, run = self._exec(["ls", "-la"])
+            self.assertTrue(result.get("ok"), result)
+            self.assertEqual(result.get("exit"), 0)
+            self.assertEqual(result.get("stdout"), "ok\n")
+            self.assertEqual(result.get("cmd"), ["ls", "-la"])
+            called = run.call_args.args[0]
+            self.assertEqual(called[1:], ["exec", FIXTURE_CONTAINER, "ls", "-la"])
+
+    def test_unapproved_diagnostic_argv_is_refused_before_exec(self):
+        with _AllowPin(["twatest_exec_*"]):
+            for cmd in (["ls"], ["ls", "-l"], ["ls", "-la", "."], ["pwd"], ["/bin/ls", "-la"]):
                 with self.subTest(cmd=cmd):
                     result, run = self._exec(cmd)
-                    self.assertTrue(result.get("ok"), result)
-                    self.assertEqual(result.get("exit"), 0)
-                    self.assertEqual(result.get("stdout"), "ok\n")
-                    called = run.call_args.args[0]
-                    self.assertEqual(called[1:3], ["exec", FIXTURE_CONTAINER])
-                    self.assertEqual(called[3:], cmd)
+                    run.assert_not_called()
+                    self.assertEqual(result.get("http"), 403)
+                    self.assertEqual(result.get("error"), "forbidden_command")
 
     def test_container_outside_allow_list_stays_forbidden(self):
         with _AllowPin(["twatest_exec_*"]):
@@ -141,9 +141,9 @@ class ContainerExecAllowlistTests(unittest.TestCase):
             self.assertEqual(result.get("error"), "forbidden")
             run.assert_not_called()
 
-    def test_empty_container_allow_blocks_ls(self):
+    def test_empty_container_allow_blocks_diagnostic(self):
         with _AllowPin([]):
-            result, run = self._exec(["ls"])
+            result, run = self._exec(["ls", "-la"])
             self.assertEqual(result.get("http"), 403)
             self.assertEqual(result.get("error"), "forbidden")
             run.assert_not_called()
