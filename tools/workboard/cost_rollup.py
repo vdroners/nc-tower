@@ -17,6 +17,7 @@ _PREFIX_PATTERNS = [
     r"^revc\d+-grok-",
     r"^revc\d+-composer-",
     r"^revc\d+-",
+    r"^(?:rev|gate|cg)-",
     r"^chain-",
     r"^ft-",
 ]
@@ -43,7 +44,7 @@ def item_id(name: str) -> str:
     """Strip builder/attempt affixes from an item name so attempts roll up together.
 
     Prefixes stripped: grok-, cursor-, cur-, revc1-..revc9- (and revc<N>-grok- / revc<N>-composer-),
-    chain-, ft-.
+    rev-, gate-, cg-, chain-, ft-.
     Suffixes stripped: -zai, -nvidia, -gemini, -rN, -aN, -gN, .tryN-HHMM, -prev-HHMM,
     and ftq lane suffix -<lane>-aN / -<lane>-gN (lane = lowercase letters/digits).
 

@@ -363,7 +363,7 @@ class CollectorTest(unittest.TestCase):
         self.assertEqual(demo["branch"], "claw/demo")
         self.assertTrue((self.home / ".cache/workboard/state.json").is_file())
         with mock.patch.object(collect.donelog, "read_tail", side_effect=AssertionError("cache miss")):
-            second = collect.collect_board(self.config(), now=self.now + 1)
+            second = collect.collect_board(self.config(), now=self.now)
         self.assertEqual(second["items"], first["items"])
 
     def test_slot_classes_and_free_tier_pause(self):
@@ -461,6 +461,80 @@ class CollectorTest(unittest.TestCase):
         items = {item["id"]: (item["builder"], item["builder_label"]) for item in board["items"]}
         self.assertEqual(items, {"live-build": ("codex", "Codex"), "bot-build": ("grokbot", "Grok Bot"),
                                  "family-build": ("codex", "Codex"), "free-build": ("openclaw", "OpenClaw")})
+
+    def test_completed_stage_from_branch_ancestry_gate_and_activity(self):
+        repo = self.root / "fixture-repo"
+        repo.mkdir()
+
+        def git(*args):
+            subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True)
+
+        git("init", "-b", "main")
+        git("config", "user.name", "Fixture")
+        git("config", "user.email", "fixture@example.test")
+        git("commit", "--allow-empty", "-m", "Base")
+        git("switch", "-c", "feat/landed")
+        git("commit", "--allow-empty", "-m", "Build")
+        git("switch", "main")
+        git("merge", "--ff-only", "feat/landed")
+        git("switch", "-c", "feat/unmerged")
+        git("commit", "--allow-empty", "-m", "Unmerged")
+        runs = self.jobs / "runs"
+        runs.mkdir()
+        for name, branch, commits, kind in [
+            ("landed", "feat/landed", 1, "build"), ("unmerged", "feat/unmerged", 1, "build"),
+            ("rev-check-only", "feat/unmerged", 0, None),
+            ("empty", "feat/unmerged", 0, "build"),
+        ]:
+            (runs / f"{name}.json").write_text(json.dumps({
+                "item": name, "status": "ok", "builder": "cursor", "kind": kind,
+                "branch": branch, "worktree": str(repo), "commits_on_branch": commits,
+                "ended_at": self.now - 7 * 3600,
+            }))
+        (self.jobs / "done.log").write_text(
+            "2026-11-30 07:55:00 cursor rev-check-only /missing status=ok\n")
+        items = {row["id"]: row for row in collect.collect_board(self.config(), now=self.now)["items"]}
+        self.assertEqual(items["landed"]["stage"], "merged")
+        self.assertEqual(items["unmerged"]["stage"], "verifying")
+        self.assertEqual(items["unmerged"]["reason"], "waiting for merge/gate")
+        self.assertEqual(items["unmerged"]["last_activity_s"], 7 * 3600)
+        self.assertEqual(items["check-only"]["stage"], "verifying")
+        self.assertIsNone(items["check-only"]["problem"])
+        self.assertEqual(items["empty"]["stage"], "failed")
+
+    def test_live_item_uses_scrubbed_log_then_queue_metadata(self):
+        log = self.jobs / "live.log"
+        log.write_text("Fetched inputs\nWorking through check 2 (Bearer ghp_FAKE123456789ABCDE)\n")
+        os.utime(log, (self.now - 5, self.now - 5))
+        (self.jobs / ".lock").write_text("222")
+        (self.jobs / ".lock.name").write_text("codex:live-task")
+        queue = self.jobs / "queue"
+        queue.mkdir()
+        (queue / "q.state.json").write_text(json.dumps({"id": "q", "rows": [{
+            "id": "live-task", "state": "STARTED", "title": "Queue title", "why": "Queue why",
+            "now": "Queue activity", "reason": "Queue reason",
+        }]}))
+        runs = self.jobs / "runs"
+        runs.mkdir()
+        (runs / "run.json").write_text(json.dumps({"item": "live-task", "builder": "codex",
+                                                  "log": str(log), "title": "Run title"}))
+        with mock.patch.object(collect.locks, "pid_alive", return_value=True):
+            item = collect.collect_board(self.config(), now=self.now)["items"][0]
+            self.assertIn("Working through check 2", item["now"])
+            self.assertNotIn("FAKE123456789ABCDE", item["now"])
+            self.assertEqual((item["title"], item["why"], item["reason"]),
+                             ("Run title", "Queue why", "Queue reason"))
+            log.unlink()
+            item = collect.collect_board(self.config(), now=self.now)["items"][0]
+            self.assertEqual(item["now"], "Queue activity")
+            lock = self.jobs / ".lock"
+            os.utime(lock, (self.now - 15, self.now - 15))
+            minute = datetime.fromtimestamp(self.now - 15, collect.PT).strftime("%Y%m%d-%H%M")
+            launcher = self.jobs / f"{minute}-live-task.log"
+            launcher.write_text("Launcher activity\n")
+            os.utime(launcher, (self.now - 10, self.now - 10))
+            item = collect.collect_board(self.config(), now=self.now)["items"][0]
+            self.assertEqual(item["now"], "Launcher activity")
 
     def test_bad_fixtures_do_not_abort(self):
         (self.jobs / "done.log").write_text("not a done row\n")
