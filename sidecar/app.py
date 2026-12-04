@@ -91,11 +91,7 @@ HOST_PROC = (
     else (Path("/hostproc") if Path("/hostproc").is_dir() else Path("/proc"))
 )
 
-COMPOSE_DIRS = _csv_env(
-    "COMPOSE_DIRS",
-    "",
-    "NC_TOWER_COMPOSE_DIRS",
-)
+COMPOSE_FILES = _csv_env("COMPOSE_FILES", "", "NC_TOWER_COMPOSE_FILES")
 DISK_PATHS = _csv_env(
     "DISK_PATHS",
     "/",
@@ -1434,20 +1430,18 @@ def _inspect_container_raw(name: str) -> tuple[dict[str, Any] | None, str | None
         return None, "invalid_inspect_json"
 
 
-def _compose_recreate_from_labels(inspect: dict[str, Any]) -> dict[str, Any] | None:
-    labels = inspect.get("Config", {}).get("Labels") or {}
+def _compose_recreate_target(inspect: dict[str, Any]) -> tuple[tuple[Path, str] | None, str | None]:
+    labels = (inspect.get("Config") or {}).get("Labels") or {}
+    if not any(key.startswith("com.docker.compose.") for key in labels):
+        return None, None
     service = labels.get("com.docker.compose.service")
-    working = labels.get("com.docker.compose.project.working_dir")
     files = labels.get("com.docker.compose.project.config_files")
     if not service or not files:
-        return None
-    config = files.split(",")[0]
-    resolved = _resolve_compose_file(config)
+        return None, "compose_metadata_incomplete"
+    resolved = _resolve_compose_file(files.split(",", 1)[0])
     if resolved is None:
-        return None
-    cmd = [_docker_bin(), "compose", "-f", str(resolved), "up", "-d", "--force-recreate", service]
-    result = _run(cmd, timeout=240)
-    return {"method": "compose", "file": str(resolved), "service": service, **result}
+        return None, "forbidden_or_missing_file"
+    return (resolved, service), None
 
 
 def _reconstruct_run_args(name: str, inspect: dict[str, Any]) -> list[str]:
@@ -1512,23 +1506,37 @@ def container_recreate(name: str, pull: bool = False, overrides: dict[str, Any] 
     inspect, error = _inspect_container_raw(name)
     if inspect is None:
         return {"ok": False, "error": error, "http": 404}
-    image = str((inspect.get("Config") or {}).get("Image") or "")
-    if pull:
-        if not _image_allowed(image):
-            return {"ok": False, "error": "image_pull_forbidden", "http": 403}
-        pulled = _run([_docker_bin(), "pull", image], timeout=600)
-        if pulled["exit"] != 0:
-            return {"ok": False, "error": "pull_failed", "pull": pulled}
     overrides = overrides or {}
     has_overrides = any(
         overrides.get(key) not in (None, "", [], {})
         for key in ("env_set", "env_unset", "memory", "cpus", "restart_policy")
     )
+    compose_target = None
     if not has_overrides:
-        compose_result = _compose_recreate_from_labels(inspect)
-        if compose_result is not None:
-            audit(f"container recreate name={name} method=compose exit={compose_result['exit']}")
-            return {"ok": compose_result["exit"] == 0, "name": name, **compose_result}
+        compose_target, error = _compose_recreate_target(inspect)
+        if error:
+            audit(f"container recreate name={name} rejected={error}")
+            return {"ok": False, "error": error, "http": 403}
+    if pull:
+        image = str((inspect.get("Config") or {}).get("Image") or "")
+        if not _image_allowed(image):
+            return {"ok": False, "error": "image_pull_forbidden", "http": 403}
+        pulled = _run([_docker_bin(), "pull", image], timeout=600)
+        if pulled["exit"] != 0:
+            return {"ok": False, "error": "pull_failed", "pull": pulled}
+    if compose_target is not None:
+        compose_file, service = compose_target
+        argv = [_docker_bin(), "compose", "-f", str(compose_file), "up", "-d", "--force-recreate", service]
+        result = _run(argv, timeout=240)
+        audit(f"container recreate name={name} method=compose exit={result['exit']}")
+        return {
+            "ok": result["exit"] == 0,
+            "name": name,
+            "method": "compose",
+            "file": str(compose_file),
+            "service": service,
+            **result,
+        }
     run_args = _reconstruct_run_args(name, inspect)
     if has_overrides:
         run_args, oerr = apply_recreate_overrides(run_args, overrides)
@@ -1642,38 +1650,19 @@ def container_exec(name: str, body: dict[str, Any]) -> dict[str, Any]:
     return {"ok": result["exit"] == 0, "name": name, "cmd": list(_EXEC_DIAGNOSTIC), **result}
 
 
-def _compose_files_under(root: Path) -> list[Path]:
-    candidates = []
-    for name in ("compose.yaml", "compose.yml", "docker-compose.yml", "docker-compose.yaml"):
-        if (root / name).is_file():
-            candidates.append(root / name)
-    compose_dir = root / "compose"
-    if compose_dir.is_dir():
-        for pattern in ("docker-compose*.yml", "docker-compose*.yaml", "compose*.yml", "compose*.yaml"):
-            candidates.extend(compose_dir.glob(pattern))
-    seen = set()
-    output = []
-    for candidate in candidates:
-        resolved = candidate.resolve()
-        if resolved not in seen:
-            seen.add(resolved)
-            output.append(resolved)
-    return sorted(output)
-
-
 def _resolve_compose_file(file_path: str) -> Path | None:
+    if file_path not in COMPOSE_FILES:
+        return None
+    path = Path(file_path)
+    if not path.is_absolute():
+        return None
     try:
-        target = Path(file_path).resolve(strict=True)
-    except OSError:
-        return None
-    if not target.is_file():
-        return None
-    for directory in COMPOSE_DIRS:
-        try:
-            target.relative_to(Path(directory).resolve(strict=True))
+        target = path.resolve(strict=True)
+        # The pin must name the canonical file so a symlink cannot redirect it.
+        if str(target) == file_path and target.is_file():
             return target
-        except (OSError, ValueError):
-            continue
+    except (OSError, RuntimeError, ValueError):
+        pass
     return None
 
 
@@ -1723,58 +1712,32 @@ def _running_compose_projects() -> set[str]:
 
 
 def stacks() -> dict[str, Any]:
-    """Flat stack rows for Ops UI: one entry per compose file (dir/file/services/…)."""
-    running = _running_compose_projects()
+    """Return the authorized Compose files available to the Ops UI."""
     units: list[dict[str, Any]] = []
-    for directory in COMPOSE_DIRS:
-        root = Path(directory)
-        if not root.is_dir():
-            units.append(
-                {
-                    "dir": directory,
-                    "exists": False,
-                    "file": None,
-                    "project_hint": "",
-                    "running_hint": False,
-                    "services": [],
-                    "preview": "",
-                    "risky": False,
-                }
-            )
-            continue
-        files = _compose_files_under(root)
-        if not files:
-            units.append(
-                {
-                    "dir": directory,
-                    "exists": True,
-                    "file": None,
-                    "project_hint": "",
-                    "running_hint": False,
-                    "services": [],
-                    "preview": "",
-                    "risky": False,
-                }
-            )
-            continue
-        for compose_file in files:
-            stem = compose_file.stem.replace("docker-compose.", "").replace("compose.", "")
-            project_hint = stem if stem not in ("yml", "yaml", "") else root.name
-            proj_candidates = {root.name, project_hint, compose_file.parent.name}
-            name_l = str(compose_file).lower()
-            risky = bool(re.search(r"sim|gazebo|sitl", name_l))
-            units.append(
-                {
-                    "dir": directory,
-                    "exists": True,
-                    "file": str(compose_file),
-                    "project_hint": project_hint,
-                    "running_hint": bool(proj_candidates & running),
-                    "services": _yaml_service_names(compose_file),
-                    "preview": _file_preview(compose_file),
-                    "risky": risky,
-                }
-            )
+    files = [
+        path
+        for file_path in dict.fromkeys(COMPOSE_FILES)
+        if (path := _resolve_compose_file(file_path)) is not None
+    ]
+    running = _running_compose_projects() if files else set()
+    for compose_file in files:
+        parent = compose_file.parent
+        root = parent.parent if parent.name == "compose" else parent
+        stem = compose_file.stem.replace("docker-compose.", "").replace("compose.", "")
+        project_hint = stem if stem not in ("yml", "yaml", "") else root.name
+        proj_candidates = {root.name, project_hint, parent.name}
+        units.append(
+            {
+                "dir": str(root),
+                "exists": True,
+                "file": str(compose_file),
+                "project_hint": project_hint,
+                "running_hint": bool(proj_candidates & running),
+                "services": _yaml_service_names(compose_file),
+                "preview": _file_preview(compose_file),
+                "risky": bool(re.search(r"sim|gazebo|sitl", str(compose_file).lower())),
+            }
+        )
     return {"stacks": units, "ts": time.time()}
 
 
@@ -1996,7 +1959,7 @@ def _job_read(job_id: str, *, include_log: bool = True) -> dict[str, Any] | None
 
 # kind -> argv template. Nothing an operator types ever reaches these; the only
 # variable parts are values the caller has already validated against an
-# allowlist (compose file resolved under COMPOSE_DIRS, image against
+# allowlist (compose file checked against COMPOSE_FILES, image against
 # IMAGE_PULL_ALLOW).
 def _host_jobs_dir() -> Path:
     return Path(_env("HOST_JOBS_DIR", "/ops/jobs", "NC_TOWER_HOST_JOBS_DIR"))

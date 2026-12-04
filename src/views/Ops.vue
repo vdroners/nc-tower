@@ -230,7 +230,7 @@
 		<Section id="ops.stacks"
 			default-open
 			title="Stacks"
-			:summary="`${stackRows.length} compose file(s) on pinned dirs`"
+			:summary="`${stackRows.length} compose file(s) pinned`"
 			:loading="loading.stacks"
 			:error="errors.stacks"
 			@refresh="refresh('stacks')">

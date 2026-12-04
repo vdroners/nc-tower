@@ -33,9 +33,20 @@ Program target (v1.16): standalone **day-ops** — Portainer/Webmin optional sec
 | containers UX | IN (1.16) | project groups, health/uptime fields, inline actions, active inbox |
 | ollama-mgr | IN | models list/pull/delete + VRAM |
 
-### compose_dirs (pinned)
+### Pinned Compose files
 
-`nc-gcs`, `cloud`, `webodm`, `caddy-proxy-manager`, `wireguard`, `guac`, `octoslicer`, `sim/sim2`, `nc-tower`, `nc-print`, `ollama`
+Set `NC_TOWER_COMPOSE_FILES` in the sidecar environment to a comma-separated list
+of exact, canonical absolute paths to administrator-managed Compose files. The
+sidecar must be able to see those paths, and detached jobs use the same paths on
+the host. Protect the pinned files, their parent directories and any configuration
+they reference from untrusted writes.
+
+This setting replaces `NC_TOWER_COMPOSE_DIRS` for stack inventory and authorization.
+The inventory lists existing regular files from the pins. There is no direct
+sidecar Compose action handler. The two current action paths are detached stack
+jobs (`stack-action`) and Compose-backed container recreates. Both require an
+exact pin to an existing, non-symlinked file. An empty pin list disables those actions. A missing or invalid
+pin returns HTTP 403 with `forbidden_or_missing_file`.
 
 ### container allow (default)
 
