@@ -1801,6 +1801,21 @@ def _attach_freetier(board, config, paths, cache, now, done_records, daemon):
         print("workboard-collect: freetier skipped (%s)" % type(exc).__name__, file=sys.stderr)
 
 
+def _attach_pushdeploy(board, config, now):
+    """Add board['pushdeploy']. A failure leaves the key off and collect continues."""
+    try:
+        import pushdeploy_state
+
+        board["pushdeploy"] = pushdeploy_state.build_pushdeploy(
+            config.home / ".local" / "state" / "pushdeploy" / "state.json",
+            config.jobs_dir / "pushdeploy.log",
+            config.home / ".config" / "pushdeploy" / "ENABLED",
+            now=now,
+        )
+    except Exception as exc:
+        print("workboard-collect: pushdeploy skipped (%s)" % type(exc).__name__, file=sys.stderr)
+
+
 def collect_board(config=None, now=None):
     config = config or Config.from_env()
     now = float(now if now is not None else datetime.now(timezone.utc).timestamp())
@@ -1905,6 +1920,7 @@ def collect_board(config=None, now=None):
              "queues": queues, "pools": pools, "items": items, "providers": providers,
              "needs_sarge": needs, "ledger": ledger_summary}
     _attach_freetier(board, config, ft_paths, cache, now, done_records, daemon)
+    _attach_pushdeploy(board, config, now)
     cache.save()
     return sanitize_workboard(board)
 
