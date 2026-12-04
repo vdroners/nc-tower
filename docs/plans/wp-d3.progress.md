@@ -38,3 +38,5 @@ Commit: see `git log feat/wp-d3` (sha recorded in the final line below).
 `python3 -m unittest discover -s tools/workboard/tests -p "test_*.py"`: Ran 581 tests, OK.
 `python3 -m unittest discover -s sidecar -p "test_*.py"`: Ran 163 tests, OK.
 `fasttest --full`: refused, "not an nc-gcs checkout" (expected on Tower).
+
+Commit: 9db22da
