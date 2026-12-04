@@ -49,6 +49,58 @@ class TestWorkboard(unittest.TestCase):
         self.assertFalse(res["ok"])
         self.assertEqual(res["error"], "invalid")
 
+    def test_claude_profile_allowlist(self):
+        secret = "sk-ant-api03-" + "a" * 48
+        board = sanitize_workboard({"claude": {"stale": True, "profiles": {
+            "p1": {"five_hour": 0.95, "seven_day": None, "stale": True,
+                   "hold_until": "2026-12-02T23:00:00+00:00", "on_hold": True,
+                   "status": secret, "overage": None, "extra": secret},
+            "p2": {"five_hour": 2, "overage": False, "on_hold": True},
+            "extra": {"status": secret},
+        }}})["claude"]
+        self.assertTrue(board["stale"])
+        self.assertEqual(set(board["profiles"]), {"p1", "p2"})
+        self.assertEqual(set(board["profiles"]["p1"]),
+                         {"five_hour", "seven_day", "stale", "hold_until", "on_hold", "status", "overage"})
+        self.assertNotIn(secret, json.dumps(board))
+        self.assertEqual(board["profiles"]["p2"], {"overage": False})
+
+    def test_pool_allowlist(self):
+        secret = "sk-ant-api03-" + "a" * 48
+        pools = sanitize_workboard({"pools": [
+            {"id": "cursor-pool", "pct": float("nan"), "resets": secret, "stale": True, "raw": secret},
+            {"id": "composer-trial", "count": False, "limit": 5},
+            {"id": "grok-paid-wait", "reason": secret, "since": 5},
+            {"id": secret},
+        ]})["pools"]
+        cursor, trial, grok = pools
+        self.assertEqual(set(cursor), {"id", "pct", "resets", "stale"})
+        self.assertIsNone(cursor["pct"])
+        self.assertEqual(trial, {"id": "composer-trial", "count": None, "limit": 5})
+        self.assertIsNone(grok["since"])
+        self.assertNotIn(secret, json.dumps(pools))
+
+    def test_needs_sarge_alert_fields(self):
+        secret = "sk-ant-api03-" + "a" * 48
+        alerts = sanitize_workboard({"needs_sarge": [
+            {"id": "orphaned-slot-2", "severity": "error", "text": secret, "since": None, "raw": secret},
+            {"id": "bad-fields", "severity": secret, "text": True, "since": 123},
+        ]})["needs_sarge"]
+        self.assertEqual(set(alerts[0]), {"id", "severity", "text", "since"})
+        self.assertEqual(alerts[1], {"id": "bad-fields"})
+        self.assertNotIn(secret, json.dumps(alerts))
+
+    def test_provider_hints_are_allowlisted_and_masked(self):
+        secret = "sk-ant-api03-" + "a" * 48
+        good, bad = sanitize_workboard({"providers": [
+            {"id": "grok", "state": "amber", "backoff_now": True, "reset_at": None,
+             "blocked_reason": secret, "extra": secret},
+            {"id": "codex", "state": secret, "backoff_now": 1, "reset_at": False},
+        ]})["providers"]
+        self.assertEqual(set(good), {"id", "state", "backoff_now", "reset_at", "blocked_reason"})
+        self.assertEqual(bad, {"id": "codex"})
+        self.assertNotIn(secret, json.dumps(good))
+
     def test_unknown_keys_and_sanitization(self):
         payload = {
             "schema": 1,
@@ -304,6 +356,45 @@ class TestWorkboardBF1Fixes(unittest.TestCase):
         self.assertNotIn("age_s", data["claude"])
         # needs_sarge[0].options should be dropped (list of non-str)
         self.assertNotIn("options", data["needs_sarge"][0])
+
+    def test_slots_class_counts_are_allowlisted_nonnegative_integers(self):
+        slots = {"builders_used": 1, "builders_max": 3, "reviews": 2, "merge_tests": 0,
+                 "free_lanes_running": 4, "paid_slots_used": 3}
+        self.assertEqual(sanitize_workboard({"schema": 1, "slots": slots})["slots"], slots)
+        malformed = dict.fromkeys(slots, True)
+        malformed["reviews"] = -1
+        self.assertEqual(sanitize_workboard({"schema": 1, "slots": malformed})["slots"], {})
+
+    def test_item_profile_accepts_only_known_claude_profiles(self):
+        items = [{"profile": "p2"}, {"profile": None}, {"profile": "unexpected"}]
+        self.assertEqual(sanitize_workboard({"schema": 1, "items": items})["items"],
+                         [{"profile": "p2"}, {"profile": None}, {}])
+
+    def test_item_evidence_fields_are_allowlisted_and_scrubbed(self):
+        secret = "ghp_FAKE123456789ABCDE"
+        clean, malformed = sanitize_workboard({"schema": 1, "items": [{
+            "family": "claude", "effort": secret, "account": "claude p2", "cost_usd": 0.5,
+            "tokens": {"in": 0, "out": None, "extra": secret}, "verdict": "PASS", "review_age_s": 6,
+        }, {"tokens": {"in": True, "out": -1}, "cost_usd": float("inf"), "review_age_s": -1,
+            "family": {}, "account": True, "effort": 5}]})["items"]
+        self.assertEqual(clean, {"family": "claude", "effort": "[MASKED]", "account": "claude p2",
+                                 "cost_usd": 0.5, "tokens": {"in": 0, "out": None},
+                                 "verdict": "PASS", "review_age_s": 6})
+        self.assertEqual(malformed, {"tokens": {}})
+
+    def test_freetier_daemon_and_jobtool_status_allowlist(self):
+        data = {"digest": {"at": "recent", "line": None},
+                "daemon": {"alive": None, "pid_alive": False, "since": "ghp_FAKE123456789ABCDE", "pid": 1},
+                "jobtools": {"wakegate": {"present": True, "age_s": 0, "path": "private"},
+                             "pregate": {"present": False, "age_s": None},
+                             "poll_precheck": {"present": 1, "age_s": -1},
+                             "unknown": {"present": True, "age_s": 1}}}
+        ft = sanitize_workboard({"schema": 1, "freetier": data})["freetier"]
+        self.assertEqual(ft, {"digest": {"at": "recent", "line": None},
+                              "daemon": {"alive": None, "pid_alive": False, "since": "[MASKED]"},
+                              "jobtools": {"wakegate": {"present": True, "age_s": 0},
+                                           "pregate": {"present": False, "age_s": None},
+                                           "poll_precheck": {}}})
 
     def test_slots_used_bool_dropped(self):
         payload = {

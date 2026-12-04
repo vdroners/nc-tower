@@ -18,8 +18,6 @@ class StackAuthorizationTests(unittest.TestCase):
         for path in (self.pinned, self.other):
             path.write_text("services:\n  fixture:\n    image: fixture\n", encoding="utf-8")
 
-        # Supply the legacy directory setting too, to exercise the transition.
-        self.enterContext(mock.patch.object(app, "COMPOSE_DIRS", [str(self.root)], create=True))
         self.enterContext(mock.patch.object(app, "COMPOSE_FILES", [str(self.pinned)], create=True))
         self.enterContext(mock.patch.object(app, "audit"))
         self.enterContext(mock.patch.object(app, "_docker_bin", return_value="/fixture/docker"))
@@ -27,19 +25,18 @@ class StackAuthorizationTests(unittest.TestCase):
             app, "_run", return_value={"exit": 0, "stdout": "", "stderr": ""}
         ))
 
-    def test_direct_action_rejects_unpinned_file(self):
-        result = app.stacks_mutate("up", {"file": str(self.other)})
+    def test_stack_action_rejects_unpinned_file(self):
+        result = app.job_start("stack-action", {"action": "up", "file": str(self.other)})
         self.assertEqual(result.get("error"), "forbidden_or_missing_file")
         self.assertEqual(result.get("http"), 403)
         self.run_docker.assert_not_called()
 
-    def test_direct_action_uses_pinned_file(self):
-        result = app.stacks_mutate("restart", {"file": str(self.pinned), "service": "fixture"})
-        self.assertTrue(result["ok"])
-        self.run_docker.assert_called_once_with(
-            ["/fixture/docker", "compose", "-f", str(self.pinned), "restart", "fixture"],
-            timeout=180,
+    def test_stack_action_uses_pinned_file(self):
+        argv, error = app._job_argv(
+            "stack-action", {"action": "restart", "file": str(self.pinned), "service": "fixture"}
         )
+        self.assertIsNone(error)
+        self.assertEqual(argv, ["/fixture/docker", "compose", "-f", str(self.pinned), "restart", "fixture"])
 
     def test_detached_job_rejects_unpinned_file_before_creating_state(self):
         job_dir = self.root / "jobs"
@@ -113,7 +110,7 @@ class StackAuthorizationTests(unittest.TestCase):
 
     def test_absent_pins_disable_actions_and_inventory(self):
         with mock.patch.object(app, "COMPOSE_FILES", []):
-            result = app.stacks_mutate("up", {"file": str(self.pinned)})
+            result = app.job_start("stack-action", {"action": "up", "file": str(self.pinned)})
             self.assertEqual(result.get("error"), "forbidden_or_missing_file")
             with mock.patch.object(app, "_running_compose_projects", return_value=set()):
                 self.assertEqual(app.stacks()["stacks"], [])
@@ -124,11 +121,11 @@ class StackAuthorizationTests(unittest.TestCase):
         for setup in (lambda: None, self.pinned.mkdir):
             setup()
             with self.subTest(exists=self.pinned.exists()):
-                result = app.stacks_mutate("up", {"file": str(self.pinned)})
+                result = app.job_start("stack-action", {"action": "up", "file": str(self.pinned)})
                 self.assertEqual(result.get("error"), "forbidden_or_missing_file")
         self.pinned.rmdir()
         self.pinned.symlink_to(self.other)
-        result = app.stacks_mutate("up", {"file": str(self.pinned)})
+        result = app.job_start("stack-action", {"action": "up", "file": str(self.pinned)})
         self.assertEqual(result.get("error"), "forbidden_or_missing_file")
         self.run_docker.assert_not_called()
 

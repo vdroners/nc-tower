@@ -6,11 +6,11 @@ Model: gpt-6.2-sol | Effort: medium | Family: Codex | Cost: unavailable in this 
 | --- | --- | --- |
 | 1. Pinned-file stack authorization | done | 51c59b4 |
 | 2. Fail-first regression tests, fix and commit | done | 51c59b4 |
-| 3. Main integration, gitleaks and clean worktree | done | 51c59b4 (verified revision) |
+| 3. Main integration, gitleaks and clean worktree | done (round 4 merge) | see merge commit |
 
 - [x] 1. Pinned-file stack authorization (commit 51c59b4)
 - [x] 2. Fail-first regression tests, fix and commit (commit 51c59b4)
-- [x] 3. Main integration, gitleaks and clean worktree (verified commit 51c59b4)
+- [x] 3. Main integration, gitleaks and clean worktree (round 4: local main merged; earlier "verified 51c59b4" claims were stale)
 
 Items 1 and 2 form one change. The regression tests ran against the base before the fix.
 
@@ -78,26 +78,26 @@ FAILED test_stack_auth.py::StackAuthorizationTests::test_recreate_with_incomplet
 
 Known traps: 16 (missing or invalid pins refuse with a visible error), 21 (run regression tests before editing production code), 29 (audit every Compose writer), 30 (mirror the progress file and record test counts), 37 (authorize before any Docker mutation or detached job state write), 60 and 69 (check configuration wiring and report deployment verification limits), 75 (record completion with checkboxes).
 
-## Verification
+## Verification (round 4, supersedes earlier rounds)
 
-- Rebase at start and merge at finish both found the branch current with local main (`84b5e17`).
-- Post-merge sidecar run in the worktree: `TMPDIR=/media/4TB/tmp PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider` from `sidecar/`. Result: 165 passed.
-- The host `fasttest --full` targets GCS and Fleet Ops PHP/JS and creates Docker containers. This sidecar-only job used the complete sidecar pytest suite and `cmp` for the progress copies.
-- Gitleaks against `main..HEAD`: no leaks found. Worktree clean at the verified revision.
-- Both sidecar launch manifests pass the sidecar environment through. The lab mounts the stack paths read-only at their host paths. Deployment must supply explicit pins and appropriate mounts. Live execution was outside this job.
+- Earlier rounds recorded verification only and did not integrate main; the branch was 82 commits behind local `main`. Round 4 ran `git merge main` (merge commit, no rebase, no force). `git merge-base --is-ancestor main HEAD` now succeeds.
+- Merge conflict: one, in `sidecar/app.py` `job_start`. This branch returned 403 for `forbidden` / `forbidden_or_missing_file`, else 400. Main added a status map that also covers the backup-script errors. Resolution: kept main's map, which already contains `forbidden_or_missing_file: 403`, so both intents hold.
+- Semantic adaptation: main (merged texec work) removed the direct `stacks_mutate`; stack actions now go only through `job_start("stack-action")`. `test_stack_auth.py` direct-action tests now call `job_start` / `_job_argv`. `test_ops_jobs.py` fixture now sets `COMPOSE_FILES` instead of the removed `COMPOSE_DIRS`.
+- Configuration wiring: `README.md`, `sidecar/.env.example`, `sidecar/docker-compose.yml` use `NC_TOWER_COMPOSE_FILES`. `sidecar/docker-compose.lab.yml` passes `NC_TOWER_COMPOSE_FILES` through from the environment; the old directory list is removed and operators must pin exact files (empty means fail-closed). `src/views/Ops.vue` stack summary no longer says "pinned dirs".
+- Tests from `sidecar/` with `TMPDIR=/media/4TB/tmp PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider`: `test_stack_auth.py` + `test_ops_jobs.py` 15 passed; full sidecar suite 183 passed. One run showed a transient `test_parity.py` disk statvfs mismatch (live filesystem usage drift); it passed on re-run.
+- The host `fasttest --full` targets GCS and Fleet Ops and creates Docker containers; not run. Live deployment not exercised.
+- Gitleaks on `main..HEAD`: see the final commit message / gate record.
+- Both sidecar launch manifests pass the sidecar environment through. Deployment must supply explicit pins and mounts.
 
 ## Compose write paths
 
-| Entry point | Trigger | Client or proxy gate | Sidecar gate | Regression test |
-| --- | --- | --- | --- | --- |
-| `sidecar/app.py:2999` direct stack action | Human | Ops confirmation, CSRF-protected Tower POST | Sidecar token and exact pin before Docker | Direct refusal and pinned restart argv |
-| `sidecar/app.py:2971` detached stack job | Human request, detached execution | CSRF-protected Tower POST | Sidecar token and exact pin before job state or launch | Detached refusal and pinned pull argv |
-| `sidecar/app.py:2977` container recreate | Human | CSRF-protected Tower POST | Sidecar token, existing container allowlist, exact pin before Compose-backed pull or recreate | Unpinned and incomplete refusal, Compose argv, regular container recreation |
+| Entry point | Trigger | Gate | Regression test |
+| --- | --- | --- | --- |
+| `POST /stacks/{up,down,restart,pull,rebuild}` via `job_start("stack-action")` | Human, CSRF-protected Tower POST | Sidecar token, exact pin in `_job_argv` before job state or launch | Unpinned refusal, pinned argv, absent/missing/symlink pins |
+| `POST /containers/<name>/recreate` via `container_recreate` | Human | Sidecar token, container allowlist, exact pin before Compose-backed pull or recreate | Unpinned and incomplete refusal, Compose argv, regular recreation |
 
-The Ops stack inventory uses the same resolver to show only usable pins.
+The Ops stack inventory (`stacks()`) uses the same resolver. Line numbers omitted deliberately: they shifted after the main merge.
 
 ## Found, not fixed
 
-- `README.md:123` still lists the former directory setting. The replacement is documented in the capability matrix.
-- `src/views/Ops.vue:217` still says “pinned dirs” in the stack summary.
-- `sidecar/app.py:1491` Compose-backed recreate takes the first file from multi-file Compose metadata, as on the base.
+- `_compose_recreate_target` takes the first file from multi-file Compose metadata, as on the base.

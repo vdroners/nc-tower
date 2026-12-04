@@ -65,7 +65,14 @@ const REPO_RE = /^[A-Za-z0-9._-]+$/
 const ATTEMPT_KEYS = ['kind', 'n', 'status', 'verdict', 'reason', 'run_id', 'started_at', 'ended_at']
 const CHECKLIST_KEYS = ['label', 'state', 'commit']
 
-const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
+const PACIFIC_TIME_ZONE = 'America/Los_Angeles'
+const PACIFIC_CLOCK = new Intl.DateTimeFormat('en-US', {
+	timeZone: PACIFIC_TIME_ZONE, weekday: 'short', hour: 'numeric', minute: '2-digit', hour12: true,
+})
+const PACIFIC_DIGEST_DATE = new Intl.DateTimeFormat('sv-SE', {
+	timeZone: PACIFIC_TIME_ZONE, year: 'numeric', month: '2-digit', day: '2-digit',
+	hour: '2-digit', minute: '2-digit',
+})
 
 /**
  * @param {object|null|undefined} board raw body, or the {ok, data} wrapper
@@ -104,7 +111,7 @@ function finiteNow(nowMs) {
  * @param {string|number|null|undefined} value ISO time, epoch ms, or epoch seconds
  * @return {number|null}
  */
-function parseTime(value) {
+export function parseTime(value) {
 	if (value == null || value === '') {
 		return null
 	}
@@ -129,7 +136,7 @@ function parseTime(value) {
  * @return {number|null}
  */
 function finiteNumber(value) {
-	if (value == null || value === '') {
+	if (typeof value !== 'number' && (typeof value !== 'string' || !value.trim())) {
 		return null
 	}
 	const n = Number(value)
@@ -494,50 +501,31 @@ function queueChips(queues) {
 	return chips
 }
 
-/**
- * Clock time as written on the board, with a weekday and PT when the offset is Pacific.
- *
- * @param {string} iso
- * @return {string|null}
- */
-function formatReset(iso) {
-	if (typeof iso !== 'string' || !iso.trim()) {
+/** Format a timestamp in Pacific time, independent of the viewer's time zone. */
+export function formatReset(value) {
+	// Reset stamps from the board are offset-aware. Preserve legacy display text.
+	if (typeof value === 'string' && !/(?:Z|[+-]\d{2}:\d{2})$/i.test(value)) {
+		return value.trim() || null
+	}
+	const ms = parseTime(value)
+	if (ms == null) {
 		return null
 	}
-	const match = iso.trim().match(
-		/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::\d{2})?(?:\.\d+)?(Z|z|[+-]\d{2}:\d{2})?$/,
-	)
-	if (!match) {
-		return Number.isNaN(Date.parse(iso)) ? iso : iso
+	const parts = PACIFIC_CLOCK.formatToParts(ms)
+	const getPart = (type) => parts.find((part) => part.type === type).value
+	return `${getPart('weekday')} ${getPart('hour')}:${getPart('minute')} ${getPart('dayPeriod')} PT`
+}
+
+/** Legacy digest filenames carry a Pacific civil time without an offset. */
+export function digestAge(value, nowMs) {
+	let ms = parseTime(value)
+	if (typeof value === 'string' && /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/.test(value)) {
+		const candidates = ['-07:00', '-08:00'].map((offset) => Date.parse(value.replace(' ', 'T') + offset))
+		const matching = candidates.filter((candidate) => Number.isFinite(candidate)
+			&& PACIFIC_DIGEST_DATE.format(candidate) === value)
+		ms = matching.length === 1 ? matching[0] : null
 	}
-	const year = Number(match[1])
-	const month = Number(match[2])
-	const day = Number(match[3])
-	const hour = Number(match[4])
-	const minute = Number(match[5])
-	const tz = match[6] || ''
-	let offsetMin = 0
-	if (tz && tz.toUpperCase() !== 'Z') {
-		const sign = tz.startsWith('-') ? -1 : 1
-		const [hh, mm] = tz.slice(1).split(':')
-		offsetMin = sign * (Number(hh) * 60 + Number(mm))
-	}
-	// Weekday of the civil date printed on the stamp. Shifting to UTC first
-	// would move a Pacific evening onto the next day.
-	const weekday = WEEKDAYS[new Date(Date.UTC(year, month - 1, day)).getUTCDay()]
-	const hour12 = hour % 12 || 12
-	const ampm = hour < 12 ? 'AM' : 'PM'
-	const minuteText = String(minute).padStart(2, '0')
-	let zone = ''
-	if (tz.toUpperCase() === 'Z') {
-		zone = 'UTC'
-	} else if (offsetMin === -480 || offsetMin === -420) {
-		zone = 'PT'
-	} else if (tz) {
-		zone = tz
-	}
-	const clock = `${weekday} ${hour12}:${minuteText} ${ampm}`
-	return zone ? `${clock} ${zone}` : clock
+	return ms == null || ms > nowMs ? null : Math.floor((nowMs - ms) / 1000)
 }
 
 /**
@@ -583,6 +571,7 @@ function claudeInfo(claude) {
 		resetText: formatted || '—',
 		ageText: formatElapsed(claude.age_s),
 		level: claudeLevel(finiteNumber(claude.seven_day)),
+		...(claude.stale === true ? { stale: true } : {}),
 	}
 }
 
@@ -594,11 +583,9 @@ function slotsText(slots) {
 	if (!slots || typeof slots !== 'object') {
 		return '—'
 	}
-	const part = (value) => {
-		const n = finiteNumber(value)
-		return n == null ? '—' : String(n)
-	}
-	return `${part(slots.used)}/${part(slots.max)}`
+	const used = 'builders_used' in slots ? slots.builders_used : slots.used
+	const max = 'builders_max' in slots ? slots.builders_max : slots.max
+	return `${finiteNumber(used) ?? '—'}/${finiteNumber(max) ?? '—'}`
 }
 
 /**
@@ -728,7 +715,7 @@ function orderOptions(event) {
  * @param {object} event
  * @return {object}
  */
-function toAskRow(event) {
+function toAskRow(event, isAlert) {
 	const ordered = orderOptions(event)
 	return {
 		id: event.id == null ? '' : String(event.id),
@@ -738,6 +725,12 @@ function toAskRow(event) {
 		rec: ordered.rec,
 		askedAt: text(event.asked_at),
 		source: text(event.source),
+		...(isAlert ? {
+			since: formatReset(event.since),
+			alert: text(event.text),
+			severity: event.severity === 'error' ? 'crit' : 'warn',
+			sinceRaw: event.since == null ? null : event.since,
+		} : {}),
 	}
 }
 
@@ -747,7 +740,7 @@ function toAskRow(event) {
  * @param {Array|undefined} list
  * @return {Array<object>}
  */
-function needsSargeRows(list) {
+export function needsSargeRows(list) {
 	if (!Array.isArray(list)) {
 		return []
 	}
@@ -761,7 +754,8 @@ function needsSargeRows(list) {
 	const rows = []
 	const seen = new Set()
 	for (const event of events) {
-		if (!isAsk(event) || closesQuestion(event)) {
+		const isAlert = !eventType(event) && Boolean(text(event.text).trim())
+		if ((!isAlert && !isAsk(event)) || closesQuestion(event)) {
 			continue
 		}
 		const id = event.id == null ? null : String(event.id)
@@ -771,7 +765,7 @@ function needsSargeRows(list) {
 		if (id != null) {
 			seen.add(id)
 		}
-		rows.push(toAskRow(event))
+		rows.push(toAskRow(event, isAlert))
 	}
 	return rows
 }
@@ -808,13 +802,18 @@ export function toRow(item) {
 	const src = item && typeof item === 'object' ? item : {}
 	const stage = typeof src.stage === 'string' ? src.stage : ''
 	const percent = finiteNumber(src.percent)
+	const reason = text(src.reason) || text(src.problem)
 	return {
 		id: text(src.id),
 		title: titleOf(src),
 		why: text(src.why),
+		...(reason ? { reason } : {}),
 		stageLabel: labelForStage(stage),
 		stageClass: classForStage(stage),
 		builderLine: builderLine(src),
+		...pick(src, ['family', 'effort', 'account', 'tokens']),
+		...(src.review_age_s != null ? { reviewAge: formatElapsed(src.review_age_s) } : {}),
+		...('cost_usd' in src ? { cost: finiteNumber(src.cost_usd) } : {}),
 		branch: text(src.branch),
 		percent,
 		percentKind: percentKindOf(src),
@@ -1063,11 +1062,20 @@ export function headerInfo(board, nowMs) {
 		}
 	}
 	const age = generatedAgeS(src, now)
+	const slots = src.slots || {}
+	const slotDetails = [
+		['Reviews', slots.reviews],
+		['Merge tests', slots.merge_tests],
+		['Free lanes', slots.free_lanes_running],
+	].filter(([, count]) => finiteNumber(count) != null)
+		.map(([label, count]) => `${label} ${count}`)
 	return {
 		slotsText: slotsText(src.slots),
+		slotDetails,
+		hasClaudeProfiles: Boolean(src.claude && src.claude.profiles),
 		claude: claudeInfo(src.claude),
 		dataAgeS: age,
-		stale: age == null || age > STALE_AFTER_S,
+		stale: board.stale === true || src.stale === true || age == null || age > STALE_AFTER_S,
 		queueChips: queueChips(src.queues),
 		problemCount: problemCount(src),
 		...free,

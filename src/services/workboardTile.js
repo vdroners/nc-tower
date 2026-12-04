@@ -5,17 +5,13 @@
  * provider-health dot. This module turns the schema-1 board — the same body
  * GET /apps/nc_tower/tower/workboard returns to the Work tab — into that shape,
  * so the tile interpolates plain strings and the grouping can be checked
- * without a mount. No second schema: the problem rows are the Work tab's own
- * buildSections output, and every field read here is on the sidecar allowlist in
+ * without a mount. The tile counts the same open Needs Sarge entries the Work tab displays.
+ * Every field read here is on the sidecar allowlist in
  * sidecar/workboard.py.
  */
 
-import { buildSections } from './workboard.js'
-
-/** Ok ratio at or above this reads green. */
-const OK_RATIO_GREEN = 0.6
-/** Ok ratio at or above this reads amber. */
-const OK_RATIO_AMBER = 0.3
+import { buildSections, headerInfo, needsSargeRows } from './workboard.js'
+import { providerRows } from './workUsage.js'
 
 /** Payload dot level -> SeverityDot level. */
 export const DOT_LEVEL = Object.freeze({
@@ -51,15 +47,6 @@ function str(value) {
 }
 
 /**
- * @param {*} value
- * @return {number}
- */
-function num(value) {
-	const n = Number(value)
-	return Number.isFinite(n) ? n : 0
-}
-
-/**
  * @param {string} value
  * @return {string}
  */
@@ -75,35 +62,29 @@ function titleCase(value) {
  *
  * Every repeated warning collapses into one line carrying its count, so the
  * tile answers "how many problems, of what kind" instead of reprinting the
- * Problems section row for row. A row the board did not label falls back to its
- * stage.
+ * Needs Sarge list row for row. Older boards fall back to item problem rows.
  *
  * @param {object|null|undefined} board raw body
  * @return {{total: number, reasons: Array<{reason: string, count: number}>}}
  */
 export function problemSummary(board) {
-	const rows = buildSections(board, Date.now()).problems
-	const items = boardBody(board).items
-	const byId = new Map()
-	if (Array.isArray(items)) {
-		for (const item of items) {
-			const id = str(item && item.id)
-			if (id) {
-				byId.set(id, item)
-			}
-		}
-	}
+	const source = boardBody(board)
 	const counts = new Map()
-	for (const row of rows) {
-		const item = byId.get(row.id) || null
-		const reason = str(item && item.reason)
-			|| str(item && item.problem)
-			|| titleCase(str(row.stageLabel) || 'unknown')
+	let labels
+	if (Array.isArray(source.needs_sarge)) {
+		labels = needsSargeRows(source.needs_sarge).map((row) => row.alert || row.question || 'Needs Sarge')
+	} else {
+		// Older boards only have item problems.
+		labels = buildSections(board, Date.now()).problems.map((row) => (
+			str(row.reason) || titleCase(str(row.stageLabel) || 'unknown')
+		))
+	}
+	for (const reason of labels) {
 		counts.set(reason, (counts.get(reason) || 0) + 1)
 	}
 	const reasons = [...counts].map(([reason, count]) => ({ reason, count }))
 	reasons.sort((a, b) => b.count - a.count || a.reason.localeCompare(b.reason))
-	return { total: rows.length, reasons }
+	return { total: labels.length, reasons }
 }
 
 /**
@@ -117,64 +98,24 @@ export function problemSummary(board) {
  * @return {Array<{provider: string, level: string, dotLevel: string, label: string}>}
  */
 export function providerDots(board) {
-	const providers = boardBody(board).providers
-	if (!Array.isArray(providers)) {
-		return []
-	}
-	const rows = []
-	for (const entry of providers) {
-		const provider = str(entry && entry.id)
-		if (!provider) {
-			continue
+	const stale = headerInfo(board, Date.now()).stale
+	return providerRows(board, stale).map((row) => {
+		const counts = row.runs === 0
+			? 'no runs yet'
+			: (row.runs == null ? 'runs unknown' : row.runsText)
+		const parts = [
+			`${row.id} ${counts}`,
+			row.rateLimitsText,
+			row.timeoutsText,
+			row.state === 'stale' && 'stale',
+			row.blockedReason || (row.backoffNow && 'backing off'),
+			row.resetText && `resets ${row.resetText}`,
+		]
+		return {
+			provider: row.id,
+			level: row.state === 'stale' ? 'unknown' : row.state,
+			dotLevel: row.level,
+			label: parts.filter(Boolean).join(', '),
 		}
-		const runs = num(entry.runs)
-		const ok = num(entry.ok)
-		const backingOff = num(entry.backoff_s) > 0
-		const ratio = runs > 0 ? ok / runs : null
-		// Backoff wins, including over a red ratio: the provider is paused
-		// right now, which is the same rule provider_health.py applies.
-		let level = 'unknown'
-		if (backingOff) {
-			level = 'amber'
-		} else if (ratio == null) {
-			level = 'unknown'
-		} else if (ratio >= OK_RATIO_GREEN) {
-			level = 'green'
-		} else if (ratio >= OK_RATIO_AMBER) {
-			level = 'amber'
-		} else {
-			level = 'red'
-		}
-		rows.push({
-			provider,
-			level,
-			dotLevel: DOT_LEVEL[level],
-			label: providerLabel(provider, runs, ok, entry, backingOff),
-		})
-	}
-	return rows.sort((a, b) => a.provider.localeCompare(b.provider))
-}
-
-/**
- * @param {string} provider provider id
- * @param {number} runs runs in the window
- * @param {number} ok successful runs
- * @param {object} entry provider row
- * @param {boolean} backingOff provider is in a backoff right now
- * @return {string}
- */
-function providerLabel(provider, runs, ok, entry, backingOff) {
-	const parts = [`${provider} ${runs > 0 ? `${ok}/${runs} ok` : 'no runs yet'}`]
-	const rate = num(entry.rate_limits)
-	const timeouts = num(entry.timeouts)
-	if (rate) {
-		parts.push(`${rate} rate limit${rate === 1 ? '' : 's'}`)
-	}
-	if (timeouts) {
-		parts.push(`${timeouts} timeout${timeouts === 1 ? '' : 's'}`)
-	}
-	if (backingOff) {
-		parts.push('backing off')
-	}
-	return parts.join(', ')
+	}).sort((a, b) => a.provider.localeCompare(b.provider))
 }

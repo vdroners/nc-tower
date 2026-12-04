@@ -93,7 +93,7 @@ def stage_for(f: dict) -> dict:
     
     # Merged and deployed win over the no-code guard. A build that is neither
     # still fails when it landed no commits.
-    if f.get("merged_marker"):
+    if f.get("merged_marker") or f.get("branch_merged"):
         return {"stage": "merged", "problem": None, "detail": None}
     deployed_version = f.get("deployed_version")
     live_version = f.get("live_version")
@@ -101,7 +101,7 @@ def stage_for(f: dict) -> dict:
         return {"stage": "deployed", "problem": None, "detail": deployed_version}
 
     # No-code guard: build_ok true and commits_not_on_main == 0
-    if build_ok is True and commits_not_on_main == 0:
+    if build_ok is True and type(commits_not_on_main) is int and commits_not_on_main == 0 and not f.get("non_build"):
         return {"stage": "failed", "problem": "failed", "detail": "no commits"}
     
     # 2. fix_needed
@@ -130,7 +130,7 @@ def stage_for(f: dict) -> dict:
         
         # Check stalled threshold
         if isinstance(log_idle_s, (int, float)) and log_idle_s >= 0:
-            if builder in ("grok", "cc", "cursor"):
+            if builder in ("grok", "grokbot", "cc", "cursor", "codex"):
                 threshold = 600  # 10 min
             else:  # openclaw or others
                 threshold = 900  # 15 min
@@ -164,23 +164,16 @@ def stage_for(f: dict) -> dict:
     if review_without_verdict:
         return {"stage": "gate", "problem": None, "detail": None}
     
-    # 7. verifying
-    stage_marker = f.get("stage_marker")
-    
-    # build finished ok, no review started yet
-    if build_ok is True and not newest_review_verdict:
-        return {"stage": "verifying", "problem": None, "detail": None}
-    
-    # stage marker verifying
-    if stage_marker and stage_marker.startswith("verifying"):
-        return {"stage": "verifying", "problem": None, "detail": None}
-    
-    # 8. merge_test
-    merge_test_running = f.get("merge_test_running")
-    
-    if merge_test_running:
+    if f.get("merge_test_running"):
         return {"stage": "merge_test", "problem": None, "detail": None}
-    
+
+    stage_marker = f.get("stage_marker")
+    if (build_ok is True or f.get("non_build_completed")
+            or isinstance(stage_marker, str) and stage_marker.startswith("verifying")):
+        age = f.get("verifying_age_s")
+        detail = "waiting for merge/gate" if isinstance(age, (int, float)) and age > 6 * 3600 else None
+        return {"stage": "verifying", "problem": None, "detail": detail}
+
     # 9. queued / held
     queue_state = f.get("queue_state")
     

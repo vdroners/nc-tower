@@ -1,16 +1,22 @@
 <template>
-	<div v-if="!phone" class="nc-tower-work-header" :class="levelClass" :data-level="header.claude.level">
+	<div v-if="!phone" class="nc-tower-work-header" :class="levelClass" :data-level="claudeStale || header.hasClaudeProfiles ? null : header.claude.level">
 			<span class="nc-tower-work-slots">Slots {{ header.slotsText }}</span>
-			<span class="nc-tower-work-meter">
-				<span>Claude 5 h</span>
-				<UsageBar :percent="fiveHourPercent" :warn="85" :crit="98" />
-			</span>
-			<span class="nc-tower-work-meter">
-				<span>weekly</span>
-				<UsageBar :percent="weeklyPercent" :warn="85" :crit="98" />
-			</span>
-			<span v-if="usageAgeText" class="nc-tower-work-usage-age">{{ usageAgeText }}</span>
-			<span class="nc-tower-work-reset">resets {{ header.claude.resetText }}</span>
+			<template v-if="!header.hasClaudeProfiles">
+				<span class="nc-tower-work-meter">
+					<span>Claude 5 h</span>
+					<UsageBar v-if="!claudeStale && fiveHourPercent != null" :percent="fiveHourPercent" :warn="85" :crit="98" />
+					<span v-else>—</span>
+				</span>
+				<span class="nc-tower-work-meter">
+					<span>weekly</span>
+					<UsageBar v-if="!claudeStale && weeklyPercent != null" :percent="weeklyPercent" :warn="85" :crit="98" />
+					<span v-else>—</span>
+				</span>
+				<span v-if="usageAgeText" class="nc-tower-work-usage-age">{{ usageAgeText }}</span>
+				<span class="nc-tower-work-reset">resets {{ header.claude.resetText }}</span>
+				<span v-if="claudeStale" class="nc-tower-muted">Stale</span>
+			</template>
+			<span v-for="detail in header.slotDetails" :key="detail" class="nc-tower-chip">{{ detail }}</span>
 			<span class="nc-tower-work-age">data {{ ageLabel }}</span>
 			<span v-for="(chip, index) in header.queueChips" :key="'queue-' + index" class="nc-tower-chip">{{ chip }}</span>
 			<span v-if="freePanel.show" class="nc-tower-chip">{{ freePanel.freeLine }}</span>
@@ -41,8 +47,11 @@ export default {
 	},
 	computed: {
 		levelClass() {
-			const level = this.header.claude.level
+			const level = this.claudeStale || this.header.hasClaudeProfiles ? null : this.header.claude.level
 			return level ? `nc-tower-work-level--${level}` : 'nc-tower-work-level--none'
+		},
+		claudeStale() {
+			return this.header.stale || this.header.claude.stale === true
 		},
 		fiveHourPercent() {
 			return this.fractionPercent(this.header.claude.fiveHour)
@@ -65,27 +74,25 @@ export default {
 			return `${this.header.dataAgeS} s old`
 		},
 		phoneHeader() {
-			const weekly = this.header.claude.sevenDay == null
-				? '—'
-				: `${Math.round(this.header.claude.sevenDay * 100)}%`
-			const base = `Slots ${this.header.slotsText} · Claude wk ${weekly} · ${this.header.problemCount} problems`
-			if (!this.freePanel.show) {
-				return base
+			const weekly = this.weeklyPercent == null ? '—' : `${Math.round(this.weeklyPercent)}%`
+			const parts = [`Slots ${this.header.slotsText}`, ...(this.header.slotDetails || [])]
+			if (!this.header.hasClaudeProfiles) {
+				parts.push(`Claude wk ${this.claudeStale ? 'stale' : weekly}`)
 			}
-			return `${base} · ${this.freePanel.freeLine}`
+			parts.push(`${this.header.problemCount} problems`)
+			if (this.freePanel.show) {
+				parts.push(this.freePanel.freeLine)
+			}
+			return parts.join(' · ')
 		},
 	},
 	methods: {
 		/**
 		 * @param {number|null} value fraction 0..1
-		 * @return {number} 0..100
+		 * @return {number|null} 0..100
 		 */
 		fractionPercent(value) {
-			const n = Number(value)
-			if (!Number.isFinite(n)) {
-				return 0
-			}
-			return Math.max(0, Math.min(100, n * 100))
+			return Number.isFinite(value) ? Math.max(0, Math.min(100, value * 100)) : null
 		},
 	},
 }
