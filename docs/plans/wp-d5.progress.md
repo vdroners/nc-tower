@@ -1,6 +1,7 @@
 # wp-d5 progress: Sidecar slices and PHP whitelist
 
 Branch `feat/wp-d5` from main `46217ae`. Builder cc (sonnet). Not pushed.
+Commit: `3e0f2e3` (slice); this progress update in a follow-up commit.
 
 ## Checklist
 - [x] Sanitizers for every D1-D4 block, incl. r3 `freetier.testing[]` (with `distance`), `freetier.summary`, `freetier.ladder` (rungs, jobs, handoffs). Also `freetier.tiers/cascade/timeouts/resets/queue`, top-level `accounts[]`, `pipeline`, `triage`, `pushdeploy`, item `superseded/ended_at/builder_family/reviewer_family/ladder_step`. `sidecar/workboard.py` (spec-driven allowlist; unknown keys dropped, bad enum dropped).
