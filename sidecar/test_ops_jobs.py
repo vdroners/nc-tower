@@ -24,7 +24,7 @@ class OpsJobsTests(unittest.TestCase):
         self.jobs = self.root / "jobs"
         self.enterContext(patch.multiple(
             app, TOKEN="fixture-ops-token", JOBS_DIR=self.jobs, OPS_ROOT=self.root,
-            COMPOSE_DIRS=[tmp], IMAGE_PULL_ALLOW=["fixture/*"], BACKUP_SCRIPT=str(self.backup),
+            COMPOSE_FILES=[str(self.compose)], IMAGE_PULL_ALLOW=["fixture/*"], BACKUP_SCRIPT=str(self.backup),
         ))
         self.enterContext(patch.dict("os.environ", {"HOST_JOBS_DIR": "/srv/fixture/jobs"}))
         self.enterContext(patch.object(app, "audit"))
