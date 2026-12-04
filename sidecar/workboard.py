@@ -1425,12 +1425,21 @@ def slice_workboard(data: dict[str, Any], view: str, params: dict[str, str] | No
         if limit < 1 or cursor < 0:
             raise ViewError("bad limit or cursor")
         limit = min(limit, PIPELINE_MAX_LIMIT)
+        end = cursor + limit
         rows = [i for i in items if not stage or i.get("stage") == stage]
-        page = rows[cursor:cursor + limit]
-        out["items"] = page
-        out["total"] = len(rows)
-        out["next_cursor"] = str(cursor + limit) if cursor + limit < len(rows) else None
-        put("pipeline", data.get("pipeline"))
+        out["items"] = rows[cursor:end]
+        total = len(rows)
+        pipe = data.get("pipeline")
+        if isinstance(pipe, dict) and "items" in pipe:
+            detail_rows = [i for i in pipe["items"] if not stage or i.get("status") == stage]
+            # The shared page starts with board rows, followed by jobadvance rows.
+            detail_start = max(0, cursor - total)
+            detail_end = max(0, end - total)
+            pipe = {**pipe, "items": detail_rows[detail_start:detail_end]}
+            total += len(detail_rows)
+        put("pipeline", pipe)
+        out["total"] = total
+        out["next_cursor"] = str(end) if end < total else None
         tri = data.get("triage")
         if isinstance(tri, dict):
             put("triage", _pick(tri, ("flags",)) or None)

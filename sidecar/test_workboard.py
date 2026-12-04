@@ -1663,6 +1663,57 @@ class TestWorkboardD5Views(unittest.TestCase):
         self.assertEqual(len(last["data"]["items"]), 6)
         self.assertIsNone(last["data"]["next_cursor"])
 
+    def test_pipeline_pages_jobadvance_only_board(self):
+        board = json.loads(self.path.read_text())
+        board["items"] = []
+        board["pipeline"]["items"] = [
+            {"id": "wait-first", "status": "held", "reviewer": "cc", "verdict": "FIX NEEDED"},
+            {"id": "done", "status": "merged"},
+            {"id": "wait-last", "status": "held"},
+        ]
+        self.path.write_text(json.dumps(board))
+
+        params = {"stage": "held", "limit": "1"}
+        _, payload, _ = self._get("pipeline", params)
+        first = payload["data"]
+        self.assertEqual(first["total"], 2)
+        self.assertEqual(first["items"], [])
+        self.assertEqual(first["pipeline"]["items"], [board["pipeline"]["items"][0]])
+        self.assertEqual(first["pipeline"]["counts"]["total"], 5)
+        self.assertEqual(first["pipeline"]["in_flight"][0]["id"], "c1")
+        self.assertEqual(first["next_cursor"], "1")
+
+        _, payload, _ = self._get("pipeline", {**params, "cursor": first["next_cursor"]})
+        last = payload["data"]
+        self.assertEqual(last["total"], 2)
+        self.assertEqual(last["pipeline"]["items"], [board["pipeline"]["items"][2]])
+        self.assertIsNone(last["next_cursor"])
+
+    def test_pipeline_limit_and_cursor_span_both_feeds(self):
+        board = json.loads(self.path.read_text())
+        board["items"] = [{"id": "board-first", "stage": "queued"}, {"id": "board-done", "stage": "merged"}]
+        board["pipeline"]["items"] = [
+            {"id": "queue-first", "status": "queued"},
+            {"id": "queue-done", "status": "merged"},
+            {"id": "queue-last", "status": "queued"},
+        ]
+        self.path.write_text(json.dumps(board))
+
+        params = {"stage": "queued", "limit": "2"}
+        _, payload, _ = self._get("pipeline", params)
+        first = payload["data"]
+        self.assertEqual(first["total"], 3)
+        self.assertEqual([row["id"] for row in first["items"]], ["board-first"])
+        self.assertEqual(first["pipeline"]["items"], [board["pipeline"]["items"][0]])
+        self.assertEqual(first["next_cursor"], "2")
+
+        _, payload, _ = self._get("pipeline", {**params, "cursor": first["next_cursor"]})
+        last = payload["data"]
+        self.assertEqual(last["total"], 3)
+        self.assertEqual(last["items"], [])
+        self.assertEqual(last["pipeline"]["items"], [board["pipeline"]["items"][2]])
+        self.assertIsNone(last["next_cursor"])
+
     def test_etag_304_round_trip(self):
         code, _, headers = self._get("summary")
         etag = headers["ETag"]
