@@ -15,7 +15,7 @@ Job alf51-p1-stauth-fix-r5, branch `fix/alf51-p1-stauth`. Scope: gate findings F
 - Sidecar full suite: `python3 -m pytest -q -p no:cacheprovider` with `TMPDIR=/media/4TB/tmp`: 184 passed. `test_stack_auth.py`: 12 passed.
 - UI full suite (vitest): 22 files, 306 tests passed. The worktree had no usable `node_modules`, so the run used a temporary symlink to another worktree's dependency links. It was removed and the original directory restored; nothing from `node_modules` is committed.
 - `git merge-base --is-ancestor main HEAD` exits 0 (no merge needed).
-- Gitleaks v8.21.2 on `main..HEAD`: see result in the final summary line below.
+- Gitleaks v8.21.2 (docker) on `main..fix/alf51-p1-stauth` (scanned via the main repo path because the worktree git dir is not mountable): 8 commits scanned (before this record commit), no leaks found.
 - Known traps: 19 (UI test mounts the component), 21, 30 (matching progress copies), 60/69 (wiring verified against the manifest files, not only `COMPOSE_FILES` patching; no live deployment or container run was done).
 
 ## Found, not fixed
