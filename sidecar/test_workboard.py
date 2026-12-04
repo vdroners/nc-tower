@@ -1796,3 +1796,37 @@ class TestWorkboardFixR3(unittest.TestCase):
         self.assertEqual([row["id"] for row in rows], ["claims", "flagged", "failed"])
         self.assertEqual(rows[0]["claimed_unverified"], 2)
         self.assertEqual(rows[1]["problem"], "review needed")
+
+    def test_summary_next_includes_free_tier_queue_reasons_within_limit(self):
+        raw = {"freetier": {"queue": {"next": [
+            {"id": "free-1", "state": "blocked_input", "reason": "waiting on lane", "body": "drop"},
+        ]}}}
+        data = sanitize_workboard(raw)
+        next_rows = slice_workboard(data, "summary")["next"]
+        self.assertEqual(next_rows, [
+            {"id": "free-1", "state": "blocked_input", "reason": "waiting on lane"},
+        ])
+
+        raw["items"] = [{"id": f"job-{n}", "stage": "queued"} for n in range(6)]
+        next_rows = slice_workboard(sanitize_workboard(raw), "summary")["next"]
+        self.assertEqual(len(next_rows), 5)
+        self.assertEqual([r["id"] for r in next_rows], ["free-1", "job-0", "job-1", "job-2", "job-3"])
+
+    def test_queue_keeps_waiting_pipeline_items_within_sanitizer_limit(self):
+        data = sanitize_workboard({"pipeline": {
+            "counts": {"total": 113},
+            "in_flight": [{"id": "chain", "next": "review"}],
+            "items": [
+                {"id": "held", "status": "held", "builder": "cc", "body": "drop"},
+                {"id": "active", "status": "running"},
+                {"id": "done", "status": "merged"},
+                *({"id": f"job-{n}", "status": "queued"} for n in range(110)),
+            ],
+        }})
+        pipe = slice_workboard(data, "queue")["pipeline"]
+        self.assertEqual(pipe["counts"]["total"], 113)
+        self.assertEqual(pipe["in_flight"], [{"id": "chain", "next": "review"}])
+        self.assertEqual(pipe["items"], [
+            {"id": "held", "status": "held", "builder": "cc"},
+            *({"id": f"job-{n}", "status": "queued"} for n in range(97)),
+        ])

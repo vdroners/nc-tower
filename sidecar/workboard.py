@@ -1370,7 +1370,6 @@ def slice_workboard(data: dict[str, Any], view: str, params: dict[str, str] | No
         for key in ("claude", "slots", "accounts"):
             put(key, data.get(key))
         out["running"] = [_slim_item(i) for i in items if i.get("stage") in _RUNNING_STAGES][:20]
-        out["next"] = [_slim_item(i) for i in items if i.get("stage") in _WAITING_STAGES][:5]
         out["attention"] = [
             _slim_item(i) for i in items
             if i.get("stage") in _PROBLEM_STAGE_SET or i.get("problem") or (i.get("claimed_unverified") or 0) > 0
@@ -1383,13 +1382,19 @@ def slice_workboard(data: dict[str, Any], view: str, params: dict[str, str] | No
         pd = data.get("pushdeploy")
         if isinstance(pd, dict):
             put("pushdeploy", _pick(pd, ("enabled", "last_run", "last_result", "blocked_since", "repos", "flags")))
+        free_next = []
         ft = data.get("freetier")
         if isinstance(ft, dict):
+            queue = ft.get("queue")
+            if isinstance(queue, dict):
+                free_next = queue.get("next", [])
             digest = ft.get("digest")
             if isinstance(digest, dict):
                 out["today"] = digest
             if isinstance(ft.get("summary"), dict):
                 out["freetier"] = {"summary": ft["summary"]}
+        waiting = [_slim_item(i) for i in items if i.get("stage") in _WAITING_STAGES]
+        out["next"] = (free_next + waiting)[:5]
     elif view == "pipeline":
         stage = params.get("stage") or ""
         if stage and not _STAGE_PARAM.fullmatch(stage):
@@ -1422,7 +1427,10 @@ def slice_workboard(data: dict[str, Any], view: str, params: dict[str, str] | No
         put("freetier", _freetier_pick(data, ("queue", "holds", "escalations")))
         pipe = data.get("pipeline")
         if isinstance(pipe, dict):
-            put("pipeline", _pick(pipe, ("counts", "in_flight")))
+            detail = _pick(pipe, ("counts", "in_flight"))
+            if "items" in pipe:
+                detail["items"] = [i for i in pipe["items"] if i.get("status") in _WAITING_STAGES]
+            put("pipeline", detail)
     elif view == "ship":
         put("pushdeploy", data.get("pushdeploy"))
         tri = data.get("triage")
