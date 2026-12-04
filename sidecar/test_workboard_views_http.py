@@ -77,6 +77,31 @@ class WorkboardViewsHttpTests(unittest.TestCase):
         self.assertEqual(len(doc["data"]["items"]), 346)
         self.assertTrue(headers["ETag"])
 
+    def test_nonfinite_numeric_fields_are_omitted_from_json(self):
+        board_path = Path(self.tmp.name) / "state" / "workboard.json"
+        original = board_path.read_bytes()
+        self.addCleanup(board_path.write_bytes, original)
+        board = json.loads(original)
+        board["pushdeploy"].update(last_run=float("nan"), last_run_age_s=float("inf"))
+        board["accounts"][0]["cost"].update(
+            today_usd=float("-inf"), week_usd=12.5, overage_usd=float("nan"),
+        )
+        board["freetier"]["resets"].append({"provider": "another", "until": "2026-12-03T17:00:00Z"})
+        board_path.write_text(json.dumps(board))
+
+        status, body, _ = self._get()
+        self.assertEqual(status, 200)
+        data = json.loads(body, parse_constant=self.fail)["data"]
+        self.assertNotIn("last_run", data["pushdeploy"])
+        self.assertNotIn("last_run_age_s", data["pushdeploy"])
+        cost = data["accounts"][0]["cost"]
+        self.assertNotIn("today_usd", cost)
+        self.assertNotIn("overage_usd", cost)
+        self.assertEqual(cost["week_usd"], 12.5)
+        self.assertIsNone(cost["estimate_usd"])
+        self.assertEqual([row["until"] for row in data["freetier"]["resets"]],
+                         [1764790000.0, "2026-12-03T17:00:00Z"])
+
     def test_summary_then_304(self):
         status, body, headers = self._get("?view=summary")
         self.assertEqual(status, 200)

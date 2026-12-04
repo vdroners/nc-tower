@@ -376,6 +376,25 @@ class CollectorTest(unittest.TestCase):
             self.assertEqual(json.loads(stdout.getvalue())["schema"], 1)
         self.assertFalse(bad_ops.exists())
 
+    def test_nonfinite_pushdeploy_state_cannot_block_snapshot(self):
+        state = self.home / ".local" / "state" / "pushdeploy" / "state.json"
+        state.parent.mkdir(parents=True)
+        state.write_text('{"last_run": -1e999, "flags": {"finite": 12.5, "too_large": 1e999},'
+                         ' "blocked_since": {"tower": NaN}}')
+        target = self.ops / "state" / "workboard.json"
+
+        with mock.patch("pushdeploy_state.DEFAULT_REPOS", {}):
+            board = collect.collect_board(self.config(), now=self.now)
+        collect.write_board(board, target)
+
+        snapshot = json.loads(target.read_text())
+        self.assertEqual(snapshot["schema"], 1)
+        pushdeploy = snapshot["pushdeploy"]
+        self.assertIsNone(pushdeploy["last_run"])
+        self.assertIsNone(pushdeploy["last_run_age_s"])
+        self.assertEqual(pushdeploy["flags"], {"finite": 12.5})
+        self.assertEqual(pushdeploy["blocked_since"], {})
+
     def test_run_record_and_cache_reuse(self):
         self.fixture(status="ok")
         runs = self.jobs / "runs"

@@ -7,6 +7,7 @@ fetches, never reads any dotenv or config file, never writes.
 from __future__ import annotations
 
 import json
+import math
 import os
 import subprocess
 from pathlib import Path
@@ -24,7 +25,9 @@ DEFAULT_REPOS = {"gcs": "/media/4TB/nc-gcs", "tower": "/media/4TB/nc-tower"}
 
 
 def _num(v):
-    return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+    if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v):
+        return float(v)
+    return None
 
 
 def _read_state(path):

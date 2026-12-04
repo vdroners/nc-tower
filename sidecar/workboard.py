@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
 import time
 from datetime import datetime, timezone
@@ -156,7 +157,7 @@ def _is_bool(v: Any) -> bool:
 
 
 def _is_num(v: Any) -> bool:
-    return type(v) in (int, float)
+    return _is_int(v) or (type(v) is float and math.isfinite(v))
 
 
 def _is_num01(v: Any) -> bool:
