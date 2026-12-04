@@ -14,6 +14,22 @@
 
 		<AttentionList :items="verdict.items" />
 
+		<Section v-if="opsJobs.length || opsJobsError"
+			id="ops.jobs"
+			title="Recent Ops jobs"
+			:error="opsJobsError"
+			default-open
+			@refresh="refresh('opsJobs')">
+			<DataTable :columns="opsJobColumns" :rows="opsJobs" row-key="id" empty-text="No recent Ops jobs">
+				<template #cell-target="{ row }">{{ row.target || row.kind }}</template>
+				<template #cell-started="{ row }">{{ fmt.time(row.started) }}</template>
+				<template #cell-status="{ row }">{{ opsJobStatus(row) }}</template>
+				<template #cell-actions="{ row }">
+					<NcButton type="tertiary" @click="openOpsJobOutput(row)">Output</NcButton>
+				</template>
+			</DataTable>
+		</Section>
+
 		<!-- Jump bar: the sections form a long scroll; these anchors resolve now
 		     that Section carries an id, and each dot shows where to look. -->
 		<nav class="nc-tower-jump" aria-label="Ops sections">
@@ -519,7 +535,9 @@
 				</template>
 			</DataTable>
 			<div class="nc-tower-toolbar">
-				<NcButton type="secondary" @click="askBackup">Run backup now</NcButton>
+				<NcButton type="secondary" :disabled="opsJobSubmitting || backupRunning" @click="askBackup">
+					Run backup now
+				</NcButton>
 			</div>
 		</Section>
 
@@ -798,8 +816,11 @@ import { listAppUpdates } from '../services/appstoreOcs.js'
 import { partitionItems, loadSnoozes } from '../services/attentionSnooze.js'
 import fmt from '../services/format.js'
 import { assess, worst } from '../services/health.js'
+import { critCountOfItems } from '../services/opsAttention.js'
 import { runJob } from '../services/jobs.js'
 import Poller from '../services/poll.js'
+
+const LONG_OPS_JOBS = new Set(['stack-action', 'image-pull', 'backup'])
 
 const LOCKED_HINT = 'Widen NC_TOWER_CONTAINER_LOG_ALLOW for read-only logs without granting mutate rights.'
 
@@ -861,6 +882,16 @@ export default {
 			ollamaPull: '',
 			fanSummary: '',
 			job: null,
+			opsJobs: [],
+			opsJobsError: '',
+			opsJobsLoading: false,
+			opsJobSubmitting: false,
+			opsJobColumns: [
+				{ key: 'target', label: 'Action' },
+				{ key: 'started', label: 'Started' },
+				{ key: 'status', label: 'Status' },
+				{ key: 'actions', label: 'Output', sortable: false },
+			],
 			ollamaJob: null,
 			jobBusy: false,
 			refreshingAll: false,
@@ -1321,6 +1352,9 @@ export default {
 			const free = this.kb(this.host.swap_free)
 			return total ? Math.round((1 - free / total) * 1000) / 10 : null
 		},
+		backupRunning() {
+			return this.opsJobs.some((job) => job.kind === 'backup' && job.status === 'running')
+		},
 		stackRows() {
 			return this.stacks.stacks || []
 		},
@@ -1383,13 +1417,19 @@ export default {
 		},
 	},
 	watch: {
+		// App chrome shows the Ops CRIT badge; on this page it reads this verdict
+		// instead of polling the same feeds a second time.
+		verdict(value) {
+			this.$emit('ops-crit-count', critCountOfItems(value.items))
+		},
 		showProbes() {
 			this.refresh('events')
 		},
 		logFollow(on) {
 			this.stopLogFollow()
-			if (on && this.output.name) {
-				this.logTimer = setInterval(() => this.loadLogs(this.output.name), 2000)
+			const output = this.output
+			if (on && output.open && output.kind === 'logs') {
+				this.logTimer = setInterval(() => this.loadLogs(output), 2000)
 			}
 		},
 	},
@@ -1406,6 +1446,7 @@ export default {
 		// Not in data(): observing timer handles and a Map buys nothing.
 		this.poller = new Poller()
 		const p = this.poller
+		p.add('opsJobs', () => this.loadOpsJobs(), 5000)
 		p.add('containers', () => this.fetch('containers', '/tower/containers'), 10000)
 		p.add('host', () => this.fetch('host', '/tower/host'), 15000)
 		p.add('gpu', () => this.fetch('gpu', '/tower/gpu'), 30000)
@@ -1446,7 +1487,7 @@ export default {
 	},
 	beforeDestroy() {
 		this.poller.stop()
-		this.stopLogFollow()
+		this.closeOutput()
 	},
 	methods: {
 		/**
@@ -1756,16 +1797,102 @@ export default {
 			return this.mutate(post(path, {}), `${name}: ${action} done`, () => this.poller.refresh('containers'))
 		},
 		runStack(action, file) {
-			return this.mutate(post(`/tower/stacks/${action}`, { file }), `Stack ${action} done`, async () => {
-				await this.poller.refresh('stacks')
-				await this.poller.refresh('containers')
-			})
+			return this.submitOpsJob(`/tower/stacks/${action}`, { file })
 		},
 		runPull(image) {
-			return this.mutate(post('/tower/docker/images/pull', { image }), `Pulled ${image}`, () => this.poller.refresh('images'))
+			return this.submitOpsJob('/tower/docker/images/pull', { image })
 		},
 		runBackup() {
-			return this.mutate(post('/tower/backup/run', {}), 'Backup finished', () => this.refreshBackup())
+			if (!this.backupRunning) {
+				return this.submitOpsJob('/tower/backup/run', {})
+			}
+		},
+		async submitOpsJob(path, body) {
+			if (this.opsJobSubmitting) {
+				return
+			}
+			this.opsJobSubmitting = true
+			try {
+				const job = await post(path, body)
+				if (job?.ok !== true || !job.id || !LONG_OPS_JOBS.has(job.kind) || job.status !== 'running') {
+					throw new Error(job?.error || 'No job confirmation. Check Recent Ops jobs before retrying.')
+				}
+				if (!this.opsJobs.some(({ id }) => id === job.id)) {
+					this.opsJobs = [job, ...this.opsJobs]
+				}
+				showSuccess('Job accepted. See Recent Ops jobs for status.')
+			} catch (error) {
+				showError(error.message)
+			} finally {
+				this.opsJobSubmitting = false
+				await this.refresh('opsJobs')
+			}
+		},
+		async loadOpsJobs() {
+			if (this.opsJobsLoading) {
+				return
+			}
+			this.opsJobsLoading = true
+			const previous = this.opsJobs
+			try {
+				const result = await get('/tower/jobs')
+				if (result?.ok !== true || !Array.isArray(result.jobs)) {
+					throw new Error(result?.error || 'No job status received')
+				}
+				const jobs = result.jobs.filter((job) => LONG_OPS_JOBS.has(job.kind))
+				const received = new Set(jobs.map(({ id }) => id))
+				// A POST can be acknowledged after this GET started.
+				const newJobs = this.opsJobs.filter((job) => !previous.includes(job) && !received.has(job.id))
+				this.opsJobs = [...newJobs, ...jobs]
+				this.opsJobsError = ''
+
+				const running = new Set(previous.filter((job) => job.status === 'running').map(({ id }) => id))
+				const completedKinds = new Set(jobs
+					.filter((job) => running.has(job.id) && ['done', 'failed'].includes(job.status))
+					.map(({ kind }) => kind))
+				const refreshes = []
+				if (completedKinds.has('stack-action')) {
+					refreshes.push(this.refresh('stacks'), this.refresh('containers'))
+				}
+				if (completedKinds.has('image-pull')) {
+					refreshes.push(this.refresh('images'))
+				}
+				if (completedKinds.has('backup')) {
+					refreshes.push(this.refreshBackup())
+				}
+				await Promise.all(refreshes)
+			} catch (error) {
+				this.opsJobsError = `Job status unavailable: ${error.message}`
+			} finally {
+				this.opsJobsLoading = false
+			}
+		},
+		opsJobStatus(job) {
+			if (job.status === 'running') {
+				return 'Running'
+			}
+			if (job.status === 'done') {
+				return 'Finished'
+			}
+			if (job.status === 'failed') {
+				return `Failed (exit ${job.exit})`
+			}
+			return 'Status unavailable'
+		},
+		async openOpsJobOutput(job) {
+			const output = { open: true, title: job.target || job.kind, text: 'Loading…', kind: 'job', follow: false }
+			this.stopLogFollow()
+			this.logFollow = false
+			this.output = output
+			try {
+				const detail = await get(`/tower/jobs/${encodeURIComponent(job.id)}`)
+				if (detail?.ok !== true || detail.id !== job.id) {
+					throw new Error(detail?.error || 'No job output received')
+				}
+				output.text = [detail.error, detail.log].filter(Boolean).join('\n') || 'No output yet.'
+			} catch (error) {
+				output.text = `Job output unavailable: ${error.message}`
+			}
 		},
 		async setPackageHold(name, hold) {
 			await this.mutate(
@@ -1873,21 +2000,32 @@ export default {
 			return body
 		},
 
-		async openLogs(name) {
-			// A follow timer from a previously opened container would otherwise
-			// keep polling and overwrite this dialog's body.
+		openOutput(kind, name, title, text = 'Loading…') {
 			this.stopLogFollow()
 			this.logFollow = false
-			this.output = { open: true, title: `Logs — ${name}`, text: 'Loading…', kind: 'logs', follow: true, name }
-			await this.loadLogs(name)
+			this.output = { open: true, title, text, kind, follow: kind === 'logs', name }
+			return this.output
 		},
-		async loadLogs(name) {
+		async loadOutput(output, fetchText) {
+			let text
 			try {
-				const data = await get(`/tower/containers/${encodeURIComponent(name)}/logs`, { tail: 200 })
-				this.output.text = data.logs || '(empty)'
+				text = await fetchText()
 			} catch (error) {
-				this.output.text = error.message
+				text = error.message
 			}
+			// Each opening gets its own output object, even for the same container.
+			if (this.output === output && output.open) {
+				output.text = text
+			}
+		},
+		openLogs(name) {
+			return this.loadLogs(this.openOutput('logs', name, `Logs — ${name}`))
+		},
+		loadLogs(output) {
+			return this.loadOutput(output, async () => {
+				const data = await get(`/tower/containers/${encodeURIComponent(output.name)}/logs`, { tail: 200 })
+				return data.logs || '(empty)'
+			})
 		},
 		stopLogFollow() {
 			if (this.logTimer) {
@@ -1900,17 +2038,15 @@ export default {
 			this.logFollow = false
 			this.stopLogFollow()
 		},
-		async openInspect(name) {
-			this.output = { open: true, title: `Inspect — ${name}`, text: 'Loading…', kind: 'inspect', follow: false, name }
-			try {
-				const data = await get(`/tower/containers/${encodeURIComponent(name)}/inspect`)
+		openInspect(name) {
+			const output = this.openOutput('inspect', name, `Inspect — ${name}`)
+			return this.loadOutput(output, async () => {
+				const data = await get(`/tower/containers/${encodeURIComponent(output.name)}/inspect`)
 				const inspect = data.inspect || data
 				const summary = this.formatInspectSummary(inspect)
 				const raw = JSON.stringify(inspect, null, 2)
-				this.output.text = summary ? `${summary}\n\n--- raw JSON ---\n${raw}` : raw
-			} catch (error) {
-				this.output.text = error.message
-			}
+				return summary ? `${summary}\n\n--- raw JSON ---\n${raw}` : raw
+			})
 		},
 		formatInspectSummary(raw) {
 			// `docker inspect` returns a one-element array; the summary reads
@@ -1946,25 +2082,21 @@ export default {
 			return value === 'yes' || value === true || /^(yes|up)$/i.test(String(value || ''))
 		},
 		showPreview(row) {
-			this.output = { open: true, title: row.file, text: row.preview || '', kind: 'preview', follow: false, name: '' }
+			this.openOutput('preview', '', row.file, row.preview || '')
 		},
-		async inspectVolume(name) {
-			this.output = { open: true, title: `Volume — ${name}`, text: 'Loading…', kind: 'inspect', follow: false, name }
-			try {
-				const data = await get('/tower/docker/volumes', { name })
-				this.output.text = JSON.stringify(data.inspect || data, null, 2)
-			} catch (error) {
-				this.output.text = error.message
-			}
+		inspectVolume(name) {
+			const output = this.openOutput('inspect', name, `Volume — ${name}`)
+			return this.loadOutput(output, async () => {
+				const data = await get('/tower/docker/volumes', { name: output.name })
+				return JSON.stringify(data.inspect || data, null, 2)
+			})
 		},
-		async inspectNetwork(name) {
-			this.output = { open: true, title: `Network — ${name}`, text: 'Loading…', kind: 'inspect', follow: false, name }
-			try {
-				const data = await get('/tower/docker/networks', { name })
-				this.output.text = JSON.stringify(data.inspect || data, null, 2)
-			} catch (error) {
-				this.output.text = error.message
-			}
+		inspectNetwork(name) {
+			const output = this.openOutput('inspect', name, `Network — ${name}`)
+			return this.loadOutput(output, async () => {
+				const data = await get('/tower/docker/networks', { name: output.name })
+				return JSON.stringify(data.inspect || data, null, 2)
+			})
 		},
 
 		openExec(name) {

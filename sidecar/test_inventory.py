@@ -6,12 +6,14 @@ from __future__ import annotations
 import sys
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "sidecar"))
 
 from inventory import (  # noqa: E402
     collect_posture,
+    collect_storage,
     decode_taint,
     parse_dmidecode_memory,
     parse_ethtool,
@@ -105,12 +107,56 @@ class MdstatTests(unittest.TestCase):
         raid = parse_mdstat(MDSTAT)
         self.assertTrue(raid["degraded"])
         self.assertEqual(len(raid["arrays"]), 2)
-        self.assertEqual(raid["arrays"][0]["name"], "md0")
+        self.assertEqual(
+            [(array["name"], array["degraded"]) for array in raid["arrays"]],
+            [("md0", False), ("md1", True)],
+        )
 
-    def test_empty(self):
-        raid = parse_mdstat("")
+    def test_healthy_with_spare_and_underscore_in_member_name(self):
+        raid = parse_mdstat("""Personalities : [raid1]
+md0 : active raid1 sda1[0] sdb1[1] disk_spare[2](S)
+      976630464 blocks super 1.2 [2/2] [UU]
+unused devices: <none>
+""")
+        self.assertFalse(raid["degraded"])
+        self.assertFalse(raid["arrays"][0]["degraded"])
+        self.assertEqual(raid["arrays"][0]["members"][-1], {"name": "disk_spare", "flag": "S"})
+
+    def test_failed_member_marks_its_array_degraded_even_with_full_bitmap(self):
+        raid = parse_mdstat("""Personalities : [raid1]
+md0 : active raid1 sda1[0] sdb1[1] sdc1[2](F)
+      976630464 blocks super 1.2 [2/2] [UU]
+unused devices: <none>
+""")
+        self.assertTrue(raid["degraded"])
+        self.assertTrue(raid["arrays"][0]["degraded"])
+
+    def test_no_arrays_is_a_successful_read(self):
+        raid = parse_mdstat("Personalities : [raid1]\nunused devices: <none>\n")
+        self.assertTrue(raid["raw_present"])
         self.assertFalse(raid["degraded"])
         self.assertEqual(raid["arrays"], [])
+
+    def test_empty_read_is_unknown(self):
+        raid = parse_mdstat(" \n")
+        self.assertFalse(raid["raw_present"])
+        self.assertIsNone(raid["degraded"])
+        self.assertEqual(raid["arrays"], [])
+
+    def test_storage_collection_preserves_disk_topology_when_mdstat_cannot_be_read(self):
+        def run(argv, timeout):
+            self.assertEqual(argv[0], "lsblk")
+            return {"exit": 0, "stdout": '{"blockdevices": [{"name": "sda", "type": "disk"}]}'}
+
+        for error in (FileNotFoundError(), PermissionError(), OSError()):
+            with self.subTest(error=type(error).__name__):
+                with patch.object(Path, "read_text", side_effect=error) as read:
+                    storage = collect_storage(run=run, nsenter_bin=lambda: None)
+                self.assertEqual(read.call_count, 1)
+                self.assertTrue(storage["ok"])
+                self.assertFalse(storage["raid"]["raw_present"])
+                self.assertIsNone(storage["raid"]["degraded"])
+                self.assertEqual(storage["lsblk"]["blockdevices"][0]["name"], "sda")
 
 
 class SsTests(unittest.TestCase):
