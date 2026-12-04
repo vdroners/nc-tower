@@ -97,7 +97,7 @@ function vue2Sfc() {
 				}
 				renderBlock = compiled.code
 			}
-			const css = compileStyles(descriptor)
+			const css = compileStyles(descriptor, filename)
 			const styleInject = css
 				? `if (typeof document !== 'undefined') {\n`
 					+ `  var styleId = ${JSON.stringify('nc-tower-sfc-' + filename)}\n`
@@ -118,9 +118,10 @@ function vue2Sfc() {
 
 /**
  * @param {object} descriptor SFC descriptor
+ * @param {string} filename the .vue file, so @use resolves relative to it
  * @return {string} plain CSS, empty when the component has no styles
  */
-function compileStyles(descriptor) {
+function compileStyles(descriptor, filename) {
 	const chunks = []
 	for (const style of descriptor.styles || []) {
 		const content = style.content || ''
@@ -130,6 +131,7 @@ function compileStyles(descriptor) {
 		if (style.lang === 'scss' || style.lang === 'sass') {
 			const result = sass.compileString(content, {
 				syntax: style.lang === 'sass' ? 'indented' : 'scss',
+				loadPaths: [path.dirname(filename)],
 			})
 			chunks.push(String(result.css))
 		} else {

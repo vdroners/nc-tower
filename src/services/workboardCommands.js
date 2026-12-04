@@ -163,7 +163,12 @@ export async function commandStatus(id) {
 	try {
 		const url = generateUrl(`${COMMAND_PATH}/${encodeURIComponent(id)}`)
 		const response = await axios.get(url)
-		return statusFromBody(response && response.data)
+		const data = response && response.data
+		const status = statusFromBody(data)
+		if (status.state !== 'error' && data.uuid !== id) {
+			return { state: 'error', reason: 'Command status ID did not match' }
+		}
+		return status
 	} catch (error) {
 		return errorResult(error)
 	}
@@ -229,6 +234,9 @@ export function formatOutcome(status, verb) {
 			text = `${text} Answered first: ${who}`
 		}
 		return { state: 'done', text }
+	}
+	if (status.state === 'unknown') {
+		return { state: 'unknown', text: status.reason ? `Status unknown (${status.reason})` : 'Status unknown' }
 	}
 	if (status.state === 'requested' || status.state === 'pending') {
 		return { state: 'requested', text: 'requested' }
