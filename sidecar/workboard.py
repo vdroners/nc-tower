@@ -1345,6 +1345,11 @@ def _open_needs_sarge(rows: Any) -> list[dict[str, Any]]:
     for n in events:
         if n.get("type") not in (None, "ask") or _closes_ask(n):
             continue
+        if n.get("type") is None:
+            has_ask_fields = any(n.get(key) is not None for key in ("question", "options", "asked_at"))
+            has_alert_text = bool((n.get("text") or "").strip())
+            if not has_ask_fields and not has_alert_text:
+                continue
         nid = None if n.get("id") is None else str(n["id"])
         if nid is not None and (nid in closed or nid in seen or nid in _RETIRED_NEEDS_IDS):
             continue

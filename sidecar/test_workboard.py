@@ -1830,3 +1830,19 @@ class TestWorkboardFixR3(unittest.TestCase):
             {"id": "held", "status": "held", "builder": "cc"},
             *({"id": f"job-{n}", "status": "queued"} for n in range(97)),
         ])
+
+    def test_summary_checks_needs_sarge_eligibility_before_dedup_and_cap(self):
+        data = sanitize_workboard({"needs_sarge": [
+            *({"id": f"blank-{n}"} for n in range(10)),
+            {"id": "question"},
+            {"id": "blanks", "text": "  "},
+            {"id": "question", "question": "Which lane?"},
+            {"id": "alert", "text": "Check disk space"},
+            {"id": "options", "options": ["one", "two"]},
+            {"id": "asked", "asked_at": "2026-12-03T09:00:00Z"},
+            {"id": "typed", "type": "ask", "question": "Proceed?"},
+        ]})
+
+        rows = slice_workboard(data, "summary")["needs_sarge"]
+        self.assertEqual([row["id"] for row in rows], ["question", "alert", "options", "asked", "typed"])
+        self.assertEqual(rows[0]["question"], "Which lane?")
