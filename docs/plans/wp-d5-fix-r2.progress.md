@@ -17,6 +17,11 @@ Branch feat/wp-d5. Sonnet high fix; next gate Codex. No push, no deploy.
 - `fasttest --full` not invoked (refuses nc-tower checkouts; harness untouched). The unittest/vitest runs above are the Tower-worktree equivalent.
 - PHP tests: `tests/unit/WorkboardQueryWhitelistTest.php` gained checks for trailing newline and `workboardRepeatedKey`, but there is no php CLI here, so they were NOT executed.
 
+## Gates
+- `git merge-base --is-ancestor main HEAD`: exit 0 (main = b33060b).
+- gitleaks v8.21.2 (docker image, `--network none`, scanned a `--no-local` clone because the worktree gitdir is not mountable) on `origin/main..HEAD`: 5 commits scanned, no leaks, exit 0. No `gitleaks` binary on PATH.
+- `cmp docs/plans/wp-d5-fix-r2.progress.md ~/claude-jobs/wp-d5-fix-r2.progress.md` and the r1 pair: identical (see final reply).
+
 ## Not fixed / needs Alfred
 - PHP controller change and its test were never executed (no php CLI). Gate must run `php tests/unit/WorkboardQueryWhitelistTest.php` where php exists.
 - `rev-wp-d5.findings.json` is gate-owned; not written by me.
