@@ -15,6 +15,8 @@ import glob
 import json
 import os
 import re
+import shlex
+import subprocess
 import sys
 from datetime import datetime
 from typing import Optional
@@ -50,6 +52,23 @@ OK_TERMINAL = {"ok", "merged", "hold_ready", "digest", "escalated_paid"}
 HOLD_OR_PASS = {"hold_ready", "ok", "merged", "digest", "escalated_paid"}
 
 _SUFFIXES = ("-escalated-paid", "-merged", "-hold-ready", "-grok")
+
+# Job tags that disable the free-lane summarizer (safety-critical domains).
+_SKIP_SUMMARY_TAGS = {
+    "safety",
+    "seat",
+    "auth",
+    "gateway",
+    "migration",
+    "arm",
+    "flight",
+}
+
+# Maximum characters sent to the summarizer command (scrubbed input).
+_SUMMARIZER_INPUT_CAP = 8000
+
+# Maximum bullets the summarizer may emit.
+_MAX_BULLETS = 3
 
 # One path segment. Slashes and ".." are rejected so a job name cannot
 # leave --out-dir or the notify/reviews directories (fail closed).
@@ -227,6 +246,88 @@ def _contained(root: str, filename: str, *, create: bool = False) -> Optional[st
     except ValueError:
         return None
     return dest
+
+
+def summarize(review_text: Optional[str], notify_text: Optional[str],
+              level: str) -> list[str]:
+    """Pure-Python fallback summarizer.
+
+    Returns up to 3 plain bullet strings. This is used when no
+    --summarize-cmd is provided (default off). The function is intentionally
+    minimal so the default behavior adds nothing; callers that want bullets
+    must supply an external command.
+    """
+    return []
+
+
+def _scrub_for_summarizer(text: Optional[str]) -> str:
+    """Scrub text for summarizer input (cap 8k chars)."""
+    if not isinstance(text, str) or text == "":
+        return ""
+    shown = scrub.scrub_line(text, cap=_SUMMARIZER_INPUT_CAP)
+    if not isinstance(shown, str):
+        return ""
+    if len(shown) > _SUMMARIZER_INPUT_CAP:
+        shown = shown[:_SUMMARIZER_INPUT_CAP]
+    return shown
+
+
+def _should_skip_summary(job: str, level: str, review_text: Optional[str]) -> bool:
+    """Return True when the summarizer should be skipped for this job."""
+    # Skip for safety-critical tags in the job name.
+    job_lower = job.lower()
+    for tag in _SKIP_SUMMARY_TAGS:
+        if tag in job_lower:
+            return True
+    # Skip when level is OK and there is no review text.
+    if level == "OK" and not review_text:
+        return True
+    return False
+
+
+def _run_summarizer(cmd: str, review_text: Optional[str], notify_text: Optional[str],
+                    level: str) -> list[str]:
+    """Run the external summarizer command.
+
+    The command receives scrubbed review+notify text on stdin (cap 8k chars)
+    and should write bullet lines (one per line, starting with '- ') to stdout.
+    Returns up to 3 bullet strings.
+    """
+    if not cmd:
+        return []
+    try:
+        # Prepare scrubbed input.
+        scrubbed_review = _scrub_for_summarizer(review_text)
+        scrubbed_notify = _scrub_for_summarizer(notify_text)
+        input_text = f"REVIEW:\n{scrubbed_review}\n\nNOTIFY:\n{scrubbed_notify}\n\nLEVEL: {level}\n"
+        if len(input_text) > _SUMMARIZER_INPUT_CAP:
+            input_text = input_text[:_SUMMARIZER_INPUT_CAP]
+
+        # Run the command with a short timeout.
+        proc = subprocess.run(
+            shlex.split(cmd),
+            input=input_text.encode("utf-8"),
+            capture_output=True,
+            timeout=10,
+        )
+        if proc.returncode != 0:
+            return []
+        output = proc.stdout.decode("utf-8", errors="replace")
+        bullets = []
+        for line in output.splitlines():
+            line = line.strip()
+            if line.startswith("- ") or line.startswith("* "):
+                bullet = line[2:].strip()
+                if bullet:
+                    # Scrub the bullet output as well.
+                    scrubbed = scrub.scrub_line(bullet, cap=160)
+                    if scrubbed and isinstance(scrubbed, str):
+                        bullets.append(scrubbed)
+            if len(bullets) >= _MAX_BULLETS:
+                break
+        return bullets[:_MAX_BULLETS]
+    except (subprocess.TimeoutExpired, OSError, ValueError):
+        return []
 
 
 def triage(line: str, notify_text: Optional[str], review_text: Optional[str],
@@ -444,7 +545,7 @@ def _render(parsed: Optional[dict], res: dict) -> tuple:
 
 
 def run(done_log: str, notify_dir: str, reviews_dir: str, cursor_path: str,
-        out_dir: str, dry_run: bool = False) -> dict:
+        out_dir: str, dry_run: bool = False, summarize_cmd: str = "") -> dict:
     """Run the triage CLI flow. Returns the counts dict."""
     counts = {"OK": 0, "ACT": 0, "PROBLEM": 0}
 
@@ -478,9 +579,9 @@ def run(done_log: str, notify_dir: str, reviews_dir: str, cursor_path: str,
                 res["why"] = read_error
                 res["next"] = "review"
         counts[res["level"]] = counts.get(res["level"], 0) + 1
-        entries.append((parsed, res))
+        entries.append((parsed, res, notify_text, review_text))
 
-    rendered = [_render(parsed, res) for parsed, res in entries]
+    rendered = [_render(parsed, res) for parsed, res, _nt, _rt in entries]
     if not dry_run:
         os.makedirs(out_dir, exist_ok=True)
         log_path = _contained(out_dir, "triage.log", create=True)
@@ -490,7 +591,7 @@ def run(done_log: str, notify_dir: str, reviews_dir: str, cursor_path: str,
         # Touch the log even when this batch is empty, so a pending tail
         # is not paired with a missing log that looks like "never ran".
         with open(log_path, "a", encoding="utf-8") as log_handle:
-            for token, md, log_line in rendered:
+            for idx, (token, md, log_line) in enumerate(rendered):
                 md_path = _contained(out_dir, token + ".md", create=True)
                 if md_path is None:
                     md_path = _contained(out_dir, "redacted.md", create=True)
@@ -499,6 +600,18 @@ def run(done_log: str, notify_dir: str, reviews_dir: str, cursor_path: str,
                 with open(md_path, "w", encoding="utf-8") as handle:
                     handle.write(md)
                 log_handle.write(log_line)
+
+                # Optionally append free-lane summary bullets.
+                parsed, res, notify_text, review_text = entries[idx]
+                job = res.get("job", "")
+                level = res.get("level", "")
+                if summarize_cmd and not _should_skip_summary(job, level, review_text):
+                    bullets = _run_summarizer(summarize_cmd, review_text, notify_text, level)
+                    if bullets:
+                        with open(md_path, "a", encoding="utf-8") as handle:
+                            handle.write("\nfree-lane summary, unverified:\n")
+                            for bullet in bullets:
+                                handle.write(f"- {bullet}\n")
         with open(counts_path, "w", encoding="utf-8") as handle:
             handle.write(json.dumps(counts) + "\n")
         # Cursor advances only after the out-dir files are written.
@@ -521,10 +634,12 @@ def main(argv=None) -> int:
     ap.add_argument("--cursor", required=True)
     ap.add_argument("--out-dir", required=True)
     ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--summarize-cmd", default="",
+                    help="External command for free-lane summary bullets (reads stdin, writes bullet lines)")
     args = ap.parse_args(argv)
     try:
         run(args.done_log, args.notify_dir, args.reviews_dir, args.cursor,
-            args.out_dir, dry_run=args.dry_run)
+            args.out_dir, dry_run=args.dry_run, summarize_cmd=args.summarize_cmd)
     except TriageInputError as exc:
         shown = _public_field(exc.why, "unparsed line")
         print(f"unknown PT PROBLEM unparsed - {shown} -> review", file=sys.stderr)
