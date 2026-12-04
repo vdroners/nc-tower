@@ -19,6 +19,9 @@ use Psr\Log\LoggerInterface;
  * Docker engine access is only via the sidecar HTTP API.
  */
 class TowerController extends Controller {
+	// Covers systemd submission. The job runs independently of this request.
+	private const OPS_JOB_LAUNCH_TIMEOUT = 40;
+
 	public function __construct(
 		string $appName,
 		IRequest $request,
@@ -563,7 +566,7 @@ class TowerController extends Controller {
 		}
 		$body = $this->jsonBody();
 		$file = (string) ($body['file'] ?? $this->request->getParam('file', ''));
-		return $this->requestJson('POST', '/stacks/' . $action, ['file' => $file], 180);
+		return $this->requestJson('POST', '/stacks/' . $action, ['file' => $file], self::OPS_JOB_LAUNCH_TIMEOUT);
 	}
 
 	/** CSRF required */
@@ -615,7 +618,7 @@ class TowerController extends Controller {
 		$body = $this->jsonBody();
 		return $this->requestJson('POST', '/docker/images/pull', [
 			'image' => (string) ($body['image'] ?? ''),
-		], 300);
+		], self::OPS_JOB_LAUNCH_TIMEOUT);
 	}
 
 	/** CSRF required */
@@ -628,7 +631,7 @@ class TowerController extends Controller {
 
 	/** CSRF required */
 	public function backupRun(): DataResponse {
-		return $this->requestJson('POST', '/ops/backup/run', [], 600);
+		return $this->requestJson('POST', '/ops/backup/run', [], self::OPS_JOB_LAUNCH_TIMEOUT);
 	}
 
 	/** CSRF required */

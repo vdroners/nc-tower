@@ -1778,31 +1778,6 @@ def stacks() -> dict[str, Any]:
     return {"stacks": units, "ts": time.time()}
 
 
-def stacks_mutate(action: str, body: dict[str, Any]) -> dict[str, Any]:
-    commands = {
-        "up": ["up", "-d"],
-        "down": ["down"],
-        "restart": ["restart"],
-        "pull": ["pull"],
-        "rebuild": ["up", "-d", "--build"],
-    }
-    if action not in commands:
-        return {"ok": False, "error": "invalid_action", "http": 400}
-    compose_file = _resolve_compose_file(str(body.get("file") or ""))
-    if compose_file is None:
-        audit(f"stack {action} file={body.get('file')} denied")
-        return {"ok": False, "error": "forbidden_or_missing_file", "http": 403}
-    service = body.get("service")
-    argv = [_docker_bin(), "compose", "-f", str(compose_file), *commands[action]]
-    if service:
-        if not isinstance(service, str) or not re.fullmatch(r"[A-Za-z0-9_.-]+", service):
-            return {"ok": False, "error": "invalid_service", "http": 400}
-        argv.append(service)
-    result = _run(argv, timeout=600 if action in {"pull", "rebuild"} else 180)
-    audit(f"stack {action} file={compose_file} service={service or '*'} exit={result['exit']}")
-    return {"ok": result["exit"] == 0, "action": action, "file": str(compose_file), **result}
-
-
 def docker_info() -> dict[str, Any]:
     result = _run([_docker_bin(), "info", "--format", "{{json .}}"], timeout=25)
     if result["exit"] != 0:
@@ -1944,18 +1919,6 @@ def _image_allowed(image: str) -> bool:
     return bool(image) and _name_matches(image, IMAGE_PULL_ALLOW)
 
 
-def docker_image_pull(body: dict[str, Any]) -> dict[str, Any]:
-    image = body.get("image")
-    if not isinstance(image, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_./:@-]{0,254}", image):
-        return {"ok": False, "error": "invalid_image", "http": 400}
-    if not _image_allowed(image):
-        audit(f"image pull image={image} denied")
-        return {"ok": False, "error": "forbidden", "http": 403}
-    result = _run([_docker_bin(), "pull", image], timeout=600, max_output=300_000)
-    audit(f"image pull image={image} exit={result['exit']}")
-    return {"ok": result["exit"] == 0, "image": image, **result}
-
-
 def host_systemd_restart(body: dict[str, Any]) -> dict[str, Any]:
     unit = body.get("unit")
     if not isinstance(unit, str) or unit not in SYSTEMD_ALLOW:
@@ -1994,10 +1957,15 @@ def _job_paths(job_id: str) -> tuple[Path, Path, Path]:
 def _job_write(job_id: str, payload: dict[str, Any]) -> None:
     state, _, _ = _job_paths(job_id)
     state.parent.mkdir(parents=True, exist_ok=True)
-    state.write_text(json.dumps(payload), encoding="utf-8")
+    temporary = state.with_suffix(f".{os.urandom(6).hex()}.tmp")
+    try:
+        temporary.write_text(json.dumps(payload), encoding="utf-8")
+        temporary.replace(state)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
-def _job_read(job_id: str) -> dict[str, Any] | None:
+def _job_read(job_id: str, *, include_log: bool = True) -> dict[str, Any] | None:
     state, log, rc = _job_paths(job_id)
     if not state.is_file():
         return None
@@ -2016,8 +1984,13 @@ def _job_read(job_id: str) -> dict[str, Any] | None:
         payload["status"] = "done" if payload["exit"] == 0 else "failed"
         payload["finished"] = rc.stat().st_mtime
         _job_write(job_id, payload)
-    payload["log"] = _read_text(log)[-200_000:]
     payload["log_bytes"] = log.stat().st_size if log.is_file() else 0
+    if include_log:
+        payload["log"] = ""
+        if payload["log_bytes"]:
+            with log.open("rb") as stream:
+                stream.seek(max(0, payload["log_bytes"] - 200_000))
+                payload["log"] = stream.read(200_000).decode("utf-8", errors="replace")
     return payload
 
 
@@ -2025,6 +1998,10 @@ def _job_read(job_id: str) -> dict[str, Any] | None:
 # variable parts are values the caller has already validated against an
 # allowlist (compose file resolved under COMPOSE_DIRS, image against
 # IMAGE_PULL_ALLOW).
+def _host_jobs_dir() -> Path:
+    return Path(_env("HOST_JOBS_DIR", "/ops/jobs", "NC_TOWER_HOST_JOBS_DIR"))
+
+
 def _job_argv(kind: str, body: dict[str, Any]) -> tuple[list[str] | None, str | None]:
     if kind == "apt-upgrade":
         apt = "/usr/bin/apt-get"
@@ -2037,7 +2014,12 @@ def _job_argv(kind: str, body: dict[str, Any]) -> tuple[list[str] | None, str | 
             script.relative_to((OPS_ROOT / "bin").resolve(strict=True))
         except (OSError, ValueError):
             return (None, "backup_script_outside_ops_bin_or_missing")
-        return ([str(script)], None)
+        if not script.is_file():
+            return (None, "backup_script_missing")
+        # systemd sees the host side of the /ops bind mount.
+        host_script = _host_jobs_dir().parent / script.relative_to(OPS_ROOT.resolve())
+        argv = [str(host_script)] if os.access(script, os.X_OK) else ["/bin/bash", str(host_script)]
+        return (argv, None)
     if kind == "image-pull":
         image = body.get("image")
         if not isinstance(image, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_./:@-]{0,254}", image):
@@ -2059,7 +2041,13 @@ def _job_argv(kind: str, body: dict[str, Any]) -> tuple[list[str] | None, str | 
         compose_file = _resolve_compose_file(str(body.get("file") or ""))
         if compose_file is None:
             return (None, "forbidden_or_missing_file")
-        return ([_docker_bin(), "compose", "-f", str(compose_file), *commands[action]], None)
+        argv = [_docker_bin(), "compose", "-f", str(compose_file), *commands[action]]
+        service = body.get("service")
+        if service:
+            if not isinstance(service, str) or not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*", service):
+                return (None, "invalid_service")
+            argv.append(service)
+        return (argv, None)
     if kind == "docker-cleanup":
         try:
             script = Path(DOCKER_CLEANUP_SCRIPT).resolve(strict=True)
@@ -2094,7 +2082,13 @@ def job_start(kind: str, body: dict[str, Any]) -> dict[str, Any]:
     argv, error = _job_argv(kind, body)
     if argv is None:
         audit(f"job {kind} rejected={error}")
-        return {"ok": False, "error": error, "http": 400 if error != "forbidden" else 403}
+        status = {
+            "forbidden": 403,
+            "forbidden_or_missing_file": 403,
+            "backup_script_outside_ops_bin_or_missing": 403,
+            "backup_script_missing": 404,
+        }.get(error, 400)
+        return {"ok": False, "error": error, "http": status}
 
     nsenter = _nsenter_bin()
     if not nsenter:
@@ -2106,36 +2100,50 @@ def job_start(kind: str, body: dict[str, Any]) -> dict[str, Any]:
 
     # Host-side paths: the sidecar sees /ops, systemd on the host sees the real
     # directory the volume comes from.
-    host_jobs = _env("HOST_JOBS_DIR", "/ops/jobs", "NC_TOWER_HOST_JOBS_DIR")
-    host_log = f"{host_jobs}/{job_id}.log"
-    host_rc = f"{host_jobs}/{job_id}.rc"
-    inner = " ".join(shlex.quote(part) for part in argv)
-    script = f"{inner} > {shlex.quote(host_log)} 2>&1; echo $? > {shlex.quote(host_rc)}"
+    host_jobs = _host_jobs_dir()
+    host_log = shlex.quote(str(host_jobs / log.name))
+    host_rc = shlex.quote(str(host_jobs / rc.name))
+    temporary_rc = shlex.quote(str(host_jobs / f"{rc.name}.tmp"))
+    inner = shlex.join(argv)
+    script = f"{inner} > {host_log} 2>&1; echo $? > {temporary_rc} && /bin/mv -f {temporary_rc} {host_rc}"
 
     launch = [
-        nsenter, "--mount=/proc/1/ns/mnt", "--",
+        nsenter, "--mount=/proc/1/ns/mnt", "--root=/proc/1/root", "--wdns=/", "--",
         "/usr/bin/systemd-run", f"--unit=nc-tower-{job_id}", "--collect",
+        "--expand-environment=no", "--property=Type=exec",
         "/bin/sh", "-c", script,
     ]
-    _job_write(job_id, {
+    record = {
         "id": job_id,
         "kind": kind,
         "argv": argv,
         "status": "running",
         "started": time.time(),
         "exit": None,
-    })
+    }
+    if kind == "backup":
+        record["target"] = "Backup"
+    elif kind == "image-pull":
+        record["target"] = argv[-1]
+    elif kind == "stack-action":
+        record["target"] = f"Compose {body['action']} · {argv[3]}"
+        if body.get("service"):
+            record["target"] += f" · {body['service']}"
+    _job_write(job_id, record)
     log.touch(exist_ok=True)
     result = _run(launch, timeout=30)
     audit(f"job start kind={kind} id={job_id} launch_exit={result['exit']}")
     if result["exit"] != 0:
-        _job_write(job_id, {
-            "id": job_id, "kind": kind, "argv": argv, "status": "failed",
-            "started": time.time(), "exit": result["exit"],
-            "error": result["stderr"] or "systemd_run_failed",
-        })
+        record.update(
+            status="failed", exit=result["exit"], finished=time.time(),
+            error=result["stderr"] or "systemd_run_failed",
+        )
+        _job_write(job_id, record)
         return {"ok": False, "error": "systemd_run_failed", "detail": result["stderr"], "id": job_id}
-    return {"ok": True, "id": job_id, "kind": kind, "status": "running"}
+    accepted = {"ok": True, "id": job_id, "kind": kind, "status": "running", "started": record["started"]}
+    if "target" in record:
+        accepted["target"] = record["target"]
+    return accepted
 
 
 def job_list() -> dict[str, Any]:
@@ -2143,9 +2151,8 @@ def job_list() -> dict[str, Any]:
         return {"ok": True, "jobs": []}
     jobs = []
     for state in sorted(JOBS_DIR.glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True)[:40]:
-        payload = _job_read(state.stem)
+        payload = _job_read(state.stem, include_log=False)
         if payload:
-            payload.pop("log", None)
             jobs.append(payload)
     return {"ok": True, "jobs": jobs, "ts": time.time()}
 
@@ -2286,22 +2293,6 @@ def services_probe() -> dict[str, Any]:
             "detail": detail,
         })
     return {"ok": True, "services": results, "ts": time.time()}
-
-
-def backup_run() -> dict[str, Any]:
-    try:
-        script = Path(BACKUP_SCRIPT).resolve(strict=True)
-        allowed_root = (OPS_ROOT / "bin").resolve(strict=True)
-        script.relative_to(allowed_root)
-    except (OSError, ValueError):
-        audit(f"backup script={BACKUP_SCRIPT} denied")
-        return {"ok": False, "error": "backup_script_outside_ops_bin_or_missing", "http": 403}
-    if not script.is_file():
-        return {"ok": False, "error": "backup_script_missing", "http": 404}
-    argv = [str(script)] if os.access(script, os.X_OK) else ["bash", str(script)]
-    result = _run(argv, timeout=600, max_output=500_000)
-    audit(f"backup run script={script} exit={result['exit']}")
-    return {"ok": result["exit"] == 0, "script": str(script), **result}
 
 
 def backup_inventory(retention_days: int = 30) -> dict[str, Any]:
@@ -2944,13 +2935,13 @@ class Handler(BaseHTTPRequestHandler):
                 self._result(host_ollama_models(body))
                 return
             if path == "/docker/images/pull":
-                self._result(docker_image_pull(body))
+                self._result(job_start("image-pull", body), success=202)
                 return
             if path == "/docker/images/remove":
                 self._result(docker_image_remove(body))
                 return
             if path == "/ops/backup/run":
-                self._result(backup_run())
+                self._result(job_start("backup", {}), success=202)
                 return
             if path == "/ops/backup/delete":
                 self._result(backup_delete(body))
@@ -2999,7 +2990,7 @@ class Handler(BaseHTTPRequestHandler):
                 self._result(container_exec(unquote(match.group(1)), body))
                 return
             if match := re.fullmatch(r"/stacks/(up|down|restart|pull|rebuild)", path):
-                self._result(stacks_mutate(match.group(1), body))
+                self._result(job_start("stack-action", {**body, "action": match.group(1)}), success=202)
                 return
             self._send(404, {"ok": False, "error": "not_found"})
         except Exception as exc:  # defensive HTTP boundary

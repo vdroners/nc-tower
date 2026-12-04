@@ -816,7 +816,7 @@ def _sanitize_freetier(obj: dict[str, Any]) -> dict[str, Any]:
 TESTING_STATES = frozenset({"testing", "probation", "probe_pending", "timeout", "disabled"})
 HANDOFF_ACTIONS = frozenset({"wait", "handoff"})
 OVERAGE_STATES = frozenset({"never", "off", "on", "expiring"})
-ACCOUNT_STATES = frozenset({"ok", "warn", "crit", "idle", "unknown"})
+ACCOUNT_STATES = frozenset({"ok", "warn", "crit", "idle", "unknown", "green", "amber", "red", "stale"})
 
 _DISTANCE = ("o", {"to_ranked": "ni", "to_timeout": "ni", "to_disabled": "ni"})
 _NEXT_RESET = ("o", {"provider": "ns", "until": "w", "remaining_s": "ni", "source": "ns"})
@@ -826,8 +826,8 @@ FREETIER_BLOCK_SPECS: dict[str, Any] = {
                           "model": "ns", "enabled": "nb", "status": "ns"}), 500),
     "cascade": ("l", ("o", {"t": "w", "event": "ns", "action": "ns", "lane": "ns", "job": "ns",
                             "kind": "ns", "reset_s": "nn", "source": "ns", "reason": "ns"}), 50),
-    "timeouts": ("l", ("o", {"lane": "ns", "until": "w", "probe_pending": "nb",
-                             "consec_fail": "ni", "last_kind": "ns"}), 500),
+    "timeouts": ("l", ("o", {"lane": "ns", "until": "w", "remaining_s": "ni", "probe_pending": "nb",
+                             "disabled": "nb", "consec_fail": "ni", "last_kind": "ns"}), 500),
     "testing": ("l", ("o", {
         "lane": "ns", "model": "ns", "state": ("e", TESTING_STATES),
         "jobs_done": "ni", "jobs_target": "ni", "passes": "ni", "fails": "ni",
@@ -847,7 +847,7 @@ FREETIER_BLOCK_SPECS: dict[str, Any] = {
         }), 100),
     }),
     "resets": ("l", ("o", {"provider": "ns", "model": "ns", "key": "ns", "provider_model": "ns",
-                           "kind": "ns", "until": "w", "source": "ns"}), 500),
+                           "kind": "ns", "until": "w", "remaining_s": "ni", "source": "ns"}), 500),
     "queue": ("o", {
         "counts": "im",
         "next": ("l", ("o", {"id": "ns", "state": "ns", "reason": "ns", "lane": "ns"}), 10),
@@ -866,29 +866,16 @@ ACCOUNT_SPEC = ("o", {
     "jobs": ("o", {"today": "ni", "ok": "ni", "failed": "ni"}),
 })
 
-PIPELINE_SPEC = ("o", {
-    "counts": ("o", {"by_status": "im", "by_builder": "im"}),
-    "chains": ("l", ("o", {"id": "ns", "kind": "ns", "builder": "ns", "model": "ns", "next": "ns"}), 100),
-    "verdicts": ("l", ("o", {"item": "ns", "verdict": "ns", "builder_family": "ns", "reviewer_family": "ns",
-                             "ladder_step": "ns", "superseded": "nb", "ended_at": "w", "at": "w"}), 200),
-})
-
-TRIAGE_SPEC = ("o", {
-    "flags": ("l", ("o", {"id": "ns", "kind": "ns", "reason": "ns", "since": "w"}), 50),
-    "digest": ("l", ("o", {"t": "w", "level": "ns", "line": "ns"}), 30),
-})
-
 PUSHDEPLOY_SPEC = ("o", {
-    "enabled": "nb", "last_run": "w", "last_result": "ns", "blocked_since": "w",
-    "repos": ("l", ("o", {"name": "ns", "ahead": "ni"}), 20),
-    "flags": ("l", ("o", {"id": "ns", "reason": "ns"}), 50),
+    "enabled": "nb", "last_run": "w", "last_run_age_s": "nn", "last_result": "ns",
+    "repos": ("m", ("o", {"ahead": "ni"}), 20),
+    "flags": ("m", "nn", 50),
+    "blocked_since": ("m", "nn", 50),
     "log_tail": "sl", "last_backup": "ns",
 })
 
 TOP_LEVEL_BLOCK_SPECS: dict[str, Any] = {
     "accounts": ("l", ACCOUNT_SPEC, 20),
-    "pipeline": PIPELINE_SPEC,
-    "triage": TRIAGE_SPEC,
     "pushdeploy": PUSHDEPLOY_SPEC,
 }
 
@@ -944,6 +931,17 @@ def _san_spec(spec: Any, v: Any, key: str | None = None) -> Any:
             if cleaned is not _DROP:
                 out_list.append(cleaned)
         return out_list
+    if kind == "m":  # map of short str -> spec
+        if not isinstance(v, dict):
+            return _DROP
+        out_map: dict[str, Any] = {}
+        for k, item in list(v.items())[: spec[2]]:
+            if not isinstance(k, str) or mask_secrets(k, key) != k:
+                continue
+            cleaned = _san_spec(spec[1], item, key)
+            if cleaned is not _DROP:
+                out_map[k[:60]] = cleaned
+        return out_map
     if kind == "o":
         if not isinstance(v, dict):
             return _DROP
@@ -963,6 +961,63 @@ def _sanitize_blocks(raw: dict[str, Any], specs: dict[str, Any], out: dict[str, 
             cleaned = _san_spec(spec, raw[name], name)
             if cleaned is not _DROP:
                 out[name] = cleaned
+
+
+def _sanitize_str_fields(obj: dict[str, Any], keys: tuple[str, ...], limit: int = 200) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for key in keys:
+        if key in obj:
+            v = _sanitize_nullable_str(obj[key], key)
+            if v is not _DROP:
+                out[key] = v[:limit] if v is not None else None
+    return out
+
+
+def _sanitize_count_map(v: Any) -> dict[str, int]:
+    if not isinstance(v, dict):
+        return {}
+    return {str(k)[:40]: n for k, n in list(v.items())[:40] if _is_int(n)}
+
+
+def _sanitize_pipeline(obj: dict[str, Any]) -> dict[str, Any]:
+    """Allowlist for the optional WP-D2 pipeline block. Unknown keys are dropped."""
+    out: dict[str, Any] = {}
+    counts = obj.get("counts")
+    if isinstance(counts, dict):
+        out["counts"] = {"total": counts["total"] if _is_int(counts.get("total")) else 0,
+                         "by_status": _sanitize_count_map(counts.get("by_status")),
+                         "by_builder": _sanitize_count_map(counts.get("by_builder"))}
+    if isinstance(obj.get("in_flight"), list):
+        out["in_flight"] = [_sanitize_str_fields(r, ("id", "kind", "builder", "model", "next"), 80)
+                            for r in obj["in_flight"][:100] if isinstance(r, dict)]
+    if isinstance(obj.get("items"), list):
+        items = []
+        for r in obj["items"][:100]:
+            if not isinstance(r, dict):
+                continue
+            row = _sanitize_str_fields(r, ("id", "status", "type", "builder", "builder_family", "model",
+                                           "reviewer", "reviewer_family", "verdict", "verdict_at", "ended_at"), 80)
+            if isinstance(r.get("superseded"), bool):
+                row["superseded"] = r["superseded"]
+            if _is_int(r.get("step")):
+                row["step"] = r["step"]
+            elif isinstance(r.get("step"), str):
+                row["step"] = _sanitize_str(r["step"], "step")
+            items.append(row)
+        out["items"] = items
+    return out
+
+
+def _sanitize_triage(obj: dict[str, Any]) -> dict[str, Any]:
+    """Allowlist for the optional WP-D2 triage block (flags + digest rows)."""
+    out: dict[str, Any] = {}
+    if isinstance(obj.get("flags"), list):
+        out["flags"] = [_sanitize_str_fields(r, ("kind", "id", "since", "reason"))
+                        for r in obj["flags"][:50] if isinstance(r, dict)]
+    if isinstance(obj.get("digest"), list):
+        out["digest"] = [_sanitize_str_fields(r, ("ts", "job", "tool", "status", "level", "reason", "next"))
+                         for r in obj["digest"][:30] if isinstance(r, dict)]
+    return out
 
 
 def sanitize_workboard(raw: dict[str, Any]) -> dict[str, Any]:
@@ -1022,6 +1077,11 @@ def sanitize_workboard(raw: dict[str, Any]) -> dict[str, Any]:
 
     # WP-D3/D2/D4 blocks: accounts, pipeline, triage, pushdeploy (all optional).
     _sanitize_blocks(raw, TOP_LEVEL_BLOCK_SPECS, cleaned)
+    # pipeline/triage follow the D2 collector shape (counts.total, in_flight, items, digest rows).
+    if isinstance(raw.get("pipeline"), dict):
+        cleaned["pipeline"] = _sanitize_pipeline(raw["pipeline"])
+    if isinstance(raw.get("triage"), dict):
+        cleaned["triage"] = _sanitize_triage(raw["triage"])
 
     return cleaned
 
@@ -1208,10 +1268,12 @@ VIEWS = ("summary", "pipeline", "freeroute", "queue", "ship", "digest", "account
 PIPELINE_DEFAULT_LIMIT = 100
 PIPELINE_MAX_LIMIT = 500
 SUMMARY_MAX_BYTES = 60 * 1024
-_RUNNING_STAGES = frozenset({"building", "reviewing", "gating", "merging", "running", "fixing", "testing"})
+_RUNNING_STAGES = frozenset({"building", "reviewing", "gating", "merging", "running", "fixing", "testing",
+                              "gate", "merge_test", "verifying"})
 _WAITING_STAGES = frozenset({"queued", "pending", "waiting", "held"})
 _PROBLEM_STAGE_SET = frozenset({"failed", "fix_needed", "stalled", "orphaned"})
 _ITEM_SLIM_DROP = ("attempts", "checklist")
+_RETIRED_QUEUE_IDS = frozenset({"fu", "queue", "fu-queue"})
 _STAGE_PARAM = re.compile(r"^[a-z0-9_.-]{1,40}$")
 
 
@@ -1233,6 +1295,28 @@ def _freetier_pick(data: dict[str, Any], keys: tuple[str, ...]) -> dict[str, Any
         return None
     picked = _pick(ft, keys)
     return picked or None
+
+
+def validate_view_params(view: str | None, params: dict[str, Any]) -> None:
+    """Raise ViewError for any key or value outside the whitelist. Needs no board."""
+    if view is None:
+        if params:
+            raise ViewError("params need a view")
+        return
+    if view not in VIEWS:
+        raise ViewError("unknown view")
+    allowed = {"stage", "limit", "cursor"} if view == "pipeline" else set()
+    for key, value in params.items():
+        if key not in allowed or not isinstance(value, str):
+            raise ViewError("unknown parameter")
+        if key == "stage" and not _STAGE_PARAM.match(value):
+            raise ViewError("bad stage")
+        if key in ("limit", "cursor"):
+            if not re.fullmatch(r"[0-9]{1,7}", value):
+                raise ViewError("bad limit or cursor")
+            n = int(value)
+            if (key == "limit" and not 1 <= n <= PIPELINE_MAX_LIMIT) or (key == "cursor" and n > 1000000):
+                raise ViewError("bad limit or cursor")
 
 
 def slice_workboard(data: dict[str, Any], view: str, params: dict[str, str] | None = None) -> dict[str, Any]:
@@ -1293,12 +1377,13 @@ def slice_workboard(data: dict[str, Any], view: str, params: dict[str, str] | No
             "generated_at", "tiers", "testing", "ladder", "cascade", "timeouts", "resets", "catalog",
             "or_remaining", "or_limit", "or_floor", "paused", "cooldowns", "summary")))
     elif view == "queue":
-        for key in ("queues", "pools"):
-            put(key, data.get(key))
+        put("queues", [q for q in (data.get("queues") or [])
+                       if isinstance(q, dict) and q.get("id") not in _RETIRED_QUEUE_IDS] or None)
+        put("pools", data.get("pools"))
         put("freetier", _freetier_pick(data, ("queue", "holds", "escalations")))
         pipe = data.get("pipeline")
         if isinstance(pipe, dict):
-            put("pipeline", _pick(pipe, ("counts", "chains")))
+            put("pipeline", _pick(pipe, ("counts", "in_flight")))
     elif view == "ship":
         put("pushdeploy", data.get("pushdeploy"))
         tri = data.get("triage")
@@ -1352,9 +1437,11 @@ def load_workboard_view(
     view None is the unsliced schema-1 document (Home tile, nav badge); it
     keeps the exact load_workboard shape and gets an ETag too.
     """
-    params = {k: v for k, v in (params or {}).items() if isinstance(v, str)}
-    if view is not None and view not in VIEWS:
-        return 400, {"ok": False, "error": "bad_view", "reason": "unknown view"}, {}
+    params = dict(params or {})
+    try:
+        validate_view_params(view, params)
+    except ViewError as exc:
+        return 400, {"ok": False, "error": "bad_view", "reason": str(exc)}, {}
     res = load_workboard(path, state_dir)
     if not res.get("ok"):
         return 200, res, {}

@@ -380,6 +380,26 @@ class SubmitTests(unittest.TestCase):
 
 
 class StatusTests(unittest.TestCase):
+    def test_published_result_wins_over_processing_for_same_id(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            command_id = wc.submit_command(
+                _body("ack_problem", {"item": "item-a"}), commands_dir=root
+            )["uuid"]
+            (root / "processing").mkdir()
+            (root / "pending" / f"{command_id}.json").rename(root / "processing" / f"{command_id}.json")
+            self.assertEqual(wc.command_status(command_id, commands_dir=root)["state"], "pending")
+
+            # The runner publishes done before removing the processing file.
+            (root / "done").mkdir()
+            (root / "done" / f"{command_id}.json").write_text(
+                json.dumps({"ok": True, "result": {"item": "item-a"}}), encoding="utf-8"
+            )
+            self.assertEqual(
+                wc.command_status(command_id, commands_dir=root),
+                {"ok": True, "state": "done", "uuid": command_id, "result": {"item": "item-a"}},
+            )
+
     def test_path_jail_and_states(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)

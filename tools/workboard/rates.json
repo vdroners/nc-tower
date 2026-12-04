@@ -1,0 +1,10 @@
+{
+  "as_of": "2026-12-03",
+  "unit": "usd_per_million_tokens",
+  "note": "API-equivalent list rates used only for the labelled estimate. Not billing. Models absent here have no estimate (null). Owner to confirm figures before the UI shows them.",
+  "models": {
+    "claude-opus": {"in": 15.0, "out": 75.0},
+    "claude-sonnet": {"in": 3.0, "out": 15.0},
+    "claude-haiku": {"in": 1.0, "out": 5.0}
+  }
+}
