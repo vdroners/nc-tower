@@ -987,9 +987,14 @@ def _sanitize_pipeline(obj: dict[str, Any]) -> dict[str, Any]:
     out: dict[str, Any] = {}
     counts = obj.get("counts")
     if isinstance(counts, dict):
-        out["counts"] = {"total": counts["total"] if _is_int(counts.get("total")) else 0,
-                         "by_status": _sanitize_count_map(counts.get("by_status"), "by_status"),
-                         "by_builder": _sanitize_count_map(counts.get("by_builder"), "by_builder")}
+        clean_counts = {
+            "by_status": _sanitize_count_map(counts.get("by_status"), "by_status"),
+            "by_builder": _sanitize_count_map(counts.get("by_builder"), "by_builder"),
+        }
+        total = counts.get("total")
+        if _is_int(total) and total >= 0:
+            clean_counts["total"] = total
+        out["counts"] = clean_counts
     if isinstance(obj.get("in_flight"), list):
         out["in_flight"] = [_sanitize_str_fields(r, ("id", "kind", "builder", "model", "next"), 80)
                             for r in obj["in_flight"][:100] if isinstance(r, dict)]

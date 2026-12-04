@@ -1846,3 +1846,14 @@ class TestWorkboardFixR3(unittest.TestCase):
         rows = slice_workboard(data, "summary")["needs_sarge"]
         self.assertEqual([row["id"] for row in rows], ["question", "alert", "options", "asked", "typed"])
         self.assertEqual(rows[0]["question"], "Which lane?")
+
+    def test_pipeline_total_is_optional_and_preserves_zero(self):
+        maps = {"by_status": {"queued": 3}, "by_builder": {}}
+        for fields in ({}, {"total": None}, {"total": "9"}, {"total": False}, {"total": -1}):
+            with self.subTest(fields=fields):
+                data = sanitize_workboard({"pipeline": {"counts": {**maps, **fields}}})
+                self.assertEqual(data["pipeline"]["counts"], maps)
+
+        reported = {**maps, "total": 0}
+        data = sanitize_workboard({"pipeline": {"counts": reported}})
+        self.assertEqual(data["pipeline"]["counts"], reported)
