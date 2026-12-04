@@ -42,9 +42,10 @@ the host. Protect the pinned files, their parent directories and any configurati
 they reference from untrusted writes.
 
 This setting replaces `NC_TOWER_COMPOSE_DIRS` for stack inventory and authorization.
-The inventory lists existing regular files from the pins. Direct actions, detached
-stack jobs and Compose-backed recreates require an exact pin to an existing,
-non-symlinked file. An empty pin list disables those actions. A missing or invalid
+The inventory lists existing regular files from the pins. There is no direct
+sidecar Compose action handler. The two current action paths are detached stack
+jobs (`stack-action`) and Compose-backed container recreates. Both require an
+exact pin to an existing, non-symlinked file. An empty pin list disables those actions. A missing or invalid
 pin returns HTTP 403 with `forbidden_or_missing_file`.
 
 ### container allow (default)

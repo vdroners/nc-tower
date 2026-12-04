@@ -135,3 +135,14 @@ class StackAuthorizationTests(unittest.TestCase):
             "com.docker.compose.service": "fixture",
             "com.docker.compose.project.config_files": str(path),
         }}}
+
+
+class ComposeManifestWiringTests(unittest.TestCase):
+    """The shipped manifests must pass the documented pin variable through."""
+
+    def test_manifests_interpolate_compose_files(self):
+        for name in ("docker-compose.yml", "docker-compose.lab.yml"):
+            text = (Path(__file__).parent / name).read_text()
+            self.assertIn(
+                "NC_TOWER_COMPOSE_FILES: ${NC_TOWER_COMPOSE_FILES:-}", text, name)
+            self.assertNotIn("NC_TOWER_COMPOSE_DIRS", text, name)
