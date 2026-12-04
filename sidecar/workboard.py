@@ -1274,7 +1274,7 @@ _WAITING_STAGES = frozenset({"queued", "pending", "waiting", "held"})
 _PROBLEM_STAGE_SET = frozenset({"failed", "fix_needed", "stalled", "orphaned"})
 _ITEM_SLIM_DROP = ("attempts", "checklist")
 _RETIRED_QUEUE_IDS = frozenset({"fu", "queue", "fu-queue"})
-_STAGE_PARAM = re.compile(r"^[a-z0-9_.-]{1,40}$")
+_STAGE_PARAM = re.compile(r"[a-z0-9_.-]{1,40}")  # used with fullmatch: `$` would accept a trailing newline
 
 
 class ViewError(ValueError):
@@ -1309,7 +1309,7 @@ def validate_view_params(view: str | None, params: dict[str, Any]) -> None:
     for key, value in params.items():
         if key not in allowed or not isinstance(value, str):
             raise ViewError("unknown parameter")
-        if key == "stage" and not _STAGE_PARAM.match(value):
+        if key == "stage" and not _STAGE_PARAM.fullmatch(value):
             raise ViewError("bad stage")
         if key in ("limit", "cursor"):
             if not re.fullmatch(r"[0-9]{1,7}", value):
@@ -1317,6 +1317,38 @@ def validate_view_params(view: str | None, params: dict[str, Any]) -> None:
             n = int(value)
             if (key == "limit" and not 1 <= n <= PIPELINE_MAX_LIMIT) or (key == "cursor" and n > 1000000):
                 raise ViewError("bad limit or cursor")
+
+
+_RETIRED_NEEDS_IDS = frozenset({"fu-queue-stopped"})
+
+
+def _closes_ask(n: dict[str, Any]) -> bool:
+    """An answer or withdraw event, or an ask row already carrying its closure."""
+    if n.get("type") in ("answer", "withdraw"):
+        return True
+    if n.get("answer") is not None or n.get("answered_at"):
+        return True
+    if n.get("withdrawn_at") or n.get("withdraw_reason"):
+        return True
+    return isinstance(n.get("source"), str) and "withdraw" in n["source"].lower()
+
+
+def _open_needs_sarge(rows: Any) -> list[dict[str, Any]]:
+    """Open asks and alerts only. Closures are resolved by id BEFORE any cap."""
+    events = [n for n in rows if isinstance(n, dict)] if isinstance(rows, list) else []
+    closed = {str(n["id"]) for n in events if n.get("id") is not None and _closes_ask(n)}
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for n in events:
+        if n.get("type") not in (None, "ask") or _closes_ask(n):
+            continue
+        nid = None if n.get("id") is None else str(n["id"])
+        if nid is not None and (nid in closed or nid in seen or nid in _RETIRED_NEEDS_IDS):
+            continue
+        if nid is not None:
+            seen.add(nid)
+        out.append(n)
+    return out
 
 
 def slice_workboard(data: dict[str, Any], view: str, params: dict[str, str] | None = None) -> dict[str, Any]:
@@ -1338,9 +1370,11 @@ def slice_workboard(data: dict[str, Any], view: str, params: dict[str, str] | No
         out["next"] = [_slim_item(i) for i in items if i.get("stage") in _WAITING_STAGES][:5]
         attention = [_slim_item(i) for i in items if i.get("stage") in _PROBLEM_STAGE_SET][:20]
         out["attention"] = attention
-        out["needs_sarge"] = [n for n in (data.get("needs_sarge") or [])
-                              if n.get("type") in (None, "ask") and not n.get("answered_at")][:10]
+        out["needs_sarge"] = _open_needs_sarge(data.get("needs_sarge"))[:10]
         out["item_count"] = len(items)
+        tri = data.get("triage")
+        if isinstance(tri, dict):
+            put("triage", _pick(tri, ("flags",)) or None)
         pd = data.get("pushdeploy")
         if isinstance(pd, dict):
             put("pushdeploy", _pick(pd, ("enabled", "last_run", "last_result", "blocked_since", "repos", "flags")))
@@ -1353,7 +1387,7 @@ def slice_workboard(data: dict[str, Any], view: str, params: dict[str, str] | No
                 out["freetier"] = {"summary": ft["summary"]}
     elif view == "pipeline":
         stage = params.get("stage") or ""
-        if stage and not _STAGE_PARAM.match(stage):
+        if stage and not _STAGE_PARAM.fullmatch(stage):
             raise ViewError("bad stage")
         try:
             limit = int(params.get("limit") or PIPELINE_DEFAULT_LIMIT)

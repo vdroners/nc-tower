@@ -92,7 +92,8 @@ class WorkboardViewsHttpTests(unittest.TestCase):
 
     def test_invalid_query_is_400_even_when_empty_or_unknown(self):
         for q in ("?view=summary&junk=1", "?view=summary&stage=", "?view=pipeline&limit=",
-                  "?view=pipeline&limit=9999", "?view=", "?stage=failed", "?view=pipeline&view=summary"):
+                  "?view=pipeline&limit=9999", "?view=", "?stage=failed", "?view=pipeline&view=summary",
+                  "?view=pipeline&stage=gate%0A", "?view=summary&view=summary"):
             try:
                 status, _, _ = self._get(q)
             except urllib.error.HTTPError as exc:

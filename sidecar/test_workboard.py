@@ -1409,7 +1409,7 @@ if __name__ == "__main__":
 # ---------------------------------------------------------------------------
 
 from workboard import (  # noqa: E402
-    SUMMARY_MAX_BYTES, VIEWS, load_workboard_view, slice_workboard,
+    SUMMARY_MAX_BYTES, VIEWS, ViewError, load_workboard_view, slice_workboard, validate_view_params,
 )
 
 
@@ -1724,3 +1724,43 @@ class TestWorkboardFixR1(unittest.TestCase):
             code, _, _ = load_workboard_view(missing, view, params)
             self.assertEqual(code, 400, (view, params))
         self.assertEqual(load_workboard_view(missing, "pipeline", {"limit": "500"})[0], 200)
+
+
+class TestWorkboardFixR2(unittest.TestCase):
+    def _board(self):
+        d = sanitize_workboard(_d5_board())
+        d["items"] = [{"id": "a", "stage": "gate"}]
+        return d
+
+    def test_summary_carries_triage_flags_without_failed_job(self):
+        d = self._board()
+        d["triage"] = {"flags": [{"kind": "stop", "id": "stop-x", "since": "2026-12-03T09:00:00Z", "reason": "r"}],
+                       "digest": [{"job": "j"}]}
+        out = slice_workboard(d, "summary")
+        self.assertEqual(out["attention"], [])
+        self.assertEqual(out["triage"]["flags"][0]["id"], "stop-x")
+        self.assertNotIn("digest", out["triage"])
+
+    def test_summary_resolves_answers_withdrawals_before_cap(self):
+        d = self._board()
+        rows = []
+        for n in range(12):  # 12 answered asks, each with its own answer event
+            rows.append({"id": f"old-{n}", "question": "q", "type": "ask"})
+            rows.append({"id": f"old-{n}", "type": "answer", "answer": "yes"})
+        rows.append({"id": "gone", "question": "q", "type": "ask"})
+        rows.append({"id": "gone", "type": "withdraw"})
+        rows.append({"id": "fu-queue-stopped", "text": "FU queue stopped", "severity": "warn"})
+        rows.append({"id": "alert-1", "text": "disk", "severity": "warn"})
+        rows.append({"id": "live", "question": "q", "type": "ask"})
+        rows.append({"id": "live", "question": "q", "type": "ask"})  # duplicate id
+        d["needs_sarge"] = rows
+        out = slice_workboard(d, "summary")
+        self.assertEqual([n["id"] for n in out["needs_sarge"]], ["alert-1", "live"])
+
+    def test_stage_rejects_trailing_newline(self):
+        for params in ({"stage": "gate\n"}, {"stage": "gate\n\n"}):
+            with self.assertRaises(ViewError):
+                validate_view_params("pipeline", params)
+            with self.assertRaises(ViewError):
+                slice_workboard(self._board(), "pipeline", params)
+        validate_view_params("pipeline", {"stage": "gate"})

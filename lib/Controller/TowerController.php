@@ -370,13 +370,15 @@ class TowerController extends Controller {
 			}
 			$params[$key] = $value;
 		}
-		$query = self::workboardQuery($params);
+		// getParams() collapses repeated keys; check multiplicity on the raw query.
+		$query = self::workboardRepeatedKey((string) ($_SERVER['QUERY_STRING'] ?? ''))
+			? null : self::workboardQuery($params);
 		if ($query === null) {
 			return new DataResponse(['ok' => false, 'error' => 'bad_view'], 400);
 		}
 		$headers = [];
 		$inm = $this->request->getHeader('If-None-Match');
-		if (is_string($inm) && $inm !== '' && preg_match('/^[\x20-\x7e]{1,200}$/', $inm) === 1) {
+		if (is_string($inm) && $inm !== '' && preg_match('/^[\x20-\x7e]{1,200}$/D', $inm) === 1) {
 			$headers[] = 'If-None-Match: ' . $inm;
 		}
 		return $this->getJson('/ops/workboard' . $query, 15, $headers);
@@ -384,6 +386,31 @@ class TowerController extends Controller {
 
 	public const WORKBOARD_VIEWS = ['summary', 'pipeline', 'freeroute', 'queue', 'ship', 'digest', 'accounts'];
 	public const WORKBOARD_QUERY_KEYS = ['view', 'stage', 'limit', 'cursor'];
+
+	/**
+	 * True when the raw query string repeats a parameter name (view=a&view=b,
+	 * view[]=a&view=b). PHP's parsed map keeps only the last value, so the
+	 * check has to run on the raw string before normalization.
+	 */
+	public static function workboardRepeatedKey(string $rawQuery): bool {
+		$seen = [];
+		foreach (explode('&', $rawQuery) as $pair) {
+			if ($pair === '') {
+				continue;
+			}
+			$name = urldecode(explode('=', $pair, 2)[0]);
+			$bracket = strpos($name, '[');
+			if ($bracket !== false) {
+				$name = substr($name, 0, $bracket);
+			}
+			$name = str_replace(['.', ' '], '_', $name);
+			if (isset($seen[$name])) {
+				return true;
+			}
+			$seen[$name] = true;
+		}
+		return false;
+	}
 
 	/**
 	 * Whitelist the Work page query. Returns '' (no query: full schema-1
@@ -411,7 +438,7 @@ class TowerController extends Controller {
 			return count($params) === 1 ? '?view=' . $view : null;
 		}
 		if (array_key_exists('stage', $params)) {
-			if (!is_string($params['stage']) || preg_match('/^[a-z0-9_.-]{1,40}$/', $params['stage']) !== 1) {
+			if (!is_string($params['stage']) || preg_match('/^[a-z0-9_.-]{1,40}$/D', $params['stage']) !== 1) {
 				return null;
 			}
 			$out['stage'] = $params['stage'];
@@ -423,7 +450,7 @@ class TowerController extends Controller {
 					return null;
 				}
 				$v = (string) $v;
-				if (preg_match('/^[0-9]{1,7}$/', $v) !== 1 || (int) $v < $min || (int) $v > $max) {
+				if (preg_match('/^[0-9]{1,7}$/D', $v) !== 1 || (int) $v < $min || (int) $v > $max) {
 					return null;
 				}
 				$out[$key] = (string) (int) $v;

@@ -63,6 +63,18 @@ namespace {
 	check('pipeline non-numeric limit refused',
 		TowerController::workboardQuery(['view' => 'pipeline', 'limit' => '5x']) === null);
 
+	check('stage with trailing newline refused',
+		TowerController::workboardQuery(['view' => 'pipeline', 'stage' => "gate\n"]) === null);
+	check('limit with trailing newline refused',
+		TowerController::workboardQuery(['view' => 'pipeline', 'limit' => "5\n"]) === null);
+	check('repeated view key detected on the raw query',
+		TowerController::workboardRepeatedKey('view=pipeline&view=summary') === true);
+	check('repeated key via array syntax detected', TowerController::workboardRepeatedKey('view[]=a&view=b') === true);
+	check('repeated encoded key detected', TowerController::workboardRepeatedKey('view=a&vi%65w=b') === true);
+	check('distinct keys are not repeats',
+		TowerController::workboardRepeatedKey('view=pipeline&stage=gate&limit=5') === false);
+	check('empty raw query is not a repeat', TowerController::workboardRepeatedKey('') === false);
+
 	$src = (string) file_get_contents(__DIR__ . '/../../lib/Controller/TowerController.php');
 	check('source: If-None-Match is passed to the sidecar',
 		strpos($src, "getHeader('If-None-Match')") !== false && strpos($src, "'If-None-Match: '") !== false);
