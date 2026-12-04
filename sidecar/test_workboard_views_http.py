@@ -85,9 +85,19 @@ class WorkboardViewsHttpTests(unittest.TestCase):
         status, body, h2 = self._get("?view=summary", inm=etag)
         self.assertEqual(status, 304)
         self.assertEqual(body, b"")
+        self.assertIsNone(h2.get("Content-Length"))
         self.assertEqual(h2["ETag"], etag)
         status, _, _ = self._get("?view=freeroute", inm=etag)
         self.assertEqual(status, 200)
+
+    def test_invalid_query_is_400_even_when_empty_or_unknown(self):
+        for q in ("?view=summary&junk=1", "?view=summary&stage=", "?view=pipeline&limit=",
+                  "?view=pipeline&limit=9999", "?view=", "?stage=failed", "?view=pipeline&view=summary"):
+            try:
+                status, _, _ = self._get(q)
+            except urllib.error.HTTPError as exc:
+                status = exc.code
+            self.assertEqual(status, 400, q)
 
     def test_token_still_required(self):
         req = urllib.request.Request(f"http://127.0.0.1:{self.port}/ops/workboard?view=summary")

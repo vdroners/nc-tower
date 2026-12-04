@@ -361,12 +361,14 @@ class TowerController extends Controller {
 
 	#[NoCSRFRequired]
 	public function workboard(): DataResponse {
+		// Every incoming param goes to the whitelist so an unknown key is a 400,
+		// not silently dropped. Only framework-internal keys are exempt.
 		$params = [];
-		foreach (self::WORKBOARD_QUERY_KEYS as $key) {
-			$value = $this->request->getParam($key, null);
-			if ($value !== null) {
-				$params[$key] = $value;
+		foreach ($this->request->getParams() as $key => $value) {
+			if ($key === '_route' || $key === 'requesttoken') {
+				continue;
 			}
+			$params[$key] = $value;
 		}
 		$query = self::workboardQuery($params);
 		if ($query === null) {

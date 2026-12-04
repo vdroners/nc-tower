@@ -2696,7 +2696,6 @@ class Handler(BaseHTTPRequestHandler):
             for name, value in (headers or {}).items():
                 self.send_header(name, value)
             self.send_header("Cache-Control", "no-store")
-            self.send_header("Content-Length", "0")
             self.end_headers()
             return
         body = json.dumps(payload, default=str, separators=(",", ":")).encode("utf-8")
@@ -2863,10 +2862,14 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/ops/inbox-summary":
                 self._send(200, ops_inbox_summary())
             elif path == "/ops/workboard":
+                wb_query = parse_qs(parsed.query, keep_blank_values=True)
+                if any(len(v) != 1 for v in wb_query.values()):
+                    self._send(400, {"ok": False, "error": "bad_view", "reason": "repeated parameter"})
+                    return
                 code, payload, extra = load_workboard_view(
                     OPS_ROOT / "state" / "workboard.json",
-                    (query.get("view") or [None])[0],
-                    {k: v[0] for k, v in query.items() if k != "view" and v},
+                    (wb_query.get("view") or [None])[0],
+                    {k: v[0] for k, v in wb_query.items() if k != "view"},
                     self.headers.get("If-None-Match"),
                 )
                 self._send(code, payload, extra)

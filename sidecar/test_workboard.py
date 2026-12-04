@@ -1436,21 +1436,25 @@ def _d5_board():
              "concurrency": {"used": 1, "max": 1}, "usage": {"pct": None, "jobs": 4}},
             {"id": "cursor", "state": "bogus-state", "overage": {"state": "sideways"}},
         ],
-        "pipeline": {"counts": {"by_status": {"queued": 3}, "by_builder": {"cc": 2}},
-                     "chains": [{"id": "c1", "kind": "build", "builder": "cc", "next": "review", "zz": 1}],
-                     "verdicts": [{"item": "wp-d5", "verdict": "PASS", "builder_family": "claude", "superseded": False}],
+        "pipeline": {"counts": {"total": 5, "by_status": {"queued": 3}, "by_builder": {"cc": 2}},
+                     "in_flight": [{"id": "c1", "kind": "build", "builder": "cc", "next": "review", "zz": 1}],
+                     "items": [{"id": "wp-d5", "status": "merged", "verdict": "PASS", "builder_family": "claude",
+                                "reviewer_family": "openai", "step": 2, "superseded": False,
+                                "ended_at": "2026-12-03T16:00:00Z", "zz": 1}],
                      "zz": 1},
         "triage": {"flags": [{"id": "STOP-x", "kind": "stop", "reason": "why", "zz": 1}],
-                   "digest": [{"t": "2026-12-03T16:30:00Z", "level": "OK", "line": "merged 3"}]},
+                   "digest": [{"ts": "2026-12-03T16:30:00Z", "job": "j1", "tool": "t", "status": "ok", "level": "OK",
+                              "reason": "merged 3", "next": "n", "zz": 1}]},
         "pushdeploy": {"enabled": True, "last_run": 1764781200.5, "last_result": "ok",
-                       "repos": [{"name": "gcs", "ahead": 0, "zz": 1}], "flags": [], "secret": "no"},
+                       "last_run_age_s": 12.5, "repos": {"gcs": {"ahead": 0, "zz": 1}}, "flags": {"STOP-x": 1764781200.0},
+                       "blocked_since": {"gcs": 1764781000.0}, "secret": "no"},
         "freetier": {
             "generated_at": "2026-12-03T17:00:00Z", "or_remaining": 40, "or_limit": 50, "paused": False,
             "digest": {"at": "2026-12-03T16:30:00Z", "line": "digest line"},
             "lanes": [{"id": f"lane-{n}", "model": "m", "status": "idle"} for n in range(80)],
             "tiers": [{"lane": "a", "rank": 1, "rate": 0.9, "passes": 9, "jobs": 10, "model": "m", "enabled": True, "zz": 1}],
             "cascade": [{"t": 1764781200.0, "event": "e", "action": "handoff", "lane": "a", "reason": "429", "zz": 1}],
-            "timeouts": [{"lane": "b", "until": 1764790000.0, "probe_pending": True, "consec_fail": 2, "last_kind": "real", "zz": 1}],
+            "timeouts": [{"lane": "b", "until": 1764790000.0, "remaining_s": 90, "disabled": False, "probe_pending": True, "consec_fail": 2, "last_kind": "real", "zz": 1}],
             "testing": [{"lane": "c", "model": "m2", "state": "probation", "jobs_done": 8, "jobs_target": 10,
                          "passes": 8, "fails": 0, "distance": {"to_ranked": 2, "to_timeout": 2, "to_disabled": None, "zz": 1},
                          "probe_pending": False, "probe_job": None, "timeout_until": None,
@@ -1464,7 +1468,7 @@ def _d5_board():
                            {"from": "a", "to": "b", "action": "handoff", "reason": "429", "t": 1764781200.0, "zz": 1},
                            {"from": "b", "to": "c", "action": "wait", "reason": "reset", "t": "2026-12-03T16:00:00Z"},
                            {"from": "c", "to": "d", "action": "teleport", "reason": "bad", "t": None}]}], "zz": 1},
-            "resets": [{"provider": "openrouter", "model": "m", "kind": "daily", "until": 1764790000.0, "source": "cache", "zz": 1}],
+            "resets": [{"provider": "openrouter", "model": "m", "kind": "daily", "until": 1764790000.0, "remaining_s": 77, "source": "cache", "zz": 1}],
             "queue": {"counts": {"queued": 3, "running": 1, "bad": "x"}, "next": [{"id": "j1", "state": "queued", "reason": "wait", "body": "NO"}], "zz": 1},
             "catalog": {"age_s": 5, "new": ["m"]},
         },
@@ -1493,9 +1497,9 @@ class TestWorkboardD5Sanitizers(unittest.TestCase):
         self.assertNotIn("zz", ft["queue"])
         self.assertNotIn("body", ft["queue"]["next"][0])
         self.assertNotIn("zz", self.d["pipeline"])
-        self.assertNotIn("zz", self.d["pipeline"]["chains"][0])
+        self.assertNotIn("zz", self.d["pipeline"]["in_flight"][0])
         self.assertNotIn("zz", self.d["triage"]["flags"][0])
-        self.assertNotIn("zz", self.d["pushdeploy"]["repos"][0])
+        self.assertNotIn("zz", self.d["pushdeploy"]["repos"]["gcs"])
         self.assertNotIn("secret", self.d["pushdeploy"])
         self.assertNotIn("evil", self.d["accounts"][0])
         self.assertNotIn("x", self.d["accounts"][0]["overage"])
@@ -1516,12 +1520,31 @@ class TestWorkboardD5Sanitizers(unittest.TestCase):
         self.assertEqual(ft["ladder"]["jobs"][0]["handoffs"][0]["reason"], "429")
         self.assertEqual(ft["queue"]["counts"], {"queued": 3, "running": 1})
         self.assertEqual(ft["resets"][0]["kind"], "daily")
-        self.assertEqual(self.d["pipeline"]["chains"][0]["next"], "review")
+        self.assertEqual(self.d["pipeline"]["in_flight"][0]["next"], "review")
         self.assertEqual(self.d["pushdeploy"]["last_run"], 1764781200.5)
         self.assertEqual(self.d["accounts"][0]["cost"]["estimate_label"], "estimate")
         self.assertIsNone(self.d["accounts"][0]["cost"]["estimate_usd"])
         self.assertEqual(self.d["accounts"][0]["overage"]["state"], "never")
         self.assertIs(self.d["items"][0]["superseded"], True)
+
+    def test_collector_shaped_blocks_keep_emitted_fields(self):
+        d = self.d
+        self.assertEqual(d["pipeline"]["counts"]["total"], 5)
+        self.assertEqual(d["pipeline"]["items"][0]["reviewer_family"], "openai")
+        self.assertEqual(d["pipeline"]["items"][0]["step"], 2)
+        self.assertEqual(d["triage"]["digest"][0]["reason"], "merged 3")
+        self.assertEqual(d["triage"]["digest"][0]["job"], "j1")
+        pd = d["pushdeploy"]
+        self.assertEqual(pd["repos"], {"gcs": {"ahead": 0}})
+        self.assertEqual(pd["flags"], {"STOP-x": 1764781200.0})
+        self.assertEqual(pd["blocked_since"], {"gcs": 1764781000.0})
+        self.assertEqual(pd["last_run_age_s"], 12.5)
+        ft = d["freetier"]
+        self.assertEqual((ft["timeouts"][0]["remaining_s"], ft["timeouts"][0]["disabled"]), (90, False))
+        self.assertEqual(ft["resets"][0]["remaining_s"], 77)
+        for st in ("green", "amber", "red", "stale"):
+            out = sanitize_workboard({"schema": 1, "accounts": [{"id": "a", "state": st}]})
+            self.assertEqual(out["accounts"][0]["state"], st)
 
     def test_bad_enum_values_are_dropped(self):
         ft = self.d["freetier"]
@@ -1673,3 +1696,31 @@ class TestWorkboardD5Views(unittest.TestCase):
 
 
 from datetime import datetime, timezone  # noqa: E402
+
+
+class TestWorkboardFixR1(unittest.TestCase):
+    def _board(self):
+        d = sanitize_workboard(_d5_board())
+        d["items"] = [{"id": "a", "stage": "gate"}, {"id": "b", "stage": "merge_test"},
+                      {"id": "c", "stage": "verifying"}, {"id": "d", "stage": "merged"}]
+        d["queues"] = [{"id": "fu", "paused": False}, {"id": "queue"}, {"id": "fu-queue"}, {"id": "main"}]
+        return d
+
+    def test_summary_running_includes_active_job_stages(self):
+        out = slice_workboard(self._board(), "summary")
+        self.assertEqual([i["id"] for i in out["running"]], ["a", "b", "c"])
+
+    def test_queue_view_ignores_retired_fu_rows(self):
+        out = slice_workboard(self._board(), "queue")
+        self.assertEqual([q["id"] for q in out["queues"]], ["main"])
+        self.assertEqual(out["pipeline"]["in_flight"][0]["id"], "c1")
+
+    def test_query_validated_without_a_board(self):
+        missing = "/nonexistent/workboard.json"
+        bad = [("summary", {"stage": "x"}), ("summary", {"junk": "1"}), ("pipeline", {"stage": ""}),
+               ("pipeline", {"limit": "501"}), ("pipeline", {"limit": ""}), ("pipeline", {"cursor": "-1"}),
+               ("pipeline", {"nope": "1"}), ("", {}), (None, {"stage": "x"})]
+        for view, params in bad:
+            code, _, _ = load_workboard_view(missing, view, params)
+            self.assertEqual(code, 400, (view, params))
+        self.assertEqual(load_workboard_view(missing, "pipeline", {"limit": "500"})[0], 200)

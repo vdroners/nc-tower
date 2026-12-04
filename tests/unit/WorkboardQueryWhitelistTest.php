@@ -68,6 +68,9 @@ namespace {
 		strpos($src, "getHeader('If-None-Match')") !== false && strpos($src, "'If-None-Match: '") !== false);
 	check('source: ETag comes back and 304 is handled',
 		strpos($src, "addHeader('ETag'") !== false && strpos($src, '$code === 304') !== false);
+	check('source: every incoming param reaches the whitelist (unknown key is a 400)',
+		strpos($src, 'getParams()') !== false && strpos($src, 'WORKBOARD_QUERY_KEYS as $key') === false);
+	check('empty stage refused', TowerController::workboardQuery(['view' => 'pipeline', 'stage' => '']) === null);
 	check('source: no optional service param seam (trap 70)',
 		strpos($src, '?TowerController $') === false);
 
