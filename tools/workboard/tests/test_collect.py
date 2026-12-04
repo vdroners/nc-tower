@@ -74,7 +74,7 @@ class CollectorTest(unittest.TestCase):
         self.assertEqual(board["schema"], 1)
         self.assertEqual(set(board), {"schema", "generated_at", "collector", "claude", "slots",
                                       "queues", "pools", "items", "providers", "needs_sarge", "ledger",
-                                      "freetier", "accounts"})
+                                      "freetier", "accounts", "pushdeploy"})
         self.assertEqual(board["freetier"]["lanes"], [])
         demo = next(item for item in board["items"] if item["id"] == "demo")
         self.assertEqual(demo["stage"], "failed")
