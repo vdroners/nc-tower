@@ -1831,6 +1831,36 @@ class TestWorkboardFixR3(unittest.TestCase):
             *({"id": f"job-{n}", "status": "queued"} for n in range(97)),
         ])
 
+    def test_summary_next_includes_jobadvance_when_free_route_fills_the_cap(self):
+        data = sanitize_workboard({
+            "freetier": {"queue": {"next": [
+                {"id": f"free-{n}", "state": "queued", "reason": "waiting on lane"} for n in range(5)
+            ]}},
+            "items": [{"id": "board-queued", "stage": "queued"}],
+            "pipeline": {"items": [
+                {"id": "jobadvance-paid", "status": "paid_wait", "builder": "codex"},
+                {"id": "jobadvance-running", "status": "launched"},
+                {"id": "jobadvance-held", "status": "held"},
+            ]},
+        })
+
+        rows = slice_workboard(data, "summary")["next"]
+        self.assertEqual([row["id"] for row in rows], [
+            "free-0", "jobadvance-paid", "board-queued", "free-1", "jobadvance-held",
+        ])
+        self.assertEqual(rows[0]["reason"], "waiting on lane")
+        self.assertEqual(rows[1], {"id": "jobadvance-paid", "stage": "paid_wait", "builder": "codex"})
+
+    def test_queue_includes_jobadvance_paid_wait(self):
+        data = sanitize_workboard({"pipeline": {"items": [
+            {"id": "jobadvance-paid", "status": "paid_wait", "builder": "codex"},
+            {"id": "jobadvance-running", "status": "launched"},
+        ]}})
+
+        self.assertEqual(slice_workboard(data, "queue")["pipeline"]["items"], [
+            {"id": "jobadvance-paid", "status": "paid_wait", "builder": "codex"},
+        ])
+
     def test_summary_checks_needs_sarge_eligibility_before_dedup_and_cap(self):
         data = sanitize_workboard({"needs_sarge": [
             *({"id": f"blank-{n}"} for n in range(10)),

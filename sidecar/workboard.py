@@ -8,6 +8,7 @@ import json
 import re
 import time
 from datetime import datetime, timezone
+from itertools import islice, zip_longest
 from pathlib import Path
 from typing import Any
 
@@ -1278,7 +1279,7 @@ PIPELINE_MAX_LIMIT = 500
 SUMMARY_MAX_BYTES = 60 * 1024
 _RUNNING_STAGES = frozenset({"building", "reviewing", "gating", "merging", "running", "fixing", "testing",
                               "gate", "merge_test", "verifying"})
-_WAITING_STAGES = frozenset({"queued", "pending", "waiting", "held"})
+_WAITING_STAGES = frozenset({"queued", "pending", "waiting", "held", "paid_wait"})
 _PROBLEM_STAGE_SET = frozenset({"failed", "fix_needed", "stalled", "orphaned"})
 _ITEM_SLIM_DROP = ("attempts", "checklist")
 _RETIRED_QUEUE_IDS = frozenset({"fu", "queue", "fu-queue"})
@@ -1403,8 +1404,15 @@ def slice_workboard(data: dict[str, Any], view: str, params: dict[str, str] | No
                 out["today"] = digest
             if isinstance(ft.get("summary"), dict):
                 out["freetier"] = {"summary": ft["summary"]}
+        pipe = data.get("pipeline")
+        jobadvance = [
+            dict(_pick(i, ("id", "builder")), stage=i["status"])
+            for i in pipe.get("items", []) if i.get("status") in _WAITING_STAGES
+        ] if isinstance(pipe, dict) else []
         waiting = [_slim_item(i) for i in items if i.get("stage") in _WAITING_STAGES]
-        out["next"] = (free_next + waiting)[:5]
+        next_rows = (row for group in zip_longest(free_next, jobadvance, waiting)
+                     for row in group if row is not None)
+        out["next"] = list(islice(next_rows, 5))
     elif view == "pipeline":
         stage = params.get("stage") or ""
         if stage and not _STAGE_PARAM.fullmatch(stage):
