@@ -10,6 +10,15 @@
 			<NcNoteCard v-if="error" type="error">{{ error }}</NcNoteCard>
 			<NcLoadingIcon v-else-if="loading" :size="32" />
 			<template v-else>
+				<WorkStatusBar :verdict="verdict" :phone="phone" />
+				<NeedsYou :rows="needsYou"
+					:phone="phone"
+					:is-pending="isPending"
+					:outcomes-for="outcomesFor"
+					@answer="openAnswer"
+					@open-detail="openDetail" />
+				<FreeRouteStrip :board="sourceBoard" :phone="phone" @open-free="openFreeRoute" />
+
 				<WorkHeader :phone="phone" :header="header" :free-panel="freePanel" />
 
 				<WorkUsagePanel :board="sourceBoard" :phone="phone" :stale="header.stale" />
@@ -214,10 +223,14 @@ import SeverityDot from '../components/SeverityDot.vue'
 import StatusBanner from '../components/StatusBanner.vue'
 import FreeLanesPanel from '../components/work/FreeLanesPanel.vue'
 import WorkControlDialog from '../components/WorkControlDialog.vue'
+import FreeRouteStrip from '../components/work/FreeRouteStrip.vue'
+import NeedsYou from '../components/work/NeedsYou.vue'
 import WorkShell from '../components/work/WorkShell.vue'
 import WorkHeader from '../components/work/WorkHeader.vue'
+import WorkStatusBar from '../components/work/WorkStatusBar.vue'
 import WorkUsagePanel from '../components/WorkUsagePanel.vue'
 import Poller from '../services/poll.js'
+import { needsYouRows, verdictFor } from '../services/workNeeds.js'
 import { buildFreePanel } from '../services/workFree.js'
 import { money } from '../services/workUsage.js'
 import {
@@ -310,7 +323,10 @@ export default {
 		SeverityDot,
 		StatusBanner,
 		WorkControlDialog,
+		FreeRouteStrip,
+		NeedsYou,
 		WorkHeader,
+		WorkStatusBar,
 		WorkShell,
 		WorkUsagePanel,
 	},
@@ -351,6 +367,12 @@ export default {
 		},
 		sections() {
 			return buildSections(this.board, Date.now())
+		},
+		needsYou() {
+			return needsYouRows(this.board, Date.now())
+		},
+		verdict() {
+			return verdictFor(this.needsYou)
 		},
 		sourceBoard() {
 			const board = this.board
@@ -480,12 +502,14 @@ export default {
 				this.fetchedAt = Date.now()
 				this.error = ''
 				this.$emit('problem-count', headerInfo(body, Date.now()).problemCount)
+				this.$emit('needs-sarge-count', this.sections.needsSarge.length)
 			} catch (err) {
 				if (this._isDestroyed) {
 					return
 				}
 				this.error = err && err.message ? err.message : 'Could not load the work board'
 				this.$emit('problem-count', 0)
+				this.$emit('needs-sarge-count', null)
 			} finally {
 				if (!this._isDestroyed) {
 					this.loading = false
@@ -896,6 +920,26 @@ export default {
 				order: newIds,
 				bucket: 'queue',
 			})
+		},
+		/**
+		 * Detail / Free route is owned by the WP-U0 switch (`?view=&tab=`).
+		 * Until that shell lands this sets the URL and tells the parent.
+		 */
+		openFreeRoute() {
+			this.goTo('detail', 'free')
+		},
+		/**
+		 * Read-only rows (STOP, pushdeploy, alerts) go to Detail, Ship tab.
+		 */
+		openDetail(row) {
+			this.goTo('detail', row && (row.kind === 'stop' || row.kind === 'pushdeploy') ? 'ship' : 'pipeline')
+		},
+		goTo(view, tab) {
+			const params = new URLSearchParams(window.location.search)
+			params.set('view', view)
+			params.set('tab', tab)
+			window.history.pushState(null, '', `${window.location.pathname}?${params.toString()}`)
+			this.$emit('navigate', { view, tab })
 		},
 		/**
 		 * @param {object} ask

@@ -816,6 +816,7 @@ import { listAppUpdates } from '../services/appstoreOcs.js'
 import { partitionItems, loadSnoozes } from '../services/attentionSnooze.js'
 import fmt from '../services/format.js'
 import { assess, worst } from '../services/health.js'
+import { critCountOfItems } from '../services/opsAttention.js'
 import { runJob } from '../services/jobs.js'
 import Poller from '../services/poll.js'
 
@@ -1416,6 +1417,11 @@ export default {
 		},
 	},
 	watch: {
+		// App chrome shows the Ops CRIT badge; on this page it reads this verdict
+		// instead of polling the same feeds a second time.
+		verdict(value) {
+			this.$emit('ops-crit-count', critCountOfItems(value.items))
+		},
 		showProbes() {
 			this.refresh('events')
 		},
