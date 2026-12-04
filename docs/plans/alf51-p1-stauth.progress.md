@@ -86,7 +86,7 @@ Known traps: 16 (missing or invalid pins refuse with a visible error), 21 (run r
 - Configuration wiring: `README.md`, `sidecar/.env.example`, `sidecar/docker-compose.yml` use `NC_TOWER_COMPOSE_FILES`. `sidecar/docker-compose.lab.yml` passes `NC_TOWER_COMPOSE_FILES` through from the environment; the old directory list is removed and operators must pin exact files (empty means fail-closed). `src/views/Ops.vue` stack summary no longer says "pinned dirs".
 - Tests from `sidecar/` with `TMPDIR=/media/4TB/tmp PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider`: `test_stack_auth.py` + `test_ops_jobs.py` 15 passed; full sidecar suite 183 passed. One run showed a transient `test_parity.py` disk statvfs mismatch (live filesystem usage drift); it passed on re-run.
 - The host `fasttest --full` targets GCS and Fleet Ops and creates Docker containers; not run. Live deployment not exercised.
-- Gitleaks on `main..HEAD`: see the final commit message / gate record.
+- Gitleaks v8.21.2 (docker) on `main..HEAD`, including the merge commit: 6 commits scanned, no leaks found. Worktree clean after the final commit.
 - Both sidecar launch manifests pass the sidecar environment through. Deployment must supply explicit pins and mounts.
 
 ## Compose write paths
