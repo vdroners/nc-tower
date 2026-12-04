@@ -40,6 +40,17 @@ Plan: `docs/plans/work-page-redesign.md` r3, section 7.2 WP-U5.
 - [x] Cascade event list as readable log; auto-merge feed; catalog line; OR quota chip.
 - [x] No classic fallback, no controls removed or hidden (read-only tab; nothing existed to remove).
 
+## Size note
+
+Brief guidance is "about 6 files / about 500 lines excluding tests". This
+slice is 5 files; non-test source is 988 raw lines (~786 excluding comments
+and blank lines), over the guidance. The fix-round mandate requires every
+acceptance item in this single round, so scope was not cut; the overage is
+mostly the defensive optionality layer (each of six optional sub-blocks has
+its own skip/absence path) and JSDoc. If Alfred prefers, the cascade log,
+auto-merge feed, and resets strip can split into a WP-U5c before merge
+without touching the U5b ladder slot contract.
+
 ## Commit
 
 - `git add src/services/workFreeRoute.js src/components/work/FreeRouteTab.vue src/components/work/TestingProgress.vue src/__tests__/freeRouteFixtures.js src/__tests__/freeRouteTab.spec.js docs/plans/wp-u5.progress.md` then one commit on `claw/ft-wp-u5-glm53-a6` with the trailer
