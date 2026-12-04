@@ -28,6 +28,7 @@ for entry in (str(HERE), str(ROOT)):
     if entry not in sys.path:
         sys.path.insert(0, entry)
 
+import accounts
 import cost_rollup
 import donelog
 import eta
@@ -1441,6 +1442,29 @@ def _provider_summaries(config, cache, now, records, done_records, claude, pools
     return rows
 
 
+def _running_accounts(slots, claw_jobs):
+    """Live lock counts per account id (p1, p2, codex, cursor, supergrok, free)."""
+    counts = {}
+    free_jobs = set(claw_jobs)
+    for slot in slots:
+        if not slot.get("alive"):
+            continue
+        builder = _builder_id(slot.get("builder"))
+        if slot.get("job") in free_jobs or builder == "openclaw":
+            key = "free"
+        elif builder == "cc":
+            raw = str(slot.get("profile") or "")
+            key = "p" + raw[-1] if raw[-1:] in ("1", "2") else None
+        else:
+            key = {"grok": "supergrok", "grokbot": "supergrok", "codex": "codex",
+                   "cursor": "cursor"}.get(builder)
+        if key:
+            counts[key] = counts.get(key, 0) + 1
+            free_jobs.discard(slot.get("job"))
+    counts["free"] = counts.get("free", 0) + len(free_jobs)
+    return counts
+
+
 def _file_stamp(path):
     try:
         return _iso(path.stat().st_mtime)
@@ -2019,7 +2043,18 @@ def collect_board(config=None, now=None):
     _attach_pipeline(board, config, cache, now)
     _attach_pushdeploy(board, config, now)
     cache.save()
-    return sanitize_workboard(board)
+    cleaned = sanitize_workboard(board)
+    # WP-D5 adds the sidecar sanitizer; until then sanitize_workboard drops
+    # unknown keys (WT-1), so the block is attached after it. It carries only
+    # fixed labels, numbers and ISO times (no free text).
+    try:
+        cleaned["accounts"] = accounts.build_accounts(
+            now, claude=claude, providers=providers, pools=pools, items=cleaned.get("items", items),
+            running=_running_accounts(slots, claw_jobs),
+            approvals_dir=config.jobs_dir / "approvals")
+    except Exception as exc:
+        print("workboard-collect: accounts skipped (%s)" % type(exc).__name__, file=sys.stderr)
+    return cleaned
 
 
 def write_board(board, path):
