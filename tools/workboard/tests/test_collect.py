@@ -265,7 +265,9 @@ class CollectorTest(unittest.TestCase):
         rows = {row["id"]: row for row in board["needs_sarge"]}
         self.assertEqual(set(rows), {"grok-paid-wait", "claude-p1-hold", "claude-p1-weekly",
                                      "claude-p1-five-hour", "orphaned-slot-2", "ftq-daemon-dead",
-                                     "fu-queue-stopped", "operator-ask"})
+                                     "operator-ask"})
+        # Sarge r2 ruling (WP-D2): the retired FU queue raises no item, even with .fu-queue.stop present.
+        self.assertNotIn("fu-queue-stopped", rows)
         self.assertEqual(rows["ftq-daemon-dead"]["since"], collect._iso(self.now - 100))
         self.assertEqual(rows["claude-p1-five-hour"]["since"], collect._iso(self.now - 10))
         self.assertEqual(rows["ftq-daemon-dead"]["severity"], "error")

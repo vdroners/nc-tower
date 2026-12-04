@@ -35,6 +35,7 @@ import ledger
 import locks
 import nowdoing
 import percent
+import pipeline
 import progress
 import provider_health
 import queuestate
@@ -1447,7 +1448,7 @@ def _file_stamp(path):
         return None
 
 
-def _needs_sarge(config, cache, claude, pools, slots, stopped_at, daemon):
+def _needs_sarge(config, cache, claude, pools, slots, daemon):
     rows = []
 
     def add(id_, severity, text, since):
@@ -1479,8 +1480,7 @@ def _needs_sarge(config, cache, claude, pools, slots, stopped_at, daemon):
 
     if daemon["pid_alive"] is False:
         add("ftq-daemon-dead", "error", "The free-tier queue daemon is down.", daemon["since"])
-    if stopped_at:
-        add("fu-queue-stopped", "warn", "The FU queue is stopped.", stopped_at)
+    # The retired FU queue no longer raises a Needs Sarge item (WP-D2, Sarge r2 ruling).
 
     for line in _tail_text(config.jobs_dir / "needs-sarge.jsonl", cache).splitlines()[-100:]:
         try:
@@ -1866,6 +1866,38 @@ def _attach_freetier(board, config, paths, cache, now, done_records, daemon):
         print("workboard-collect: freetier skipped (%s)" % type(exc).__name__, file=sys.stderr)
 
 
+def _pipeline_json(path, cache):
+    """Size-capped JSON read under its own cache namespace (queue.json is also read with the tail cap)."""
+    if _blocked(path):
+        return None
+
+    def load(target):
+        try:
+            with target.open("rb") as handle:
+                data = handle.read(pipeline.JSON_MAX_BYTES + 1)
+            if len(data) > pipeline.JSON_MAX_BYTES:
+                return None
+            value = json.loads(data.decode("utf-8", errors="replace"))
+            return value if isinstance(value, dict) else None
+        except (OSError, ValueError):
+            return None
+    return cache.get(Path(path), load, namespace="pipeline-json")
+
+
+def _attach_pipeline(board, config, cache, now):
+    """Add the optional pipeline/triage blocks; a failure leaves them absent (WT-2)."""
+    try:
+        block = pipeline.build_pipeline(config.jobs_dir, lambda path: _pipeline_json(path, cache), now)
+        if block is not None:
+            board["pipeline"] = block
+        triage = pipeline.build_triage(config.jobs_dir)
+        if triage is not None:
+            board["triage"] = triage
+    except Exception:  # a bad optional block must not drop the whole board
+        board.pop("pipeline", None)
+        board.pop("triage", None)
+
+
 def collect_board(config=None, now=None):
     config = config or Config.from_env()
     now = float(now if now is not None else datetime.now(timezone.utc).timestamp())
@@ -1962,14 +1994,14 @@ def collect_board(config=None, now=None):
     providers = _provider_summaries(config, cache, now, records, done_records, claude, pools)
     ft_paths = _freetier_paths(config)
     daemon = _freetier_daemon(ft_paths["daemon"], cache)
-    needs = _needs_sarge(config, cache, claude, pools, slots,
-                         stopped_at if queue_state["state"] == "paused" else None, daemon)
+    needs = _needs_sarge(config, cache, claude, pools, slots, daemon)
     board = {"schema": 1, "generated_at": _iso(now), "collector": VERSION,
              "claude": claude,
              "slots": locks.slot_summary(slots, claw_jobs, config.max_slots),
              "queues": queues, "pools": pools, "items": items, "providers": providers,
              "needs_sarge": needs, "ledger": ledger_summary}
     _attach_freetier(board, config, ft_paths, cache, now, done_records, daemon)
+    _attach_pipeline(board, config, cache, now)
     cache.save()
     return sanitize_workboard(board)
 

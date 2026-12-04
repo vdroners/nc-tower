@@ -792,6 +792,63 @@ def _sanitize_freetier(obj: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def _sanitize_str_fields(obj: dict[str, Any], keys: tuple[str, ...], limit: int = 200) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for key in keys:
+        if key in obj:
+            v = _sanitize_nullable_str(obj[key], key)
+            if v is not _DROP:
+                out[key] = v[:limit] if v is not None else None
+    return out
+
+
+def _sanitize_count_map(v: Any) -> dict[str, int]:
+    if not isinstance(v, dict):
+        return {}
+    return {str(k)[:40]: n for k, n in list(v.items())[:40] if _is_int(n)}
+
+
+def _sanitize_pipeline(obj: dict[str, Any]) -> dict[str, Any]:
+    """Allowlist for the optional WP-D2 pipeline block. Unknown keys are dropped."""
+    out: dict[str, Any] = {}
+    counts = obj.get("counts")
+    if isinstance(counts, dict):
+        out["counts"] = {"total": counts["total"] if _is_int(counts.get("total")) else 0,
+                         "by_status": _sanitize_count_map(counts.get("by_status")),
+                         "by_builder": _sanitize_count_map(counts.get("by_builder"))}
+    if isinstance(obj.get("in_flight"), list):
+        out["in_flight"] = [_sanitize_str_fields(r, ("id", "kind", "builder", "model", "next"), 80)
+                            for r in obj["in_flight"][:100] if isinstance(r, dict)]
+    if isinstance(obj.get("items"), list):
+        items = []
+        for r in obj["items"][:100]:
+            if not isinstance(r, dict):
+                continue
+            row = _sanitize_str_fields(r, ("id", "status", "type", "builder", "builder_family", "model",
+                                           "reviewer", "reviewer_family", "verdict", "verdict_at", "ended_at"), 80)
+            if isinstance(r.get("superseded"), bool):
+                row["superseded"] = r["superseded"]
+            if _is_int(r.get("step")):
+                row["step"] = r["step"]
+            elif isinstance(r.get("step"), str):
+                row["step"] = _sanitize_str(r["step"], "step")
+            items.append(row)
+        out["items"] = items
+    return out
+
+
+def _sanitize_triage(obj: dict[str, Any]) -> dict[str, Any]:
+    """Allowlist for the optional WP-D2 triage block (flags + digest rows)."""
+    out: dict[str, Any] = {}
+    if isinstance(obj.get("flags"), list):
+        out["flags"] = [_sanitize_str_fields(r, ("kind", "id", "since", "reason"))
+                        for r in obj["flags"][:50] if isinstance(r, dict)]
+    if isinstance(obj.get("digest"), list):
+        out["digest"] = [_sanitize_str_fields(r, ("ts", "job", "tool", "status", "level", "reason", "next"))
+                         for r in obj["digest"][:30] if isinstance(r, dict)]
+    return out
+
+
 def sanitize_workboard(raw: dict[str, Any]) -> dict[str, Any]:
     cleaned: dict[str, Any] = {}
 
@@ -846,6 +903,12 @@ def sanitize_workboard(raw: dict[str, Any]) -> dict[str, Any]:
     # freetier: optional obj. Schema stays 1. Unknown keys are dropped.
     if "freetier" in raw and isinstance(raw["freetier"], dict):
         cleaned["freetier"] = _sanitize_freetier(raw["freetier"])
+
+    # pipeline / triage: optional objs (WP-D2). Absent stays absent.
+    if "pipeline" in raw and isinstance(raw["pipeline"], dict):
+        cleaned["pipeline"] = _sanitize_pipeline(raw["pipeline"])
+    if "triage" in raw and isinstance(raw["triage"], dict):
+        cleaned["triage"] = _sanitize_triage(raw["triage"])
 
     return cleaned
 
