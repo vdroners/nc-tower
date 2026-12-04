@@ -3,10 +3,10 @@
 Scope: blockers and majors from `rev-wp-u2.r1.md` (merge up, trap 30 proof, progress hygiene).
 
 ## Done
-- [x] **Blocker — merge up:** Merged local `main` (`b2acae3`, includes WP-U1 Work shell) into `feat/wp-u2` (no rebase, no force-push, no `git reset --hard`). `git merge-base --is-ancestor main HEAD` → exit 0 after the merge commit.
-- [x] **Conflict:** One file, `src/views/Work.vue` (UI only; no safety, gateway, or seat logic). Resolution: kept WP-U1 `WorkShell`, `WorkStatusBar`, `NeedsYou`, `FreeRouteStrip`, `WorkUsagePanel`, and `needsYou` / `verdict`; kept WP-U2 `RunningNow` under the usage panel and `runningBoard` filter logic.
+- [x] **Blocker — merge up:** Merged local `main` into `feat/wp-u2` twice as `main` advanced during fix r1 (`b2acae3` with WP-U1, then `88dc835` with WP-D3); no rebase, no force-push, no `git reset --hard`. `git merge-base --is-ancestor main HEAD` → exit 0.
+- [x] **Conflict:** One file on the first merge only, `src/views/Work.vue` (UI only; no safety, gateway, or seat logic). Resolution: kept WP-U1 `WorkShell`, `WorkStatusBar`, `NeedsYou`, `FreeRouteStrip`, `WorkUsagePanel`, and `needsYou` / `verdict`; kept WP-U2 `RunningNow` under the usage panel and `runningBoard` filter logic. Second merge was clean.
 - [x] **Major — trap 30:** Tower-worktree vitest proof pasted below; `fasttest` / `fasttest --full` refusal documented; progress `cmp` output pasted.
-- [x] **Major — hygiene:** Branch now based on current `main` (`b2acae3`), not `46217ae`.
+- [x] **Major — hygiene:** Branch now based on current `main` (`88dc835`), not `46217ae`.
 
 WP-U2 slice unchanged in behaviour: `RunningNow`, `workRunning.js`, 12 mount tests, builder / problems-only filters on `runningBoard`.
 
@@ -22,7 +22,7 @@ $ cmp docs/plans/wp-u2-fix-r1.progress.md ~/claude-jobs/wp-u2-fix-r1.progress.md
 $ cmp docs/plans/wp-u2.progress.md ~/claude-jobs/wp-u2.progress.md
 ```
 (both print nothing — identical)
-- `gitleaks git . --log-opts=main..HEAD` (docker, worktree `.git` mounted): **1 commit scanned, no leaks found** (`37a94cc` WP-U2 slice; merge commit is second-parent reachable from `main`).
+- `gitleaks git . --log-opts=main..HEAD` (docker, worktree `.git` mounted): **2 commits scanned, no leaks found** (`37a94cc` WP-U2 slice + fix-r1 docs; merge commits reachable from `main`).
 
 ## Known traps
 19/20 (mount tests on `RunningNow` and full `Work.vue` via `workView`); 25 (no npm install, shared `node_modules` via symlink only); 27 (merge + proof items done); 30 (counts and `cmp` above); 32 (WP-U1 shell + WP-U2 cards exercised together after merge). Other listed traps do not touch this UI-only slice.

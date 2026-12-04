@@ -1,6 +1,6 @@
 # wp-u2 progress: Running now
 
-Branch `feat/wp-u2` merged with main `b2acae3` (fix r1; was forked from `46217ae`). Builder: cc (sonnet). Push: no.
+Branch `feat/wp-u2` merged with main `88dc835` (fix r1; was forked from `46217ae`). Builder: cc (sonnet). Push: no.
 
 - [x] Running card: title (truncated at 60 chars, full text in `title` tooltip), model chip, lane/account chip, four-step ribbon, elapsed, attempt text, reviewer family
 - [x] Stalled items amber with "no output for N min" (stage `stalled`, or silent >= 15 min); keeps the step it stalled in; no invented minutes when `last_activity_s` is absent
