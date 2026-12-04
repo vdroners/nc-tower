@@ -7,6 +7,8 @@
 
 			<WorkUsagePanel :board="sourceBoard" :phone="phone" :stale="header.stale" />
 
+			<RunningNow :board="runningBoard" />
+
 			<div class="nc-tower-work-queue-controls">
 				<div v-for="queue in queues" :key="'controls-' + queue.id" class="nc-tower-work-queue" :data-queue="queue.id">
 					<template v-if="queueControlState(queue) === 'running'">
@@ -206,6 +208,7 @@ import SeverityDot from '../components/SeverityDot.vue'
 import StatusBanner from '../components/StatusBanner.vue'
 import FreeLanesPanel from '../components/work/FreeLanesPanel.vue'
 import WorkControlDialog from '../components/WorkControlDialog.vue'
+import RunningNow from '../components/work/RunningNow.vue'
 import WorkHeader from '../components/work/WorkHeader.vue'
 import WorkUsagePanel from '../components/WorkUsagePanel.vue'
 import Poller from '../services/poll.js'
@@ -238,6 +241,7 @@ import {
 	digestAge,
 	fetchBoard,
 	headerInfo,
+	toRow,
 } from '../services/workboard.js'
 
 const FILTER_KEY = 'nc-tower-work-filters-v1'
@@ -638,6 +642,7 @@ export default {
 		NcLoadingIcon,
 		NcNoteCard,
 		NcTowerIcon,
+		RunningNow,
 		Section,
 		SeverityDot,
 		StatusBanner,
@@ -671,6 +676,21 @@ export default {
 		},
 		sections() {
 			return buildSections(this.board, Date.now())
+		},
+		/** The board with the page filters applied to the Running now cards. */
+		runningBoard() {
+			const board = this.sourceBoard
+			if (!board || !Array.isArray(board.items)) {
+				return board
+			}
+			let items = board.items
+			if (this.filters.builder) {
+				items = items.filter((item) => item && toRow(item).builderLine === this.filters.builder)
+			}
+			if (this.filters.problemsOnly) {
+				items = items.filter((item) => item && item.stage === 'stalled')
+			}
+			return { ...board, items }
 		},
 		sourceBoard() {
 			const board = this.board
