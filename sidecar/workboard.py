@@ -1371,8 +1371,10 @@ def slice_workboard(data: dict[str, Any], view: str, params: dict[str, str] | No
             put(key, data.get(key))
         out["running"] = [_slim_item(i) for i in items if i.get("stage") in _RUNNING_STAGES][:20]
         out["next"] = [_slim_item(i) for i in items if i.get("stage") in _WAITING_STAGES][:5]
-        attention = [_slim_item(i) for i in items if i.get("stage") in _PROBLEM_STAGE_SET][:20]
-        out["attention"] = attention
+        out["attention"] = [
+            _slim_item(i) for i in items
+            if i.get("stage") in _PROBLEM_STAGE_SET or i.get("problem") or (i.get("claimed_unverified") or 0) > 0
+        ][:20]
         out["needs_sarge"] = _open_needs_sarge(data.get("needs_sarge"))[:10]
         out["item_count"] = len(items)
         tri = data.get("triage")

@@ -1781,3 +1781,18 @@ class TestWorkboardFixR3(unittest.TestCase):
             counts = view["pipeline"]["counts"]
             self.assertEqual(counts["by_status"], {"queued": 3})
             self.assertEqual(counts["by_builder"], {"cc": 1, long_label[:40]: 4})
+
+    def test_summary_attention_includes_problem_flags_and_unverified_claims(self):
+        data = sanitize_workboard({"items": [
+            *({"id": f"healthy-{n}", "stage": "building"} for n in range(20)),
+            {"id": "claims", "stage": "verifying", "claimed_unverified": 2},
+            {"id": "flagged", "stage": "gate", "problem": "review needed"},
+            {"id": "failed", "stage": "failed"},
+            {"id": "clear", "stage": "verifying", "problem": None, "claimed_unverified": 0},
+            {"id": "unchecked", "stage": "verifying", "claimed_unverified": None},
+        ]})
+
+        rows = slice_workboard(data, "summary")["attention"]
+        self.assertEqual([row["id"] for row in rows], ["claims", "flagged", "failed"])
+        self.assertEqual(rows[0]["claimed_unverified"], 2)
+        self.assertEqual(rows[1]["problem"], "review needed")
