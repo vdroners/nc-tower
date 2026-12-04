@@ -502,12 +502,14 @@ export default {
 				this.fetchedAt = Date.now()
 				this.error = ''
 				this.$emit('problem-count', headerInfo(body, Date.now()).problemCount)
+				this.$emit('needs-sarge-count', this.sections.needsSarge.length)
 			} catch (err) {
 				if (this._isDestroyed) {
 					return
 				}
 				this.error = err && err.message ? err.message : 'Could not load the work board'
 				this.$emit('problem-count', 0)
+				this.$emit('needs-sarge-count', null)
 			} finally {
 				if (!this._isDestroyed) {
 					this.loading = false
