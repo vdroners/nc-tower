@@ -8,11 +8,11 @@ Status: slice complete and green on the workboard unittest suite. Proof gaps are
 - [x] Commit: see `git log` on `feat/wp-d4` (sha is not recorded in this file because the file is part of that commit)
 
 ## Results
-- `python3 -m unittest discover -s tools/workboard/tests -t tools/workboard/tests`: Ran 569 tests, OK.
+- `python3 -m unittest discover -s tools/workboard/tests -t tools/workboard/tests`: Ran 569 tests, OK (before merge). After merging main (fix r1): see wp-d4-fix-r1.progress.md, 606 tests OK, 9 focused OK.
 - `fasttest` and `fasttest --full`: NOT RUN. It exits with "not an nc-gcs checkout" for this nc-tower worktree. Because there is no full log, `cmp.sh` was not run either.
 
 ## Known traps
-16 (see KNOWN-TRAPS.md; not read in detail, the block is read-only and fetches nothing). 33: scratch dirs come from `mktemp`/`tempfile.mkdtemp`, nothing is deleted. Traps 27-40 concern PHP/JS seat, lock and record paths and do not touch this slice.
+16 (see KNOWN-TRAPS.md; not read in detail, the block is read-only and fetches nothing). 33: scratch dirs come from `mktemp`/`tempfile.mkdtemp`, nothing is deleted. WT-1 (sanitizer deferred to WP-D5), WT-2 and WT-10 are noted in the reviewer file and not changed here. Traps 27-40 concern PHP/JS seat, lock and record paths and do not touch this slice.
 
 ## Found, not fixed, needs Alfred
 - `sidecar/workboard.py` `sanitize_workboard` allowlists keys and drops unknown ones, so `pushdeploy` will not reach the written `workboard.json` until WP-D5 adds its sanitizer. This is the planned D5 scope, not done here.
