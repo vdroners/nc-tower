@@ -973,10 +973,13 @@ def _sanitize_str_fields(obj: dict[str, Any], keys: tuple[str, ...], limit: int 
     return out
 
 
-def _sanitize_count_map(v: Any) -> dict[str, int]:
+def _sanitize_count_map(v: Any, field_name: str) -> dict[str, int]:
     if not isinstance(v, dict):
         return {}
-    return {str(k)[:40]: n for k, n in list(v.items())[:40] if _is_int(n)}
+    return {
+        k[:40]: n for k, n in list(v.items())[:40]
+        if isinstance(k, str) and _is_int(n) and mask_secrets(k, field_name) == k
+    }
 
 
 def _sanitize_pipeline(obj: dict[str, Any]) -> dict[str, Any]:
@@ -985,8 +988,8 @@ def _sanitize_pipeline(obj: dict[str, Any]) -> dict[str, Any]:
     counts = obj.get("counts")
     if isinstance(counts, dict):
         out["counts"] = {"total": counts["total"] if _is_int(counts.get("total")) else 0,
-                         "by_status": _sanitize_count_map(counts.get("by_status")),
-                         "by_builder": _sanitize_count_map(counts.get("by_builder"))}
+                         "by_status": _sanitize_count_map(counts.get("by_status"), "by_status"),
+                         "by_builder": _sanitize_count_map(counts.get("by_builder"), "by_builder")}
     if isinstance(obj.get("in_flight"), list):
         out["in_flight"] = [_sanitize_str_fields(r, ("id", "kind", "builder", "model", "next"), 80)
                             for r in obj["in_flight"][:100] if isinstance(r, dict)]

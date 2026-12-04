@@ -1764,3 +1764,20 @@ class TestWorkboardFixR2(unittest.TestCase):
             with self.assertRaises(ViewError):
                 slice_workboard(self._board(), "pipeline", params)
         validate_view_params("pipeline", {"stage": "gate"})
+
+
+class TestWorkboardFixR3(unittest.TestCase):
+    def test_pipeline_count_maps_drop_secret_keys(self):
+        # The full key masks as a URL credential. A 40-character prefix
+        # ends before the @ and would escape URL credential masking.
+        secret_key = "https://" + "lowercase" * 5 + "@example.invalid"
+        long_label = "long-builder-" + "worker-" * 5
+        data = sanitize_workboard({"pipeline": {"counts": {
+            "by_status": {"queued": 3, secret_key: 2},
+            "by_builder": {"cc": 1, secret_key: 2, long_label: 4},
+        }}})
+
+        for view in (data, slice_workboard(data, "pipeline"), slice_workboard(data, "queue")):
+            counts = view["pipeline"]["counts"]
+            self.assertEqual(counts["by_status"], {"queued": 3})
+            self.assertEqual(counts["by_builder"], {"cc": 1, long_label[:40]: 4})
