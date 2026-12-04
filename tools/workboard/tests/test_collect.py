@@ -74,7 +74,7 @@ class CollectorTest(unittest.TestCase):
         self.assertEqual(board["schema"], 1)
         self.assertEqual(set(board), {"schema", "generated_at", "collector", "claude", "slots",
                                       "queues", "pools", "items", "providers", "needs_sarge", "ledger",
-                                      "freetier"})
+                                      "freetier", "accounts"})
         self.assertEqual(board["freetier"]["lanes"], [])
         demo = next(item for item in board["items"] if item["id"] == "demo")
         self.assertEqual(demo["stage"], "failed")
@@ -188,6 +188,32 @@ class CollectorTest(unittest.TestCase):
         stale = collect.collect_board(self.config(), now=self.now + collect.DAY_S)["pools"][0]
         self.assertTrue(stale["stale"])
         self.assertIsNone(stale["pct"])
+
+    def test_accounts_block_wired_with_overage_and_null_sources(self):
+        approvals = self.jobs / "approvals"
+        approvals.mkdir()
+        until = collect._iso(self.now + 3600)
+        (approvals / "overage-p1.json").write_text(json.dumps({"account": "p1", "until": until}))
+        (approvals / "overage-p2.json").write_text(json.dumps({"account": "p2", "until": until}))
+        board = collect.collect_board(self.config(), now=self.now)
+        rows = {row["id"]: row for row in board["accounts"]}
+        self.assertEqual(list(rows), ["p1", "p2", "codex", "cursor", "supergrok", "free"])
+        self.assertEqual(rows["p1"]["overage"]["state"], "never")
+        self.assertEqual(rows["p2"]["overage"]["state"], "on")
+        self.assertIsNone(rows["codex"]["windows"][0]["pct"])
+        self.assertTrue(rows["codex"]["windows"][0]["stale"])
+        self.assertIsNone(rows["codex"]["cost"]["estimate_usd"])
+
+    def test_running_accounts_counts_live_locks_per_account(self):
+        slots = [{"alive": True, "builder": "claude", "profile": "p1", "job": "a"},
+                 {"alive": True, "builder": "cc", "profile": "2", "job": "b"},
+                 {"alive": True, "builder": "cursor", "job": "c"},
+                 {"alive": True, "builder": "cursor", "job": "d"},
+                 {"alive": True, "builder": "codex", "job": "e"},
+                 {"alive": True, "builder": "claw", "job": "f"},
+                 {"alive": False, "builder": "cursor", "job": "g"}]
+        self.assertEqual(collect._running_accounts(slots, ["f", "h"]),
+                         {"p1": 1, "p2": 1, "cursor": 2, "codex": 1, "free": 2})
 
     def test_ledger_reconciles_csv_and_run_costs_in_pacific_time(self):
         now = datetime.fromisoformat("2026-12-01T02:30:00+00:00").timestamp()
