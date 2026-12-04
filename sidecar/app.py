@@ -24,7 +24,7 @@ from typing import Any
 from urllib.parse import parse_qs, unquote, urlparse
 
 from chassis_fan import ChassisFanController
-from workboard import load_workboard
+from workboard import load_workboard, load_workboard_view
 from workboard_command import handle_get as workboard_command_get
 from workboard_command import handle_post as workboard_command_post
 from inventory import (
@@ -2699,12 +2699,22 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt: str, *args: Any) -> None:
         return
 
-    def _send(self, code: int, payload: dict[str, Any]) -> None:
+    def _send(self, code: int, payload: dict[str, Any] | None, headers: dict[str, str] | None = None) -> None:
+        if payload is None:  # 304: no body
+            self.send_response(code)
+            for name, value in (headers or {}).items():
+                self.send_header(name, value)
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         body = json.dumps(payload, default=str, separators=(",", ":")).encode("utf-8")
         self.send_response(code)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        for name, value in (headers or {}).items():
+            self.send_header(name, value)
         self.end_headers()
         self.wfile.write(body)
 
@@ -2862,7 +2872,13 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/ops/inbox-summary":
                 self._send(200, ops_inbox_summary())
             elif path == "/ops/workboard":
-                self._send(200, ops_workboard())
+                code, payload, extra = load_workboard_view(
+                    OPS_ROOT / "state" / "workboard.json",
+                    (query.get("view") or [None])[0],
+                    {k: v[0] for k, v in query.items() if k != "view" and v},
+                    self.headers.get("If-None-Match"),
+                )
+                self._send(code, payload, extra)
             elif (match := re.fullmatch(r"/ops/workboard/command/([^/]+)", path)):
                 self._result(workboard_command_get(unquote(match.group(1))))
             elif path == "/ops/timeline":

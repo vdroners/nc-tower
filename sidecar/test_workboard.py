@@ -1402,3 +1402,274 @@ class TestWorkboardFreetier(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# ---------------------------------------------------------------------------
+# WP-D5: D1-D4 sanitizers, ?view= slicing, ETag and 304.
+# ---------------------------------------------------------------------------
+
+from workboard import (  # noqa: E402
+    SUMMARY_MAX_BYTES, VIEWS, load_workboard_view, slice_workboard,
+)
+
+
+def _d5_board():
+    """Fixture shaped like the live board: 346 items plus every D1-D4 block."""
+    items = []
+    stages = ["building", "reviewing", "queued", "failed", "merged", "merged", "merged"]
+    for n in range(346):
+        items.append({
+            "id": f"wp-item-{n:03d}", "stage": stages[n % len(stages)], "title": "Work page slice " + "x" * 60,
+            "builder": "cc", "model": "sonnet", "reason": "r" * 80, "unknown_item_key": 1,
+            "attempts": [{"n": 1}] * 3, "checklist": [{"text": "a" * 40, "done": True}] * 5,
+            "superseded": n % 9 == 0, "ended_at": "2026-12-03T09:00:00Z",
+        })
+    return {
+        "schema": 1, "generated_at": "2026-12-03T17:00:00Z", "collector": "workboard-collect",
+        "claude": {"profiles": {"p1": {"status": "ok"}}}, "slots": {},
+        "items": items, "needs_sarge": [{"id": "ns-1", "type": "ask", "question": "q?"}],
+        "queues": [{"id": "ftq"}],
+        "accounts": [
+            {"id": "p1", "label": "Claude p1", "state": "ok", "evil": 1,
+             "overage": {"capable": False, "state": "never", "until": None, "remaining_s": None, "x": 1},
+             "cost": {"estimate_usd": None, "estimate_label": "estimate", "basis": "api_equiv", "junk": 2},
+             "concurrency": {"used": 1, "max": 1}, "usage": {"pct": None, "jobs": 4}},
+            {"id": "cursor", "state": "bogus-state", "overage": {"state": "sideways"}},
+        ],
+        "pipeline": {"counts": {"by_status": {"queued": 3}, "by_builder": {"cc": 2}},
+                     "chains": [{"id": "c1", "kind": "build", "builder": "cc", "next": "review", "zz": 1}],
+                     "verdicts": [{"item": "wp-d5", "verdict": "PASS", "builder_family": "claude", "superseded": False}],
+                     "zz": 1},
+        "triage": {"flags": [{"id": "STOP-x", "kind": "stop", "reason": "why", "zz": 1}],
+                   "digest": [{"t": "2026-12-03T16:30:00Z", "level": "OK", "line": "merged 3"}]},
+        "pushdeploy": {"enabled": True, "last_run": 1764781200.5, "last_result": "ok",
+                       "repos": [{"name": "gcs", "ahead": 0, "zz": 1}], "flags": [], "secret": "no"},
+        "freetier": {
+            "generated_at": "2026-12-03T17:00:00Z", "or_remaining": 40, "or_limit": 50, "paused": False,
+            "digest": {"at": "2026-12-03T16:30:00Z", "line": "digest line"},
+            "lanes": [{"id": f"lane-{n}", "model": "m", "status": "idle"} for n in range(80)],
+            "tiers": [{"lane": "a", "rank": 1, "rate": 0.9, "passes": 9, "jobs": 10, "model": "m", "enabled": True, "zz": 1}],
+            "cascade": [{"t": 1764781200.0, "event": "e", "action": "handoff", "lane": "a", "reason": "429", "zz": 1}],
+            "timeouts": [{"lane": "b", "until": 1764790000.0, "probe_pending": True, "consec_fail": 2, "last_kind": "real", "zz": 1}],
+            "testing": [{"lane": "c", "model": "m2", "state": "probation", "jobs_done": 8, "jobs_target": 10,
+                         "passes": 8, "fails": 0, "distance": {"to_ranked": 2, "to_timeout": 2, "to_disabled": None, "zz": 1},
+                         "probe_pending": False, "probe_job": None, "timeout_until": None,
+                         "consec_fail": 0, "consec_ok": 8, "timeouts_in_7d": 0, "zz": 1},
+                        {"lane": "d", "state": "exploded", "jobs_done": 1}],
+            "summary": {"active": 6, "testing": 2, "timeout": 1,
+                        "next_reset": {"provider": "openrouter", "until": 1764790000, "remaining_s": 600, "source": "cache", "zz": 1},
+                        "top_ranked": {"lane": "a", "model": "m", "rate": 0.9, "zz": 1}, "zz": 1},
+            "ladder": {"rungs": [{"lane": "a", "model": "m", "rank": 1, "status": "active", "zz": 1}],
+                       "jobs": [{"id": "ftq-1", "lane": "a", "zz": 1, "handoffs": [
+                           {"from": "a", "to": "b", "action": "handoff", "reason": "429", "t": 1764781200.0, "zz": 1},
+                           {"from": "b", "to": "c", "action": "wait", "reason": "reset", "t": "2026-12-03T16:00:00Z"},
+                           {"from": "c", "to": "d", "action": "teleport", "reason": "bad", "t": None}]}], "zz": 1},
+            "resets": [{"provider": "openrouter", "model": "m", "kind": "daily", "until": 1764790000.0, "source": "cache", "zz": 1}],
+            "queue": {"counts": {"queued": 3, "running": 1, "bad": "x"}, "next": [{"id": "j1", "state": "queued", "reason": "wait", "body": "NO"}], "zz": 1},
+            "catalog": {"age_s": 5, "new": ["m"]},
+        },
+    }
+
+
+class TestWorkboardD5Sanitizers(unittest.TestCase):
+    def setUp(self):
+        self.d = sanitize_workboard(_d5_board())
+
+    def test_every_new_block_drops_unknown_keys(self):
+        ft = self.d["freetier"]
+        self.assertNotIn("zz", ft["tiers"][0])
+        self.assertNotIn("zz", ft["cascade"][0])
+        self.assertNotIn("zz", ft["timeouts"][0])
+        self.assertNotIn("zz", ft["testing"][0])
+        self.assertNotIn("zz", ft["testing"][0]["distance"])
+        self.assertNotIn("zz", ft["summary"])
+        self.assertNotIn("zz", ft["summary"]["next_reset"])
+        self.assertNotIn("zz", ft["summary"]["top_ranked"])
+        self.assertNotIn("zz", ft["ladder"])
+        self.assertNotIn("zz", ft["ladder"]["rungs"][0])
+        self.assertNotIn("zz", ft["ladder"]["jobs"][0])
+        self.assertNotIn("zz", ft["ladder"]["jobs"][0]["handoffs"][0])
+        self.assertNotIn("zz", ft["resets"][0])
+        self.assertNotIn("zz", ft["queue"])
+        self.assertNotIn("body", ft["queue"]["next"][0])
+        self.assertNotIn("zz", self.d["pipeline"])
+        self.assertNotIn("zz", self.d["pipeline"]["chains"][0])
+        self.assertNotIn("zz", self.d["triage"]["flags"][0])
+        self.assertNotIn("zz", self.d["pushdeploy"]["repos"][0])
+        self.assertNotIn("secret", self.d["pushdeploy"])
+        self.assertNotIn("evil", self.d["accounts"][0])
+        self.assertNotIn("x", self.d["accounts"][0]["overage"])
+        self.assertNotIn("junk", self.d["accounts"][0]["cost"])
+
+    def test_known_keys_are_kept(self):
+        ft = self.d["freetier"]
+        t = ft["testing"][0]
+        self.assertEqual((t["jobs_done"], t["jobs_target"], t["state"]), (8, 10, "probation"))
+        self.assertEqual(t["distance"], {"to_ranked": 2, "to_timeout": 2, "to_disabled": None})
+        self.assertEqual(ft["tiers"][0]["rate"], 0.9)
+        self.assertEqual(ft["tiers"][0]["jobs"], 10)
+        self.assertEqual(ft["cascade"][0]["t"], 1764781200.0)
+        self.assertTrue(ft["timeouts"][0]["probe_pending"])
+        self.assertEqual(ft["summary"]["next_reset"]["remaining_s"], 600)
+        self.assertEqual(ft["summary"]["top_ranked"]["lane"], "a")
+        self.assertEqual(ft["ladder"]["rungs"][0]["rank"], 1)
+        self.assertEqual(ft["ladder"]["jobs"][0]["handoffs"][0]["reason"], "429")
+        self.assertEqual(ft["queue"]["counts"], {"queued": 3, "running": 1})
+        self.assertEqual(ft["resets"][0]["kind"], "daily")
+        self.assertEqual(self.d["pipeline"]["chains"][0]["next"], "review")
+        self.assertEqual(self.d["pushdeploy"]["last_run"], 1764781200.5)
+        self.assertEqual(self.d["accounts"][0]["cost"]["estimate_label"], "estimate")
+        self.assertIsNone(self.d["accounts"][0]["cost"]["estimate_usd"])
+        self.assertEqual(self.d["accounts"][0]["overage"]["state"], "never")
+        self.assertIs(self.d["items"][0]["superseded"], True)
+
+    def test_bad_enum_values_are_dropped(self):
+        ft = self.d["freetier"]
+        self.assertNotIn("state", ft["testing"][1])
+        actions = [h["action"] for h in ft["ladder"]["jobs"][0]["handoffs"] if "action" in h]
+        self.assertEqual(actions, ["handoff", "wait"])
+        self.assertNotIn("action", ft["ladder"]["jobs"][0]["handoffs"][2])
+        self.assertNotIn("state", self.d["accounts"][1])
+        self.assertNotIn("state", self.d["accounts"][1]["overage"])
+
+    def test_wrong_types_drop_the_key_and_blocks_may_be_absent(self):
+        out = sanitize_workboard({"schema": 1, "freetier": {"testing": "nope", "ladder": [], "summary": 5},
+                                  "accounts": {"a": 1}, "pipeline": "x", "pushdeploy": None})
+        self.assertEqual(out["freetier"], {})
+        for k in ("accounts", "pipeline", "pushdeploy", "triage"):
+            self.assertNotIn(k, out)
+
+    def test_secrets_in_new_strings_are_masked(self):
+        raw = _d5_board()
+        raw["freetier"]["ladder"]["jobs"][0]["handoffs"][0]["reason"] = "sk-" + "A" * 24
+        out = sanitize_workboard(raw)
+        self.assertNotIn("AAAA", json.dumps(out))
+
+    def test_realistic_ids_survive_masking(self):
+        raw = _d5_board()
+        raw["freetier"]["ladder"]["jobs"][0]["id"] = "ftq-20261203-094512-a1b2c3d4"
+        out = sanitize_workboard(raw)
+        self.assertEqual(out["freetier"]["ladder"]["jobs"][0]["id"], "ftq-20261203-094512-a1b2c3d4")
+        self.assertEqual(out["items"][0]["id"], "wp-item-000")
+
+
+class TestWorkboardD5Views(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.path = Path(self.tmp.name) / "workboard.json"
+        board = _d5_board()
+        board["generated_at"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.path.write_text(json.dumps(board))
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _get(self, view=None, params=None, inm=None):
+        return load_workboard_view(self.path, view, params, inm)
+
+    def test_unsliced_is_schema_one_document(self):
+        code, payload, headers = self._get()
+        self.assertEqual(code, 200)
+        self.assertTrue(payload["ok"])
+        self.assertEqual(payload["data"]["schema"], 1)
+        self.assertEqual(len(payload["data"]["items"]), 346)
+        self.assertIn("lanes", payload["data"]["freetier"])
+        self.assertIn("ladder", payload["data"]["freetier"])
+        self.assertIn("age_s", payload)
+        self.assertNotIn("view", payload)
+        self.assertIn("ETag", headers)
+
+    def test_unknown_view_is_400(self):
+        for bad in ("nope", "", "SUMMARY", "summary;x", "../x"):
+            code, payload, _ = self._get(bad)
+            self.assertEqual(code, 400, bad)
+            self.assertFalse(payload["ok"])
+
+    def test_bad_pipeline_params_are_400(self):
+        for params in ({"limit": "0"}, {"limit": "x"}, {"cursor": "-1"}, {"stage": "A B"}):
+            self.assertEqual(self._get("pipeline", params)[0], 400, params)
+
+    def test_summary_size_and_contents(self):
+        code, payload, _ = self._get("summary")
+        self.assertEqual(code, 200)
+        size = len(json.dumps(payload, separators=(",", ":")).encode())
+        self.assertLess(size, SUMMARY_MAX_BYTES)
+        self.assertLess(size, 40 * 1024)
+        data = payload["data"]
+        self.assertEqual(payload["view"], "summary")
+        self.assertEqual(data["schema"], 1)
+        self.assertEqual(data["freetier"], {"summary": self.d_summary()})
+        self.assertNotIn("ladder", json.dumps(data))
+        self.assertNotIn("lanes", data.get("freetier", {}))
+        self.assertNotIn("lanes", data)
+        self.assertNotIn("items", data)
+        self.assertLessEqual(len(data["next"]), 5)
+        self.assertTrue(all("attempts" not in i for i in data["running"]))
+        self.assertIn("accounts", data)
+        self.assertEqual(data["today"]["line"], "digest line")
+
+    def d_summary(self):
+        return sanitize_workboard(_d5_board())["freetier"]["summary"]
+
+    def test_freeroute_view(self):
+        _, payload, _ = self._get("freeroute")
+        ft = payload["data"]["freetier"]
+        for key in ("tiers", "testing", "ladder", "cascade", "resets", "catalog", "or_remaining", "or_limit"):
+            self.assertIn(key, ft)
+        self.assertNotIn("lanes", ft)
+        self.assertNotIn("items", payload["data"])
+
+    def test_other_views_are_slices(self):
+        for view in VIEWS:
+            code, payload, _ = self._get(view)
+            self.assertEqual(code, 200, view)
+            self.assertNotIn("lanes", payload["data"].get("freetier", {}), view)
+        self.assertIn("pushdeploy", self._get("ship")[1]["data"])
+        self.assertIn("digest", self._get("digest")[1]["data"]["triage"])
+        self.assertIn("accounts", self._get("accounts")[1]["data"])
+        self.assertIn("queue", self._get("queue")[1]["data"]["freetier"])
+
+    def test_pipeline_paging_and_stage_filter(self):
+        _, payload, _ = self._get("pipeline", {"limit": "10"})
+        self.assertEqual(len(payload["data"]["items"]), 10)
+        self.assertEqual(payload["data"]["next_cursor"], "10")
+        _, p2, _ = self._get("pipeline", {"stage": "failed", "limit": "500"})
+        self.assertTrue(all(i["stage"] == "failed" for i in p2["data"]["items"]))
+        self.assertIsNone(p2["data"]["next_cursor"])
+        _, last, _ = self._get("pipeline", {"cursor": "340", "limit": "50"})
+        self.assertEqual(len(last["data"]["items"]), 6)
+        self.assertIsNone(last["data"]["next_cursor"])
+
+    def test_etag_304_round_trip(self):
+        code, _, headers = self._get("summary")
+        etag = headers["ETag"]
+        code, payload, h2 = self._get("summary", inm=etag)
+        self.assertEqual(code, 304)
+        self.assertIsNone(payload)
+        self.assertEqual(h2["ETag"], etag)
+        # another view or param has another tag
+        self.assertEqual(self._get("freeroute", inm=etag)[0], 200)
+        self.assertEqual(self._get("pipeline", {"limit": "5"}, inm=etag)[0], 200)
+        # unsliced too
+        _, _, hf = self._get()
+        self.assertEqual(self._get(None, inm=hf["ETag"])[0], 304)
+        self.assertEqual(self._get(None, inm='W/"other"')[0], 200)
+        # new generated_at -> new tag
+        board = json.loads(self.path.read_text())
+        board["generated_at"] = "2099-01-01T00:00:00Z"
+        self.path.write_text(json.dumps(board))
+        self.assertEqual(self._get("summary", inm=etag)[0], 200)
+
+    def test_error_documents_have_no_etag(self):
+        self.path.unlink()
+        code, payload, headers = self._get("summary")
+        self.assertEqual(code, 200)
+        self.assertEqual(payload["error"], "no_data")
+        self.assertEqual(headers, {})
+
+    def test_slice_rejects_unknown_view(self):
+        with self.assertRaises(Exception):
+            slice_workboard({}, "bogus")
+
+
+from datetime import datetime, timezone  # noqa: E402

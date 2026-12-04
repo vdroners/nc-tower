@@ -54,10 +54,10 @@ class TowerController extends Controller {
 	}
 
 	/** @param array<string,string> $extraHeaders */
-	private function requestJson(string $method, string $path, ?array $body = null, int $timeout = 0): DataResponse {
+	private function requestJson(string $method, string $path, ?array $body = null, int $timeout = 0, array $extraHeaders = []): DataResponse {
 		$url = $this->sidecarBase() . $path;
 		$token = $this->sidecarToken();
-		$headers = ['Accept: application/json'];
+		$headers = array_merge(['Accept: application/json'], $extraHeaders);
 		if ($token !== '') {
 			$headers[] = 'X-Ops-Token: ' . $token;
 		}
@@ -81,10 +81,26 @@ class TowerController extends Controller {
 		if ($body !== null) {
 			$opts[CURLOPT_POSTFIELDS] = json_encode($body);
 		}
+		$etag = null;
+		$opts[CURLOPT_HEADERFUNCTION] = static function ($c, string $line) use (&$etag): int {
+			if (stripos($line, 'etag:') === 0) {
+				$etag = trim(substr($line, 5));
+			}
+			return strlen($line);
+		};
 		curl_setopt_array($ch, $opts);
 		$respBody = curl_exec($ch);
 		$code = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
 		$err = curl_error($ch);
+
+		if ($code === 304 && $respBody !== false) {
+			// Conditional GET hit: no body, hand the validator back.
+			$notModified = new DataResponse([], 304);
+			if ($etag !== null && $etag !== '') {
+				$notModified->addHeader('ETag', $etag);
+			}
+			return $notModified;
+		}
 
 		if ($respBody === false || $code < 200 || $code >= 300) {
 			$this->logger->warning('NC Tower sidecar error', [
@@ -112,11 +128,16 @@ class TowerController extends Controller {
 		if (!is_array($data)) {
 			return new DataResponse(['ok' => false, 'error' => 'invalid_json'], 502);
 		}
-		return new DataResponse($data, $code ?: 200);
+		$response = new DataResponse($data, $code ?: 200);
+		if ($etag !== null && $etag !== '') {
+			$response->addHeader('ETag', $etag);
+		}
+		return $response;
 	}
 
-	private function getJson(string $path, int $timeout = 25): DataResponse {
-		return $this->requestJson('GET', $path, null, $timeout);
+	/** @param array<string,string> $extraHeaders */
+	private function getJson(string $path, int $timeout = 25, array $extraHeaders = []): DataResponse {
+		return $this->requestJson('GET', $path, null, $timeout, $extraHeaders);
 	}
 
 	/** @return array<string,mixed> */
@@ -337,7 +358,73 @@ class TowerController extends Controller {
 
 	#[NoCSRFRequired]
 	public function workboard(): DataResponse {
-		return $this->getJson('/ops/workboard', 15);
+		$params = [];
+		foreach (self::WORKBOARD_QUERY_KEYS as $key) {
+			$value = $this->request->getParam($key, null);
+			if ($value !== null) {
+				$params[$key] = $value;
+			}
+		}
+		$query = self::workboardQuery($params);
+		if ($query === null) {
+			return new DataResponse(['ok' => false, 'error' => 'bad_view'], 400);
+		}
+		$headers = [];
+		$inm = $this->request->getHeader('If-None-Match');
+		if (is_string($inm) && $inm !== '' && preg_match('/^[\x20-\x7e]{1,200}$/', $inm) === 1) {
+			$headers[] = 'If-None-Match: ' . $inm;
+		}
+		return $this->getJson('/ops/workboard' . $query, 15, $headers);
+	}
+
+	public const WORKBOARD_VIEWS = ['summary', 'pipeline', 'freeroute', 'queue', 'ship', 'digest', 'accounts'];
+	public const WORKBOARD_QUERY_KEYS = ['view', 'stage', 'limit', 'cursor'];
+
+	/**
+	 * Whitelist the Work page query. Returns '' (no query: full schema-1
+	 * document), '?view=...' or null when anything is outside the whitelist
+	 * (the caller answers 400). Nothing the client sends is forwarded raw.
+	 *
+	 * @param array<string,mixed> $params
+	 */
+	public static function workboardQuery(array $params): ?string {
+		foreach ($params as $key => $_) {
+			if (!in_array($key, self::WORKBOARD_QUERY_KEYS, true)) {
+				return null;
+			}
+		}
+		if (!array_key_exists('view', $params)) {
+			// stage/limit/cursor only make sense with a view.
+			return count($params) === 0 ? '' : null;
+		}
+		$view = $params['view'];
+		if (!is_string($view) || !in_array($view, self::WORKBOARD_VIEWS, true)) {
+			return null;
+		}
+		$out = ['view' => $view];
+		if ($view !== 'pipeline') {
+			return count($params) === 1 ? '?view=' . $view : null;
+		}
+		if (array_key_exists('stage', $params)) {
+			if (!is_string($params['stage']) || preg_match('/^[a-z0-9_.-]{1,40}$/', $params['stage']) !== 1) {
+				return null;
+			}
+			$out['stage'] = $params['stage'];
+		}
+		foreach (['limit' => [1, 500], 'cursor' => [0, 1000000]] as $key => [$min, $max]) {
+			if (array_key_exists($key, $params)) {
+				$v = $params[$key];
+				if (!is_string($v) && !is_int($v)) {
+					return null;
+				}
+				$v = (string) $v;
+				if (preg_match('/^[0-9]{1,7}$/', $v) !== 1 || (int) $v < $min || (int) $v > $max) {
+					return null;
+				}
+				$out[$key] = (string) (int) $v;
+			}
+		}
+		return '?' . http_build_query($out);
 	}
 
 	/**
