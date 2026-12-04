@@ -1,13 +1,13 @@
 # wp-u2 progress: Running now
 
-Branch `feat/wp-u2` from main `46217ae`. Builder: cc (sonnet). Push: no.
+Branch `feat/wp-u2` merged with main `b2acae3` (fix r1; was forked from `46217ae`). Builder: cc (sonnet). Push: no.
 
 - [x] Running card: title (truncated at 60 chars, full text in `title` tooltip), model chip, lane/account chip, four-step ribbon, elapsed, attempt text, reviewer family
 - [x] Stalled items amber with "no output for N min" (stage `stalled`, or silent >= 15 min); keeps the step it stalled in; no invented minutes when `last_activity_s` is absent
 - [x] Empty state "Idle. Next: <first queued job>" / "Idle. Nothing queued."
 - [x] Chips: free lane, Claude p1, Claude p2, Codex, Cursor (also SuperGrok, other)
 - [x] Wired into `Work.vue`, honouring the existing builder and problems-only filters (existing workView tests caught this)
-- [x] mount() tests: `src/__tests__/workRunning.spec.js` (11 tests: build, review, merge test, stalled, chips, attempts, empty state, long title, no HTML, absent fields)
+- [x] mount() tests: `src/__tests__/workRunning.spec.js` (12 tests: build, review, merge test, stalled, chips, attempts, empty state, long title, no HTML, absent fields)
 
 Files: `src/services/workRunning.js`, `src/components/work/RunningNow.vue`, `src/views/Work.vue`, `src/__tests__/workRunning.spec.js`.
 
