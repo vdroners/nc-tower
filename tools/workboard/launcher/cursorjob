@@ -10,6 +10,19 @@ if [ -f "$HOME/claude-jobs/queue/CURSOR_RESERVE" ]; then
   echo "BLOCKED: Cursor reserved (Sarge 2026-12-03 18:53 PT); no new Cursor launches until he lifts ~/claude-jobs/queue/CURSOR_RESERVE"
   exit 2
 fi
+# WP-S2 (Sarge 2026-12-03 9:36 AM PT): Cursor on-demand overage needs a Work page approval
+# (~/claude-jobs/approvals/overage-cursor.json, read by overage_approval.py). A fresh pool
+# reading at or above 100% with no valid approval refuses the launch. A gate that cannot run
+# refuses too (fail closed).
+oa_py="$(dirname "$(readlink -f "$0" 2>/dev/null || echo "$0")")/overage_approval.py"
+[ -f "$oa_py" ] || oa_py="$HOME/.local/bin/overage_approval.py"
+oa_rc=0
+oa_out=$(python3 "$oa_py" cursor-gate 2>/dev/null) || oa_rc=$?
+cursor_overage=$(printf '%s\n' "$oa_out" | sed -n 's/^cursor_overage=//p' | head -1)
+if [ "$oa_rc" -ne 0 ] || [ -z "$cursor_overage" ]; then
+  echo "BLOCKED: Cursor overage gate refused (rc=$oa_rc): $(printf '%s\n' "$oa_out" | sed -n 's/^cursor_overage_reason=//p' | head -1)"
+  exit 2
+fi
 # Cheap pre-gate checks before any paid review (Sarge 2026-12-02). Exit 10: skip the gate, go to the fix round.
 # SKIP_PREGATE=1 if a watcher already ran pregate (auto-gate-merge / Track A launch_gate).
 if [ -f "$HOME/.local/bin/gatehook.sh" ]; then
@@ -67,4 +80,4 @@ else
   tmux new-window -t cc -n "cur-$name" "$inner"
   joblock_wait_handoff "$lock" $$ || true
 fi
-echo "started slot$slot tmux cc:cur-$name model=$model rtk=$rtk_note log=$log"
+echo "started slot$slot tmux cc:cur-$name model=$model rtk=$rtk_note overage=$cursor_overage log=$log"

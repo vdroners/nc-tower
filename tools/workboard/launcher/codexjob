@@ -474,6 +474,17 @@ if [ "$mode" = review ] && [ -f "$HOME/.local/bin/gatehook.sh" ]; then
   gatehook_maybe_pregate_for_launch "$name" "$dir" || exit $?
 fi
 
+# WP-S2: record whether Codex overage (credits) is approved on the Work page
+# (~/claude-jobs/approvals/overage-codex.json via overage_approval.py). Fail closed: an
+# unreadable answer is "off". A usage cap still ends the job as paid_wait either way;
+# the launcher has no switch for Codex credit spend (see the WP-S2 progress file).
+oa_py="$(dirname "$self")/overage_approval.py"
+[ -f "$oa_py" ] || oa_py="${HOME}/.local/bin/overage_approval.py"
+codex_overage=off
+if python3 "$oa_py" check codex >/dev/null 2>&1; then
+  codex_overage=on
+fi
+
 model=${CODEX_MODEL:-gpt-6.2-sol}
 if [ -n "${CODEX_EFFORT:-}" ]; then
   effort=$CODEX_EFFORT
@@ -596,4 +607,4 @@ revsbx=${CODEX_REVIEW_SANDBOX:-danger-full-access}
 tmux has-session -t cc 2>/dev/null || tmux new-session -d -s cc -n home
 tmux new-window -t cc -n "codex-$name" "PATH=${node_bin}:\$PATH CODEX_MODEL=$model CODEX_EFFORT=$effort CODEX_BIN=$cbin CODEX_AUDIT_KEEP_WT=$keepwt CODEX_REVIEW_KEEP_WT=$keeprev CODEX_REVIEW_SANDBOX=$revsbx CODEX_AUDIT_SANDBOX=${CODEX_AUDIT_SANDBOX:-read-only} JOB_LOCK=\"$lock\" $self --_run \"$name\" \"$dir\" \"$log\" \"$wrapped\" \"$progress\" \"$mode\" \"$report\" \"$created_wt\"; exec bash"
 joblock_wait_handoff "$lock" $$ || true
-echo "started slot$slot tmux cc:codex-$name model=$model effort=$effort mode=$mode $push_note log=$log${report:+ report=$report}${created_wt:+ worktree=$created_wt}"
+echo "started slot$slot tmux cc:codex-$name model=$model effort=$effort mode=$mode overage=$codex_overage $push_note log=$log${report:+ report=$report}${created_wt:+ worktree=$created_wt}"

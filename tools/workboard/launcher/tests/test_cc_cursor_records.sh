@@ -18,6 +18,7 @@ chmod 755 "$HOME/.local/bin/joblock.sh"
 # real claude binary or touches the network. Nothing here reads a credential.
 cp "$ROOT_LAUNCH/ccprofile.py" "$HOME/.local/bin/ccprofile.py"
 cp "$ROOT_LAUNCH/ccguard.py" "$HOME/.local/bin/ccguard.py"
+cp "$ROOT_LAUNCH/overage_approval.py" "$HOME/.local/bin/overage_approval.py"
 cp "$ROOT_LAUNCH/ccusage.py" "$HOME/.local/bin/ccusage.py"
 chmod 755 "$HOME/.local/bin/ccprofile.py" "$HOME/.local/bin/ccguard.py" "$HOME/.local/bin/ccusage.py"
 export CC_PROFILE=1 CC_PROFILE1_HOLD_UNTIL=2000-01-01
@@ -35,6 +36,9 @@ sha=$(git -C "$repo" rev-parse HEAD)
 
 cat > "$HOME/bin/claude" << 'EOF'
 #!/bin/bash
+# The synced live ccprofile.py (WP-S2 baseline) runs a fresh probe for CC_PROFILE=1, so the fake
+# binary also answers with a low usage reading (no network, no credential).
+printf '%s\n' '{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","unifiedWindows":{"five_hour":{"utilization":0.1,"status":"allowed","resetsAt":4070908800},"seven_day":{"utilization":0.1,"status":"allowed"}}}}'
 printf '%s\n' '{"type":"result","is_error":false,"total_cost_usd":0.5,"usage":{"input_tokens":3,"output_tokens":4}}'
 exit 0
 EOF

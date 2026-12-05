@@ -7,22 +7,27 @@
 # five_hour >= 98% (Sarge 2026-11-19 8:50 AM PT; was 95%), isUsingOverage/overageInUse true,
 # or a non-allowed status (blocked, rejected, ...) -- those three stop immediately.
 #
-# Exception (Sarge 2026-12-02 11:38 PM PT): profile 2 (Pro) overage is allowed
-# for ALL jobs until 2026-12-03 08:00 America/Los_Angeles, then auto-expires
-# back to no overage (date-bounded config; no manual revert). Profile is detected
-# via CC_PROFILE=2 or CLAUDE_CONFIG_DIR ending in .claude-profile2. Profile 1
-# (Team) is never approved. When the exception applies, skip the five_hour 98%
-# stop and the "overage in use" stop. If the included five-hour window is full
-# (status/five_hour status "rejected" at util 1) but overageStatus is allowed,
-# that is overage starting, not a billing refusal — do not stop. Stop if
-# overageStatus itself is not allowed, or if status is blocked/payment_required/etc.
+# Overage approval (WP-S2, Sarge 2026-12-03 9:36/9:39 AM PT): profile 2 (Pro)
+# overage is allowed only while ~/claude-jobs/approvals/overage-p2.json is a valid
+# approval written by the Work page runner (overage_approval.py: account p2, until
+# strictly in the future, at most 12 h from its at stamp and from now). It is
+# re-read on every check, so a job stops on its next overage reading once the
+# approval expires or is revoked. Profile is detected via CC_PROFILE=2 or
+# CLAUDE_CONFIG_DIR ending in .claude-profile2. Profile 1 (Team) is never approved
+# and its file is never read. While approved and the account allows overage, skip
+# the "overage in use" stop and accept a status of "rejected". The five_hour 98%
+# and seven_day 98% stops ALWAYS apply (no approval or env var lifts them; the old
+# CC_GUARD_SKIP_WEEKLY override is gone). A missing, malformed, expired or foreign
+# file is no approval (fail closed). Stop if overageStatus itself is not allowed,
+# or if status is blocked/payment_required/etc. Replaces the expired
+# OVERAGE_OK_UNTIL date (2026-12-03 08:00 PT).
 import json, os, signal, sys, time
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
 PT = ZoneInfo("America/Los_Angeles")
-# Exclusive end: at 08:00:00 PT the window is closed.
-OVERAGE_OK_UNTIL = datetime(2026, 12, 3, 8, 0, 0, tzinfo=PT)
+# Tests point this at a temp dir; None means ~/claude-jobs/approvals. Not read from the env.
+APPROVALS_DIR = None
 
 LIMIT = float(os.environ.get("CC_GUARD_LIMIT", "0.98"))
 # Weekly stop (Alfred 2026-11-22, enforces Sarge weekly gate 98% + no overage): seven_day >= 98% stops the job.
@@ -37,9 +42,28 @@ def _now_pt(now=None):
     return now.astimezone(PT)
 
 
-def p2_overage_window_open(now=None):
-    """True until OVERAGE_OK_UNTIL (exclusive), America/Los_Angeles."""
-    return _now_pt(now) < OVERAGE_OK_UNTIL
+def _approval_module():
+    """overage_approval.py from this file's directory, or None (then: never approved)."""
+    try:
+        here = os.path.dirname(os.path.abspath(__file__))
+        if here not in sys.path:
+            sys.path.insert(0, here)
+        import overage_approval
+        return overage_approval
+    except Exception:
+        return None
+
+
+def p2_overage_approved_file(now=None):
+    """True only while the profile-2 approval file is valid. Fails closed."""
+    mod = _approval_module()
+    if mod is None:
+        return False
+    try:
+        ok, _why, _until = mod.check("p2", now=_now_pt(now).timestamp(), approvals_dir=APPROVALS_DIR)
+    except Exception:
+        return False
+    return ok is True
 
 
 def _is_profile2():
@@ -50,10 +74,10 @@ def _is_profile2():
 
 
 def p2_overage_allowed(now=None):
-    """True for profile 2 jobs while the overnight overage window is open."""
+    """True for profile 2 jobs while a valid approval file exists. p1 never reads one."""
     if not _is_profile2():
         return False
-    return p2_overage_window_open(now)
+    return p2_overage_approved_file(now)
 
 
 def kids():
@@ -104,13 +128,12 @@ def trip(info, now=None):
     fh_st = fh.get("status")
     if fh_st not in ok_st:
         return "five_hour status " + str(fh_st)
+    # 5 h 98% and weekly 98% always stop; an approval never lifts them (WP-S2 plan 6.2).
     if u is not None and u >= LIMIT:
-        if not (allow and ov_ok):
-            return f"five_hour {u:.0%} >= {LIMIT:.0%}"
+        return f"five_hour {u:.0%} >= {LIMIT:.0%}"
     sd = ((info.get("unifiedWindows") or {}).get("seven_day") or {}).get("utilization")
     if sd is None and info.get("rateLimitType") == "seven_day": sd = info.get("utilization")
-    skip_weekly = allow and os.environ.get("CC_GUARD_SKIP_WEEKLY") == "1"
-    if sd is not None and sd >= WLIMIT and not skip_weekly:
+    if sd is not None and sd >= WLIMIT:
         return f"seven_day {sd:.0%} >= {WLIMIT:.0%}"
     return None
 
@@ -179,20 +202,34 @@ def probe_due(last_probe, last_util, now):
 
 
 def _self_test() -> int:
-    """Dry check of the date-bounded profile-2 overage window. No credentials."""
+    """Dry check of the profile-2 approval-file stop rules in a temp dir. No credentials."""
+    import tempfile
+    global APPROVALS_DIR
     fails = []
 
     def check(name, got, expect):
         if got != expect:
             fails.append(f"{name}: got {got!r}, expected {expect!r}")
 
-    before = datetime(2026, 12, 3, 7, 59, 59, tzinfo=PT)
-    at_end = datetime(2026, 12, 3, 8, 0, 0, tzinfo=PT)
-    after = datetime(2026, 12, 3, 8, 0, 1, tzinfo=PT)
-    check("window 07:59:59", p2_overage_window_open(before), True)
-    check("window 08:00:00", p2_overage_window_open(at_end), False)
-    check("window 08:00:01", p2_overage_window_open(after), False)
+    def stamp(epoch):
+        return datetime.fromtimestamp(epoch, ZoneInfo("UTC")).strftime("%Y-%m-%dT%H:%M:%SZ")
 
+    now_s = float(int(time.time()))
+    before = datetime.fromtimestamp(now_s, PT)
+    at_end = datetime.fromtimestamp(now_s + 3600, PT)  # the approval's until: expired
+    _ad = APPROVALS_DIR
+    APPROVALS_DIR = tempfile.mkdtemp(prefix="ccguard-selftest-")
+    os.chmod(APPROVALS_DIR, 0o700)
+    for acct in ("p1", "p2"):
+        path = os.path.join(APPROVALS_DIR, f"overage-{acct}.json")
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump({"account": acct, "user": "selftest", "at": stamp(now_s - 60), "until": stamp(now_s + 3600),
+                       "duration_s": 3660, "reason": ""}, fh)
+        os.chmod(path, 0o600)
+    check("approved now", p2_overage_approved_file(before), True)
+    check("expired at until", p2_overage_approved_file(at_end), False)
+
+    # Overage in use, account allows it, 5 h under the cap: the approval matters here.
     mid = {
         "isUsingOverage": True,
         "overageInUse": True,
@@ -200,19 +237,25 @@ def _self_test() -> int:
         "overageEnabled": True,
         "status": "rejected",
         "unifiedWindows": {
-            "five_hour": {"utilization": 1.0, "status": "rejected"},
+            "five_hour": {"utilization": 0.90, "status": "allowed"},
             "seven_day": {"utilization": 0.50},
         },
     }
     weekly = dict(mid)
     weekly["unifiedWindows"] = {
-        "five_hour": {"utilization": 1.0, "status": "rejected"},
+        "five_hour": {"utilization": 0.90, "status": "allowed"},
         "seven_day": {"utilization": 0.99},
+    }
+    full = dict(mid)
+    full["unifiedWindows"] = {
+        "five_hour": {"utilization": 1.0, "status": "rejected"},
+        "seven_day": {"utilization": 0.50},
     }
     pay = dict(mid)
     pay["overageStatus"] = "payment_required"
 
     saved = {k: os.environ.get(k) for k in ("CC_PROFILE", "CLAUDE_CONFIG_DIR", "CC_GUARD_MDU", "CC_GUARD_ALLOW_OVERAGE", "CC_GUARD_SKIP_WEEKLY")}
+
 
     def setenv(**kwargs):
         for k in ("CC_PROFILE", "CLAUDE_CONFIG_DIR", "CC_GUARD_MDU", "CC_GUARD_ALLOW_OVERAGE", "CC_GUARD_SKIP_WEEKLY"):
@@ -222,25 +265,29 @@ def _self_test() -> int:
                 os.environ[k] = kwargs[k]
 
     try:
-        # Profile 2, no MDU/overage flags, during the window: allow overage.
+        # Profile 2, no MDU/overage flags, with a valid approval file: allow overage.
         setenv(CC_PROFILE="2", CLAUDE_CONFIG_DIR=None, CC_GUARD_MDU=None, CC_GUARD_ALLOW_OVERAGE=None, CC_GUARD_SKIP_WEEKLY=None)
         check("p2 via CC_PROFILE", _is_profile2(), True)
-        check("p2 allow before 8am", p2_overage_allowed(before), True)
-        check("p2 trip overage during window", trip(mid, now=before), None)
+        check("p2 allowed while approved", p2_overage_allowed(before), True)
+        check("p2 trip overage while approved", trip(mid, now=before), None)
+        check("p2 5h 98% still stops while approved", trip(full, now=before), "five_hour 100% >= 98%")
         check("p2 trip weekly still stops", trip(weekly, now=before), "seven_day 99% >= 98%")
+        setenv(CC_GUARD_SKIP_WEEKLY="1")
+        check("p2 CC_GUARD_SKIP_WEEKLY ignored", trip(weekly, now=before), "seven_day 99% >= 98%")
+        setenv(CC_GUARD_SKIP_WEEKLY=None)
         check("p2 payment_required still stops", trip(pay, now=before), "overage status payment_required")
-        check("p2 trip after 8am", trip(mid, now=at_end), "overage in use")
+        check("p2 trip after until", trip(mid, now=at_end), "overage in use")
 
         # Identified only by CLAUDE_CONFIG_DIR.
         setenv(CC_PROFILE=None, CLAUDE_CONFIG_DIR="/home/vdroners/.claude-profile2")
         check("p2 via config dir", _is_profile2(), True)
-        check("p2 config-dir trip during window", trip(mid, now=before), None)
+        check("p2 config-dir trip while approved", trip(mid, now=before), None)
 
-        # Profile 1 never approved, even during the window, even with old MDU flags.
+        # Profile 1 never approved, even with its own file, even with old MDU flags.
         setenv(CC_PROFILE="1", CLAUDE_CONFIG_DIR=None, CC_GUARD_MDU="1", CC_GUARD_ALLOW_OVERAGE="1")
         check("p1 is not profile 2", _is_profile2(), False)
         check("p1 never allowed", p2_overage_allowed(before), False)
-        check("p1 trip during window", trip(mid, now=before), "overage in use")
+        check("p1 trip with files present", trip(mid, now=before), "overage in use")
         check("p1 five_hour 98%", trip({
             "status": "allowed",
             "unifiedWindows": {"five_hour": {"utilization": 0.99, "status": "allowed"}},
@@ -273,6 +320,7 @@ def _self_test() -> int:
         finally:
             STAMP_DIR = _sd
     finally:
+        APPROVALS_DIR = _ad
         for k, v in saved.items():
             if v is None:
                 os.environ.pop(k, None)
@@ -284,10 +332,8 @@ def _self_test() -> int:
         for f in fails:
             print("  " + f)
         return 1
-    print("ccguard self-test OK: p2 overage for all jobs until 2026-12-03 08:00 PT, then auto-expires; p1 never")
+    print("ccguard self-test OK: p2 overage only with a valid approval file; 5 h and weekly 98% always stop; p1 never")
     print(f"  now PT: {_now_pt().strftime('%Y-%m-%d %H:%M:%S %Z')}")
-    print(f"  window open: {p2_overage_window_open()}")
-    print(f"  expires: {OVERAGE_OK_UNTIL.strftime('%Y-%m-%d %H:%M %Z')}")
     return 0
 
 

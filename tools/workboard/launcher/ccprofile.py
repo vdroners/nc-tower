@@ -20,11 +20,14 @@ overage, weekly < 98%. allowed_warning is not a pass when util is at or above th
 A newer CCGUARD/job stamp overrides a stale lower probe. Fail closed if a reading is missing. The in-job
 stop at 98% stays in ccguard.py and is already per-job.
 
-Exception (Sarge 2026-12-02 11:38 PM PT): profile 2 overage is allowed for ALL jobs
-until 2026-12-03 08:00 America/Los_Angeles, then auto-expires. During that window the
-launch gate skips the 85% and "overage in use" blocks for profile 2, and treats a
-five-hour status of "rejected" as the included window filling (overage starting) when
-the account allows overage. Weekly 98% still blocks. Profile 1 is never approved.
+Overage approval (WP-S2, Sarge 2026-12-03 9:36/9:39 AM PT): profile 2 overage is allowed
+only while ~/claude-jobs/approvals/overage-p2.json is a valid approval written by the Work
+page runner (overage_approval.py: account p2, until strictly in the future, at most 12 h
+from its at stamp and from now). While approved, the launch gate skips the "overage in
+use" block for profile 2 and accepts a status of "rejected". The 5-hour 98% and weekly
+98% blocks always apply; an approval never lifts them. A missing, malformed, expired or
+foreign file is no approval (fail closed). Profile 1 is never approved and its file is
+never read. This replaces the expired P2_OVERAGE_OK_UNTIL date (2026-12-03 08:00 PT).
 
 Never prints tokens or credential files.
 """
@@ -47,18 +50,36 @@ CLAUDE_BIN_DEFAULT = (
 )
 LAUNCH_UNDER = float(os.environ.get("CC_LAUNCH_UNDER", "0.98"))
 WEEKLY_LIMIT = float(os.environ.get("CC_GUARD_WEEKLY", "0.98"))
-# Exclusive end: at 08:00:00 PT the overnight profile-2 overage window is closed.
-P2_OVERAGE_OK_UNTIL = datetime(2026, 12, 3, 8, 0, 0, tzinfo=PT)
+# Tests point this at a temp dir; None means ~/claude-jobs/approvals. Not read from the env.
+APPROVALS_DIR: str | None = None
 
 
-def p2_overage_window_open(now: datetime | None = None) -> bool:
-    """True until P2_OVERAGE_OK_UNTIL (exclusive), America/Los_Angeles."""
-    now = now or datetime.now(PT)
-    if now.tzinfo is None:
-        now = now.replace(tzinfo=PT)
+def _approval_module():
+    """overage_approval.py from this file's directory, or None (then: never approved)."""
+    try:
+        here = os.path.dirname(os.path.abspath(__file__))
+        if here not in sys.path:
+            sys.path.insert(0, here)
+        import overage_approval
+        return overage_approval
+    except Exception:
+        return None
+
+
+def p2_overage_approved(now: datetime | None = None) -> bool:
+    """True only while the profile-2 approval file is valid (WP-S2). Fails closed."""
+    mod = _approval_module()
+    if mod is None:
+        return False
+    if now is None:
+        epoch = time.time()
     else:
-        now = now.astimezone(PT)
-    return now < P2_OVERAGE_OK_UNTIL
+        epoch = (now if now.tzinfo is not None else now.replace(tzinfo=PT)).timestamp()
+    try:
+        ok, _why, _until = mod.check("p2", now=epoch, approvals_dir=APPROVALS_DIR)
+    except Exception:
+        return False
+    return ok is True
 FRESH_MAX_AGE_S = int(os.environ.get("CC_PROBE_MAX_AGE_S", "600"))
 ALLOWED = ("allowed", "allowed_warning")
 
@@ -381,10 +402,11 @@ def gate_reasons(reading: dict | None, launch_under: float = LAUNCH_UNDER, profi
     seen = reading.get("seen_epoch")
     if seen is None or time.time() - seen > FRESH_MAX_AGE_S:
         why.append(f"fresh usage reading older than {FRESH_MAX_AGE_S // 60} min")
-    allow_p2 = profile == 2 and p2_overage_window_open(now)
+    # Profile 1 never consults an approval file (Sarge: Team overage never).
+    allow_p2 = profile == 2 and p2_overage_approved(now)
+    # 5 h 98% always blocks, approved or not (WP-S2 plan 6.2).
     if reading["util"] >= launch_under:
-        if not allow_p2:
-            why.append(f"fresh 5h {reading['util']:.0%} >= launch limit {launch_under:.0%}")
+        why.append(f"fresh 5h {reading['util']:.0%} >= launch limit {launch_under:.0%}")
     if reading.get("overage"):
         if not allow_p2:
             why.append("fresh reading: overage in use")
@@ -393,7 +415,7 @@ def gate_reasons(reading: dict | None, launch_under: float = LAUNCH_UNDER, profi
         why.append(f"fresh weekly {weekly:.0%} >= {WEEKLY_LIMIT:.0%} (weekly gate)")
     ok_st = ALLOWED
     if allow_p2:
-        # Included five-hour window full, overage starting — not a billing refusal.
+        # Approved overage: "rejected" is the included window filling, not a billing refusal.
         ok_st = ALLOWED + ("rejected",)
     if reading.get("status") not in ok_st or reading.get("fh_status") not in (None,) + ok_st:
         why.append(f"fresh usage status {reading.get('status')}/{reading.get('fh_status')}")
@@ -499,47 +521,55 @@ def emit_bash(result: dict) -> None:
 
 
 def _self_test() -> int:
-    """Dry check of the date-bounded profile-2 launch-gate exception. No API, no credentials."""
+    """Dry check of the profile-2 approval-file gate in a temp dir. No API, no credentials."""
+    import tempfile
+    global APPROVALS_DIR
     fails: list[str] = []
 
     def check(name, got, expect):
         if got != expect:
             fails.append(f"{name}: got {got!r}, expected {expect!r}")
 
-    before = datetime(2026, 12, 3, 7, 59, 59, tzinfo=PT)
-    at_end = datetime(2026, 12, 3, 8, 0, 0, tzinfo=PT)
-    check("window 07:59:59", p2_overage_window_open(before), True)
-    check("window 08:00:00", p2_overage_window_open(at_end), False)
+    def stamp(epoch):
+        return datetime.fromtimestamp(epoch, ZoneInfo("UTC")).strftime("%Y-%m-%dT%H:%M:%SZ")
 
-    now_s = time.time()
-    reading = {
-        "util": 0.985,
-        "weekly": 0.50,
-        "overage": True,
-        "status": "rejected",
-        "fh_status": "rejected",
-        "seen_epoch": now_s,
-        "note": "test",
-    }
-    check("p2 during window allows cap/overage/rejected", gate_reasons(reading, profile=2, now=before), [])
-    why_after = gate_reasons(reading, profile=2, now=at_end)
-    check("p2 after 8am blocks launch cap", any("launch limit" in w for w in why_after), True)
-    check("p2 after 8am blocks overage", any("overage in use" in w for w in why_after), True)
-    why_p1 = gate_reasons(reading, profile=1, now=before)
-    check("p1 during window still blocked", any("overage in use" in w or "launch limit" in w for w in why_p1), True)
-    weekly = dict(reading)
-    weekly["weekly"] = 0.99
-    why_w = gate_reasons(weekly, profile=2, now=before)
-    check("p2 weekly 98% still blocks during window", any("weekly" in w for w in why_w), True)
+    now_s = float(int(time.time()))
+    now = datetime.fromtimestamp(now_s, PT)
+    reading = {"util": 0.50, "weekly": 0.50, "overage": True, "status": "rejected",
+               "fh_status": "allowed", "seen_epoch": time.time(), "note": "test"}
+    saved = APPROVALS_DIR
+    APPROVALS_DIR = tempfile.mkdtemp(prefix="ccprofile-selftest-")
+    try:
+        os.chmod(APPROVALS_DIR, 0o700)
+
+        def approve(account, at, until):
+            path = os.path.join(APPROVALS_DIR, f"overage-{account}.json")
+            with open(path, "w", encoding="utf-8") as fh:
+                json.dump({"account": account, "user": "selftest", "at": stamp(at), "until": stamp(until),
+                           "duration_s": int(until - at), "reason": ""}, fh)
+            os.chmod(path, 0o600)
+
+        check("p2 no file blocks overage", "fresh reading: overage in use" in gate_reasons(reading, profile=2, now=now), True)
+        approve("p2", now_s - 60, now_s + 3600)
+        approve("p1", now_s - 60, now_s + 3600)
+        check("p2 approved allows overage/rejected", gate_reasons(reading, profile=2, now=now), [])
+        check("p2 approved 5h 98% still blocks",
+              any("launch limit" in w for w in gate_reasons(dict(reading, util=0.985), profile=2, now=now)), True)
+        check("p2 approved weekly 98% still blocks",
+              any("weekly" in w for w in gate_reasons(dict(reading, weekly=0.99), profile=2, now=now)), True)
+        check("p1 with a file still blocked", "fresh reading: overage in use" in gate_reasons(reading, profile=1, now=now), True)
+        late = datetime.fromtimestamp(now_s + 3600, PT)
+        check("p2 at until is expired", "fresh reading: overage in use" in gate_reasons(reading, profile=2, now=late), True)
+    finally:
+        APPROVALS_DIR = saved
 
     if fails:
         print("ccprofile self-test FAIL")
         for f in fails:
             print("  " + f)
         return 1
-    print("ccprofile self-test OK: p2 launch gate relaxed until 2026-12-03 08:00 PT, then auto-expires; p1 never")
-    print(f"  window open: {p2_overage_window_open()}")
-    print(f"  expires: {P2_OVERAGE_OK_UNTIL.strftime('%Y-%m-%d %H:%M %Z')}")
+    print("ccprofile self-test OK: p2 overage only with a valid approval file; 5 h and weekly 98% always block; p1 never")
+    print(f"  p2 approved now: {p2_overage_approved()}")
     return 0
 
 
