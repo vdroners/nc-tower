@@ -3,7 +3,7 @@
 - [x] T1 — one safe append helper | done | `4a2f1f6eb80a61b358425c991f1cb91058e62fa8`
 - [x] T2 — terminal audit, guarded publish, orphan recovery | done | `79efa40c16da4707f909a60b748e0ce87818f5f9`
 - [x] T3 — decoders and size cap | done | `8ede70072e56486c98b15dff0435e700ae57607b`
-- [ ] T4 — process verification and progress | in_progress
+- [x] T4 — process verification and progress | done | `96a05cab600024edbd67f7b8e710d3ca9d475696`
 
 ## T1 — append tests
 
@@ -115,7 +115,15 @@ $ /home/vdroners/claw/tools/bin/gitleaks git . --log-opts=main..HEAD --no-banner
 9:26PM INF no leaks found
 ```
 
-This scan covers the three implementation commits and the earlier WP-S1 branch history. `git diff --check d6522b4..HEAD` passed.
+This scan covers the three implementation commits and the earlier WP-S1 branch history. The same command, rerun through the T4 verification commit, returned:
+
+```text
+9:27PM INF 15 commits scanned.
+9:27PM INF scanned ~372586 bytes (372.59 KB) in 269ms
+9:27PM INF no leaks found
+```
+
+`git diff --check d6522b4..HEAD` passed.
 
 ### Write paths changed in round 3
 
