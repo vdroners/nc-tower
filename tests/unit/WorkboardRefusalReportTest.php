@@ -90,6 +90,29 @@ namespace {
 	}
 	check('empty token is a no-op', $threw === false);
 
+	// ---- fix r2 S8 (F9): repeated_key at preview is reported like every other preview refusal ----
+	$rk = TowerController::workboardRefusalReport('sarge', 'approve_overage', 'repeated_key');
+	check('repeated_key report keeps the verb token and the reason',
+		$rk === ['verb' => 'approve_overage', 'user' => 'sarge', 'reason' => 'repeated_key']);
+	check('repeated verb sent as a list is reported as invalid',
+		TowerController::workboardRefusalReport('sarge', ['pushdeploy_pause', 'merge'], 'repeated_key')['verb'] === 'invalid');
+	check('repeated_key is detected on the raw preview query',
+		TowerController::workboardRepeatedKey('verb=approve_overage&account=p2&account=p1') === true);
+	$srcPreview = (string) file_get_contents(__DIR__ . '/../../lib/Controller/TowerController.php');
+	$previewBody = '';
+	if (preg_match('/public function workboardPreview\(\): DataResponse \{(.*?)\n\t\}\n/s', $srcPreview, $m) === 1) {
+		$previewBody = $m[1];
+	}
+	$rkAt = strpos($previewBody, 'workboardRepeatedKey(');
+	$rkEnd = $rkAt === false ? false : strpos($previewBody, 'return new DataResponse', $rkAt);
+	$rkBranch = ($rkAt === false || $rkEnd === false) ? '' : substr($previewBody, $rkAt, $rkEnd - $rkAt);
+	check('preview repeated_key branch logs and reports before the 400',
+		strpos($rkBranch, '$this->logWorkboardRefusal(') !== false && strpos($rkBranch, "'repeated_key'") !== false
+		&& strpos($rkBranch, "\$params['verb'] ?? null") !== false);
+	check('preview repeated_key still answers 400',
+		$rkEnd !== false && preg_match("/return new DataResponse\(\['ok' => false, 'error' => 'bad_request', 'reason' => 'repeated_key'\], 400\);/",
+			substr($previewBody, (int) $rkEnd, 140)) === 1);
+
 	// ---- trap 74: the refusal POST is server to server, not a NoCSRF route ----
 	$src = (string) file_get_contents(__DIR__ . '/../../lib/Controller/TowerController.php');
 	$routes = (string) file_get_contents(__DIR__ . '/../../appinfo/routes.php');

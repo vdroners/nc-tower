@@ -544,6 +544,8 @@ class TowerController extends Controller {
 			$params[$key] = $value;
 		}
 		if (self::workboardRepeatedKey((string) ($_SERVER['QUERY_STRING'] ?? ''))) {
+			// Fix r2 S8: reported like every other preview refusal (verb token only).
+			$this->logWorkboardRefusal($this->userSession->getUser()?->getUID() ?? '', $params['verb'] ?? null, 'repeated_key');
 			return new DataResponse(['ok' => false, 'error' => 'bad_request', 'reason' => 'repeated_key'], 400);
 		}
 		$query = self::workboardPreviewQuery($params, time());
