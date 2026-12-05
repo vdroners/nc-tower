@@ -3,10 +3,10 @@
 
   overage_approval.py check <account>   exit 0 and print overage_approved=1 while approved,
                                          else exit 1 and print overage_approved=0 (exit 2: bad args)
-  overage_approval.py cursor-gate       exit 3 (refuse the launch) when a fresh Cursor pool
-                                         reading is at or above 100% (included pool spent, a launch
-                                         bills on-demand) and Cursor overage is not approved; else 0.
-                                         Prints cursor_overage=approved|off|unknown.
+  overage_approval.py cursor-gate       exit 3 (refuse the launch) unless Cursor overage is
+                                         approved or a fresh pool reading is under 100%. A spent
+                                         pool and an unknown reading (missing, stale, malformed)
+                                         both refuse. Prints cursor_overage=approved|off|unknown.
 
 Used by ccprofile.py and ccguard.py (import, same directory) and by codexjob and
 cursorjob (the CLI). Sarge 2026-12-03 9:36/9:39 AM PT: the launch guards read the
@@ -158,24 +158,28 @@ def cursor_gate(now: float | None = None, approvals_dir: str | None = None,
                 pool_path: str | None = None) -> tuple[bool, str, str]:
     """(launch_ok, state, reason). state: approved | off | unknown.
 
-    Refuses only on a fresh reading that proves the included pool is spent and no
-    valid cursor approval exists. A missing or stale reading is "unknown" and is
-    not refused here (jobqueue's fail-open convention; see the WP-S2 progress file).
+    A valid cursor approval allows. Otherwise only a fresh pool reading (under 24 h,
+    not from the future, a finite number) below 100% allows. A reading at or above
+    100% refuses (state off). A missing, stale, malformed, bool or non-finite reading
+    refuses too (state unknown): fail closed (WP-S2 fix r1, gate F1).
     """
     now = time.time() if now is None else float(now)
     ok, why, _until = check("cursor", now=now, approvals_dir=approvals_dir)
     if ok:
         return True, "approved", why
+    unknown = (False, "unknown", "cursor pool reading missing, stale or malformed; overage not approved: " + why)
     try:
         with open(pool_path or cursor_pool_path(), "rb") as fh:
             pool = json.loads(fh.read(READ_CAP))
+        if not isinstance(pool, dict):
+            return unknown
         pct, seen = pool.get("pct"), pool.get("as_of_epoch")
         if isinstance(pct, bool) or isinstance(seen, bool) or not isinstance(pct, (int, float)) \
                 or not isinstance(seen, (int, float)) or not math.isfinite(pct) or not math.isfinite(seen) \
                 or not (0 <= now - seen < POOL_FRESH_S):
-            return True, "unknown", "cursor pool reading missing or stale; " + why
+            return unknown
     except Exception:
-        return True, "unknown", "cursor pool reading missing or stale; " + why
+        return unknown
     if pct >= 100:
         return False, "off", f"cursor pool {pct:.0f}% (included pool spent); overage not approved: {why}"
     return True, "off", f"cursor pool {pct:.0f}%; " + why

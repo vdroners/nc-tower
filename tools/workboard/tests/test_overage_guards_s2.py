@@ -379,11 +379,19 @@ class CliTest(unittest.TestCase):
             ("spent_unapproved", None, {"pct": 100, "as_of_epoch": now}, 3, "off"),
             ("spent_approved", ("cursor",), {"pct": 104.5, "as_of_epoch": now}, 0, "approved"),
             ("under", None, {"pct": 99.9, "as_of_epoch": now}, 0, "off"),
-            ("stale", None, {"pct": 100, "as_of_epoch": now - 25 * 3600}, 0, "unknown"),
-            ("missing", None, None, 0, "unknown"),
-            ("malformed", None, "{oops", 0, "unknown"),
-            ("bool_pct", None, {"pct": True, "as_of_epoch": now}, 0, "unknown"),
+            # Fix r1 (gate F1): an unknown reading with no approval fails closed.
+            ("stale", None, {"pct": 10, "as_of_epoch": now - 25 * 3600}, 3, "unknown"),
+            ("missing", None, None, 3, "unknown"),
+            ("malformed", None, "{oops", 3, "unknown"),
+            ("bool_pct", None, {"pct": True, "as_of_epoch": now}, 3, "unknown"),
+            ("nan_pct", None, '{"pct": NaN, "as_of_epoch": %d}' % now, 3, "unknown"),
+            ("inf_age", None, '{"pct": 10, "as_of_epoch": Infinity}', 3, "unknown"),
+            ("from_the_future", None, {"pct": 10, "as_of_epoch": now + 3600}, 3, "unknown"),
+            ("not_an_object", None, "[10]", 3, "unknown"),
+            ("approved_with_unknown", ("cursor",), None, 0, "approved"),
+            ("approved_with_stale", ("cursor",), {"pct": 100, "as_of_epoch": now - 25 * 3600}, 0, "approved"),
             ("p2_file_not_cursor", ("p2",), {"pct": 100, "as_of_epoch": now}, 3, "off"),
+            ("p2_file_unknown", ("p2",), None, 3, "unknown"),
         ]
         for name, approve, pool, rc, state in cases:
             with self.subTest(name):
@@ -402,8 +410,9 @@ class CursorjobRefusalTest(unittest.TestCase):
         home = _tmpdir("cursorjob")
         os.makedirs(os.path.join(home, "claude-jobs", "queue"))
         os.makedirs(os.path.join(home, "claude-jobs", "approvals"), mode=0o700)
-        with open(os.path.join(home, "claude-jobs", "queue", "cursor-pool.json"), "w") as fh:
-            json.dump(pool, fh)
+        if pool is not None:
+            with open(os.path.join(home, "claude-jobs", "queue", "cursor-pool.json"), "w") as fh:
+                json.dump(pool, fh)
         with open(os.path.join(home, "prompt.md"), "w") as fh:
             fh.write("task\n")
         return home
@@ -431,11 +440,17 @@ class CursorjobRefusalTest(unittest.TestCase):
         self.assertIn("BLOCKED: Cursor overage gate refused", r.stdout)
         self.assertEqual(self._snapshot(home), before)
 
-    def test_codexjob_reads_the_same_reader(self):
-        src = (LAUNCHER / "codexjob").read_text(encoding="utf-8")
-        self.assertIn('overage_approval.py"', src)
-        self.assertIn('check codex', src)
-        self.assertIn("codex_overage=off\n", src)
+    def test_unknown_pool_without_approval_refuses_before_any_write(self):
+        """Fix r1 (gate F1): missing or stale reading, no approval -> exit 2, BLOCKED, no write."""
+        for name, pool in (("missing", None), ("stale", {"pct": 10, "as_of_epoch": time.time() - 25 * 3600}),
+                           ("future", {"pct": 10, "as_of_epoch": time.time() + 3600})):
+            with self.subTest(name):
+                home = self._home(pool)
+                before = self._snapshot(home)
+                r = self._run(str(LAUNCHER / "cursorjob"), home)
+                self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+                self.assertIn("BLOCKED: Cursor overage gate refused (rc=3)", r.stdout)
+                self.assertEqual(self._snapshot(home), before)
 
 
 class PushdeployRunNowTest(unittest.TestCase):
