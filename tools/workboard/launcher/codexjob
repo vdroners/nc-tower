@@ -77,10 +77,21 @@ push_allowed() {
 # audit-nc-gcs / audit-nc_gcs / nc-gcs -> nc_gcs; audit-continuity -> continuity
 # First reviews/*.md path named in a prompt, if any.
 review_path_from_prompt() {
-  local f=$1 p
+  # Always return 0: under `set -e`, a missing path must not abort the launcher
+  # after pregate pass (rev-ortho-ux-measure-honest, 2026-12-04 4:17 AM PT).
+  local f=$1 p rel
   [ -f "$f" ] || return 0
   p=$(grep -oE '/home/vdroners/claude-jobs/reviews/[A-Za-z0-9._-]+\.md' "$f" | head -1) || true
-  [ -n "$p" ] && printf '%s\n' "$p"
+  if [ -z "$p" ]; then
+    rel=$(grep -oE 'reviews/[A-Za-z0-9._-]+\.md' "$f" | head -1) || true
+    if [ -n "$rel" ]; then
+      p="${reviews_dir}/${rel#reviews/}"
+    fi
+  fi
+  if [ -n "$p" ]; then
+    printf '%s\n' "$p"
+  fi
+  return 0
 }
 
 audit_app_from_name() {
@@ -220,6 +231,14 @@ if [ "${1:-}" = "--_run" ]; then
   report=${8:-}
   created_wt=${9:-}
 
+  # Refuse an empty name before taking the Codex lock or writing notify/.md
+  # (2026-12-04 04:40:29 PT: `codexjob --_run` with no name stole .lock,
+  # wrote done.log with a blank name, and jobqueue finish posted notify/.md).
+  if [ -z "$name" ]; then
+    echo "codexjob: refusing --_run with empty job name" >&2
+    exit 2
+  fi
+
   mkdir -p "$jobs_dir" "$reviews_dir"
   [ "$mode" = audit ] && mkdir -p "$audit_dir"
   lock="${JOB_LOCK:-${jobs_dir}/.lock}"
@@ -316,7 +335,7 @@ if [ "${1:-}" = "--_run" ]; then
     fi
     if [ -n "$report" ] && [ ! -s "$report" ]; then
       mkdir -p "$(dirname "$report")"
-      if [ -s "$last_msg" ]; then
+      if [ -s "$last_msg" ] && grep -Ei -q '^VERDICT:[[:space:]]*[^[:space:]]' "$last_msg"; then
         cp "$last_msg" "$report"
         echo "===== recovered report from last message -> ${report} =====" >> "$log"
       else
@@ -336,7 +355,14 @@ for line in open(log, errors="replace"):
     if obj.get("type") == "item.completed" and item.get("type") == "agent_message" and item.get("text"):
         texts.append(item["text"])
 if texts:
-    open(dest, "w").write(texts[-1].rstrip() + "\n")
+    msg = texts[-1].rstrip() + "\n"
+    import re as _re
+    if _re.search(r"(?im)^VERDICT:\s*\S", msg):
+        open(dest, "w").write(msg)
+    else:
+        # Do not create a review file from a non-verdict last message
+        # (rev-wp-u3 2026-12-04: recovered Composer-required refusal looked like a report).
+        pass
 ' "$log" "$report" || true
         [ -s "$report" ] && echo "===== recovered report from log -> ${report} =====" >> "$log"
       fi
@@ -417,6 +443,19 @@ done
 
 name=$1; pf=$2; dir=${3:-$repo_default}
 [ -n "$name" ] && [ -f "$pf" ] || { echo "usage: codexjob [--audit|--review] <name> <prompt-file> [dir]"; exit 1; }
+
+# Unified Codex priority (jobadvance yield-check). Same engine as joblock.sh.
+# Fail-open on errors; only exit 3 defers. CODEX_PRIORITY_SKIP=1 bypasses this hook.
+# joblock.sh also yield-checks on acquire; this catches any codexjob path that
+# reaches here first. Read-only: no double launch.
+if [ "${CODEX_PRIORITY_SKIP:-0}" != 1 ] && [ -x "${JOBADVANCE_BIN:-$HOME/.local/bin}/jobadvance.py" ]; then
+  _yrc=0
+  /usr/bin/python3 "${JOBADVANCE_BIN:-$HOME/.local/bin}/jobadvance.py" yield-check --name "$name" || _yrc=$?
+  if [ "$_yrc" = 3 ]; then
+    exit 3
+  fi
+  unset _yrc
+fi
 
 # Flags (--audit / --review) already set $mode. Infer from env or the job name only
 # when the caller left the default build mode.

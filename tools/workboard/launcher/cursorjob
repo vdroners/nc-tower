@@ -5,6 +5,11 @@
 set -e
 name=$1; pf=$2; dir=${3:-/media/4TB/nc-gcs}
 [ -n "$name" ] && [ -f "$pf" ] || { echo "usage: cursorjob <name> <prompt-file> [dir]"; exit 1; }
+# Sarge 2026-12-03 18:53 PT: no new Cursor launches while CURSOR_RESERVE exists.
+if [ -f "$HOME/claude-jobs/queue/CURSOR_RESERVE" ]; then
+  echo "BLOCKED: Cursor reserved (Sarge 2026-12-03 18:53 PT); no new Cursor launches until he lifts ~/claude-jobs/queue/CURSOR_RESERVE"
+  exit 2
+fi
 # Cheap pre-gate checks before any paid review (Sarge 2026-12-02). Exit 10: skip the gate, go to the fix round.
 # SKIP_PREGATE=1 if a watcher already ran pregate (auto-gate-merge / Track A launch_gate).
 if [ -f "$HOME/.local/bin/gatehook.sh" ]; then
