@@ -102,6 +102,8 @@ Re-grepped the lines added this round (`git diff ca6f9de..HEAD`, non-test `.py`/
 5. **At-least-once ingest**: after a crash mid-ingest, the canonical log can hold a duplicate sidecar line (same `at`, `uuid`, `verb`, `outcome`). Readers should treat an identical repeated line as one event.
 6. `tools/workboard/launcher/tests/test_install.sh` already fails at `ca6f9de` (and here) on drift against its pinned base; not touched beyond the two unit checks.
 
+7. **Round 3 runner and sidecar.** Deploy both from the same revision so both writers use the shared append helper. Their service identities need read and write access to their existing audit and event logs for tail repair. The first command pass creates `<commands>/.runner.lock`. A full pass finalizes stranded processing entries as `unknown / runner_interrupted`. The ingest timer continues to ingest mirror records only.
+
 ## Progress copies
 
 ```
