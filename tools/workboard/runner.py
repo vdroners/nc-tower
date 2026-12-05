@@ -1250,10 +1250,12 @@ def _requested_until(record: dict[str, Any], now: float) -> float:
 def _do_approve_overage(cfg: Config, record: dict[str, Any], board: dict[str, Any]) -> dict[str, Any]:
     account = record["args"]["account"]
     path = _overage_path(cfg, account)
-    now = _now(cfg)
-    until = _requested_until(record, now)
     confirmed = _confirmed_overage_until(_confirmed_facts(record, board))
     with _overage_lock(cfg):
+        # Fix r2 S5: one clock sample taken after the lock wait, for the live
+        # read, the window check and the payload.
+        now = _now(cfg)
+        until = _requested_until(record, now)
         live = _live_overage_until(cfg, account, now)
         if not _same_second(live, confirmed):
             raise Refuse("stale_overage")
@@ -1273,10 +1275,10 @@ def _do_shorten_overage(cfg: Config, record: dict[str, Any], board: dict[str, An
     """R7: one-confirm C1. Only a sooner, still-future until on an active approval."""
     account = record["args"]["account"]
     path = _overage_path(cfg, account)
-    now = _now(cfg)
-    until = _requested_until(record, now)
     confirmed = _confirmed_overage_until(_confirmed_facts(record, board))
     with _overage_lock(cfg):
+        now = _now(cfg)  # fix r2 S5: after the lock wait, used for every check below
+        until = _requested_until(record, now)
         live = _live_overage_until(cfg, account, now)
         if not _same_second(live, confirmed):
             raise Refuse("stale_overage")
@@ -1552,6 +1554,8 @@ def _wake(cfg: Config, record: dict[str, Any], ok: bool, outcome: str, detail: s
           result: dict[str, Any] | None) -> None:
     """One wake notice after the audit line. Best effort: never changes the outcome."""
     verb = record.get("verb") if isinstance(record, dict) else None
+    if not isinstance(verb, str):  # fix r2 S6: a tampered list/dict verb is not hashable
+        return
     if ok and verb in WAKE_ON_SUCCESS:
         status, level = "approval", "ACT"
     elif not ok and verb in WAKE_ON_REFUSAL:
@@ -1569,7 +1573,7 @@ def _wake(cfg: Config, record: dict[str, Any], ok: bool, outcome: str, detail: s
                 _warn("wake notice unavailable")
                 return
             notify = _load_jobqueue(path).notify_webhook
-        notify(
+        code = notify(
             job="workboard",
             status=status,
             summary=f"workboard {status}: {text}",
@@ -1578,6 +1582,11 @@ def _wake(cfg: Config, record: dict[str, Any], ok: bool, outcome: str, detail: s
             extra={"wake": True, "wake_lines": [f"WAKE {level} workboard {status} {text}"]},
         )
     except Exception:
+        _warn("wake notice failed")
+        return
+    # Fix r2 S7: notify_webhook returns the HTTP status, or None when it could
+    # not send. Anything but a 2xx is the same failure as an exception.
+    if not isinstance(code, int) or isinstance(code, bool) or not 200 <= code <= 299:
         _warn("wake notice failed")
 
 
@@ -1619,8 +1628,16 @@ def _finish(
         outcome = "ok" if ok else "refused"
         if ok and isinstance(result, dict) and result.get("outcome") == "adjusted":
             outcome = "adjusted"
-    _audit(cfg, record, outcome, detail, command_id, result if ok else None)
-    _wake(cfg, record, ok, outcome, detail, result if ok else None)
+    # Fix r2 S6: done/ is written. No post-step may abort the pass; each
+    # failure is one fixed word and the processing file is still removed.
+    try:
+        _audit(cfg, record, outcome, detail, command_id, result if ok else None)
+    except Exception:
+        _warn("audit step failed")
+    try:
+        _wake(cfg, record, ok, outcome, detail, result if ok else None)
+    except Exception:
+        _warn("wake notice failed")
     processing = cfg.commands_dir / "processing" / f"{command_id}.json"
     try:
         processing.unlink()
