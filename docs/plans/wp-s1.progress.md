@@ -4,6 +4,8 @@ Plan: `docs/plans/work-page-redesign.md` r3 (local main `46217ae`), section 6 an
 
 Session note: the first session crashed at turn 46 with about 850 lines uncommitted. This session reviewed that work, fixed it (`validate_request` never returned its record), finished it and committed it.
 
+> **Fix round 1 (2026-12-04):** gate `rev-wp-s1` FIX NEEDED and Alfred's line review were addressed in `docs/plans/wp-s1-fix-r1.progress.md` (items R1 to R10; F8 rejected by Alfred). Several "Found, not fixed" entries below (wake notice, PHP refusals in the audit, run-now head) are resolved there.
+
 ## Items
 
 - [x] 1. Approval store under `~/claude-jobs/approvals/overage-<account>.json` with fields `{account, user, at, until, duration_s, reason}`. The write is atomic: temp file in the same dir (O_EXCL, O_NOFOLLOW, 0600), fsync, rename, then fsync of the dir. A symlink or non-file at the target is refused. A failed rename leaves no file and is reported `unknown`. (commit 579fab6)
