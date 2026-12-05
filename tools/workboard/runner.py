@@ -229,12 +229,19 @@ def _atomic_json(final: Path, payload: dict[str, Any], shared: bool = False) -> 
     data = (json.dumps(payload, sort_keys=True, separators=(",", ":")) + "\n").encode("utf-8")
     fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, mode)
     try:
-        os.fchmod(fd, mode)
-        allowlist().write_all(fd, data)
-        os.fsync(fd)
-    finally:
-        os.close(fd)
-    os.replace(tmp, final)
+        try:
+            os.fchmod(fd, mode)
+            allowlist().write_all(fd, data)
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        os.replace(tmp, final)
+    except OSError:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        raise
 
 
 def _append_line(path: Path, line: str) -> None:
@@ -1615,26 +1622,35 @@ def _finish(
     # R2: a retry with the same key inside the window finds this file.
     body.update(_replay_fields(record))
     done = cfg.commands_dir / "done" / f"{command_id}.json"
-    _atomic_json(done, body, shared=True)
     if outcome is None:
         outcome = "ok" if ok else "refused"
         if ok and isinstance(result, dict) and result.get("outcome") == "adjusted":
             outcome = "adjusted"
-    # Fix r2 S6: done/ is written. No post-step may abort the pass; each
-    # failure is one fixed word and the processing file is still removed.
+    # Record the execution outcome even when publishing done/ fails.
     try:
         _audit(cfg, record, outcome, detail, command_id, result if ok else None)
     except Exception:
         _warn("audit step failed")
+    published = False
+    for _ in range(2):
+        try:
+            _atomic_json(done, body, shared=True)
+        except OSError:
+            continue
+        published = True
+        break
+    if not published:
+        _warn("done publish failed")
     try:
         _wake(cfg, record, ok, outcome, detail, result if ok else None)
     except Exception:
         _warn("wake notice failed")
-    processing = cfg.commands_dir / "processing" / f"{command_id}.json"
-    try:
-        processing.unlink()
-    except OSError:
-        pass
+    if published:
+        processing = cfg.commands_dir / "processing" / f"{command_id}.json"
+        try:
+            processing.unlink()
+        except OSError:
+            pass
     return {"uuid": command_id, "ok": ok, "reason": detail, "result": result, "outcome": outcome}
 
 
@@ -1871,19 +1887,62 @@ def _pending_order(path: Path) -> tuple[int, float, str]:
     return (0, stamp, path.name) if stamp is not None else (1, 0.0, path.name)
 
 
-def process_pending(cfg: Config) -> list[dict[str, Any]]:
-    """Claim each pending file once and finish it. Returns one outcome per file."""
-    ingest_sidecar_audit(cfg)
-    pending = cfg.commands_dir / "pending"
-    if not pending.is_dir():
-        return []
-    outcomes: list[dict[str, Any]] = []
-    for path in sorted((p for p in pending.glob("*.json") if p.is_file()), key=_pending_order):
-        claimed = _claim(cfg, path)
-        if claimed is None:
+def _read_command(path: Path) -> dict[str, Any]:
+    """Read a bounded command record, raising on unreadable or invalid data."""
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as stream:
+        raw = stream.read(65536 + 1)
+    if len(raw) > 65536:
+        raise ValueError("invalid_command")
+    record = json.loads(raw.decode("utf-8"))
+    if not isinstance(record, dict):
+        raise ValueError("invalid_command")
+    return record
+
+
+def _recover_processing(cfg: Config) -> None:
+    """Finalize stranded commands without dispatching any of them."""
+    processing = cfg.commands_dir / "processing"
+    done = cfg.commands_dir / "done"
+    for path in sorted(processing.glob("*.json")):
+        if not path.is_file():
             continue
-        outcomes.append(_handle(cfg, claimed))
-    return outcomes
+        if (done / path.name).is_file():
+            try:
+                path.unlink()
+            except OSError:
+                pass
+            continue
+        try:
+            loaded = _read_command(path)
+        except (OSError, ValueError, RecursionError):
+            loaded = {}
+        record = {
+            **_replay_fields(loaded),
+            "verb": _safe_token(loaded.get("verb"), 40) or "invalid",
+            "user": _safe_token(loaded.get("user"), 64),
+            "args": _safe_args(loaded.get("args")),
+            "preview_hash": _safe_token(loaded.get("preview_hash"), 64),
+        }
+        _finish(cfg, path.stem, False, "runner_interrupted", None, record, outcome="unknown")
+
+
+def process_pending(cfg: Config) -> list[dict[str, Any]]:
+    """Recover stranded commands, then return one outcome per claimed pending file."""
+    allowlist().ensure_shared_dir(cfg.commands_dir)
+    try:
+        with _flock(cfg.commands_dir / ".runner.lock", blocking=False):
+            _recover_processing(cfg)
+            ingest_sidecar_audit(cfg)
+            pending = cfg.commands_dir / "pending"
+            outcomes: list[dict[str, Any]] = []
+            for path in sorted((p for p in pending.glob("*.json") if p.is_file()), key=_pending_order):
+                claimed = _claim(cfg, path)
+                if claimed is not None:
+                    outcomes.append(_handle(cfg, claimed))
+            return outcomes
+    except Refuse:
+        return []  # another runner holds the lock
 
 
 def main(argv: list[str] | None = None) -> int:

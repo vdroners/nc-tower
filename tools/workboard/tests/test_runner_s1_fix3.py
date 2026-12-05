@@ -2,6 +2,7 @@
 
 import contextlib
 import errno
+import fcntl
 import io
 import json
 import os
@@ -108,4 +109,131 @@ class AuditAppendTest(fix1.FixBase):
             self.assertEqual(json.loads(cursor.read_bytes())["offset"], 0)
             runner.allowlist().append_audit(mirror, {"source": "sidecar", "verb": "ack_problem"})
             self.assertEqual(runner.ingest_sidecar_audit(self.cfg), 1)
+        self.assertEqual(self.audit(), [{"source": "sidecar", "verb": "ack_problem"}])
+
+
+class CompletionRecoveryTest(fix1.FixBase):
+    def strand(self, record):
+        uid = self.plant(record)
+        pending = self.commands / "pending" / f"{uid}.json"
+        claimed = self.commands / "processing" / pending.name
+        claimed.parent.mkdir(exist_ok=True)
+        pending.rename(claimed)
+        return uid, claimed
+
+    def test_t2_failed_resume_completion_keeps_audit_and_later_pause_runs(self):
+        self.board()
+        record = self.confirmed("pushdeploy_resume", {}, idempotency_key="resume",
+                                requested_at=runner._iso(fix1.NOW - 1))
+        resume = self.plant(record)
+        pause = self.plant(self.record("pushdeploy_pause", {}, idempotency_key="pause",
+                                      requested_at=runner._iso(fix1.NOW)))
+        write = os.write
+        short_writes = []
+        enabled_at_pause = []
+        actions = runner._ACTIONS
+        real_pause, real_resume = actions["pushdeploy_pause"], actions["pushdeploy_resume"]
+
+        def write_with_failed_done(fd, data):
+            if f"/tmp/.{resume}.json." not in fix2._fd_path(fd):
+                return write(fd, data)
+            if bytes(data).startswith(b"{"):
+                short_writes.append(fd)
+                return write(fd, data[:5])
+            raise OSError(errno.EIO, "injected")
+
+        def observe_pause(cfg, record, board):
+            enabled_at_pause.append(cfg.pushdeploy_enabled.exists())
+            return real_pause(cfg, record, board)
+
+        stderr = io.StringIO()
+        do_resume = mock.Mock(wraps=real_resume)
+        with (mock.patch("os.write", write_with_failed_done),
+              mock.patch.dict(actions, {"pushdeploy_resume": do_resume, "pushdeploy_pause": observe_pause}),
+              contextlib.redirect_stderr(stderr)):
+            outcomes = runner.process_pending(self.cfg)
+            self.assertEqual([row["uuid"] for row in outcomes], [resume, pause])
+            self.assertEqual(len(short_writes), 2)
+            self.assertEqual(stderr.getvalue(), "workboard-runner: done publish failed\n")
+            self.assertEqual(enabled_at_pause, [True])
+            self.assertFalse(self.cfg.pushdeploy_enabled.exists())
+            self.assertTrue(self.done(pause)["ok"])
+            self.assertFalse((self.commands / "done" / f"{resume}.json").exists())
+            self.assertTrue((self.commands / "processing" / f"{resume}.json").is_file())
+            self.assertEqual([row["outcome"] for row in self.audit() if row["uuid"] == resume],
+                             ["started", "ok"])
+        with mock.patch.dict(actions, {"pushdeploy_resume": do_resume}):
+            runner.process_pending(self.cfg)
+        do_resume.assert_called_once()
+        self.assertFalse(self.cfg.pushdeploy_enabled.exists())
+        self.assertEqual(self.done(resume), {
+            "ok": False, "state": "unknown", "reason": "runner_interrupted",
+            "finished_at": runner._iso(fix1.NOW), "idempotency_key": record["idempotency_key"],
+            "requested_at": record["requested_at"],
+        })
+        recovered = [row for row in self.audit() if row["uuid"] == resume and row["outcome"] == "unknown"]
+        self.assertEqual([row["reason"] for row in recovered], ["runner_interrupted"])
+        self.assertEqual(list((self.commands / "processing").iterdir()), [])
+
+    def test_t2_one_failed_publish_retries_after_audit(self):
+        self.board()
+        uid = self.plant(self.record("pushdeploy_pause", {}))
+        publish = runner._atomic_json
+        attempts = []
+
+        def fail_once(path, payload, *, shared):
+            attempts.append(path)
+            self.assertEqual([(row["uuid"], row["outcome"]) for row in self.audit()], [(uid, "ok")])
+            if len(attempts) == 1:
+                raise OSError(errno.EIO, "injected")
+            publish(path, payload, shared=shared)
+
+        with mock.patch.object(runner, "_atomic_json", side_effect=fail_once):
+            runner.process_pending(self.cfg)
+        self.assertEqual(attempts, [self.commands / "done" / f"{uid}.json"] * 2)
+        self.assertTrue(self.done(uid)["ok"])
+        self.assertEqual(list((self.commands / "processing").iterdir()), [])
+
+    def test_t2_recovery_removes_processing_when_done_already_exists(self):
+        uid, claimed = self.strand(self.record("pushdeploy_pause", {}))
+        done = self.commands / "done" / claimed.name
+        original = {"ok": True, "result": {"enabled": False}}
+        runner._atomic_json(done, original, shared=True)
+        self.assertEqual(runner.process_pending(self.cfg), [])
+        self.assertFalse(claimed.exists())
+        self.assertEqual(self.done(uid), original)
+        self.assertFalse(self.cfg.audit_log.exists())
+
+    def test_t2_recovery_twice_is_a_noop_on_the_second_pass(self):
+        uid, claimed = self.strand(self.record("pushdeploy_pause", {}, reason="user supplied"))
+        runner.process_pending(self.cfg)
+        self.assertFalse(claimed.exists())
+        self.assertEqual(self.done(uid)["state"], "unknown")
+        self.assertEqual([(row["outcome"], row["reason"]) for row in self.audit()],
+                         [("unknown", "runner_interrupted")])
+        before = self.cfg.audit_log.read_bytes()
+        self.assertEqual(runner.process_pending(self.cfg), [])
+        self.assertEqual(self.cfg.audit_log.read_bytes(), before)
+
+    def test_t2_held_runner_lock_skips_recovery_ingest_and_pending(self):
+        self.board()
+        pending = self.plant(self.record("pushdeploy_pause", {}))
+        _, claimed = self.strand(self.record("pushdeploy_pause", {}))
+        runner.allowlist().append_audit(self.cfg.audit_mirror, {"source": "sidecar", "verb": "ack_problem"})
+        with (self.commands / ".runner.lock").open("w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.assertEqual(runner.process_pending(self.cfg), [])
+        self.assertTrue(claimed.is_file())
+        self.assertTrue((self.commands / "pending" / f"{pending}.json").is_file())
+        self.assertFalse(self.cfg.audit_log.exists())
+        self.assertFalse((self.cfg.audit_mirror.parent / ".ingest.lock").exists())
+
+    def test_t2_ingest_only_leaves_orphans_and_runs_under_a_held_runner_lock(self):
+        _, claimed = self.strand(self.record("pushdeploy_pause", {}))
+        runner.allowlist().append_audit(self.cfg.audit_mirror, {"source": "sidecar", "verb": "ack_problem"})
+        with (self.commands / ".runner.lock").open("w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            with mock.patch.object(runner, "config_from_env", return_value=self.cfg):
+                self.assertEqual(runner.main(["--ingest-only"]), 0)
+        self.assertTrue(claimed.is_file())
         self.assertEqual(self.audit(), [{"source": "sidecar", "verb": "ack_problem"}])
