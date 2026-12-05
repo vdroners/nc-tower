@@ -1677,6 +1677,7 @@ def _claim(cfg: Config, path: Path) -> Path | None:
 
 
 INGEST_CURSOR_NAME = ".audit-ingest.cursor"
+INGEST_LOCK_NAME = ".ingest.lock"
 INGEST_MAX_BYTES = 8 * 1048576
 
 
@@ -1754,15 +1755,34 @@ def _ingest_entry(raw: bytes) -> dict[str, Any] | None:
 def ingest_sidecar_audit(cfg: Config) -> int:
     """Copy new sidecar lines from the mirror into the canonical log (R6c).
 
-    A byte-offset cursor next to the mirror (inode + offset, atomic write)
-    survives a restart. A shrunk or replaced mirror is read from the start.
-    The cursor moves before the append, so a line is never ingested twice; a
-    failed append moves it back to that line. Runner lines are skipped: the
-    runner already wrote them to the canonical log.
+    Delivery is at-least-once (fix r2 S2): the byte-offset cursor next to the mirror
+    (inode + offset, atomic write) is written only after the lines are
+    appended, and on a failed append only past the lines already appended. A
+    kill between an append and the cursor write can ingest that batch again on
+    the next run; it never skips a line. A shrunk or replaced mirror is read
+    from the start. Runner lines are skipped: the runner already wrote them to
+    the canonical log.
+
+    One ingest at a time (fix r2 S3): an exclusive non-blocking flock on
+    <mirror dir>/.ingest.lock is held for the whole ingest. If another ingest
+    (the timer or the path-triggered runner) holds it, this returns 0 quietly.
     """
     if cfg.audit_mirror is None:
         return 0
     mirror = Path(cfg.audit_mirror)
+    if not mirror.parent.is_dir():
+        return 0
+    try:
+        with _flock(mirror.parent / INGEST_LOCK_NAME, blocking=False):
+            return _ingest_locked(cfg, mirror)
+    except Refuse:
+        return 0  # another ingest holds the lock
+    except OSError:
+        _warn("audit ingest unavailable")
+        return 0
+
+
+def _ingest_locked(cfg: Config, mirror: Path) -> int:
     cursor_path = mirror.parent / INGEST_CURSOR_NAME
     try:
         fd = os.open(str(mirror), os.O_RDONLY | os.O_NOFOLLOW)
@@ -1775,7 +1795,7 @@ def ingest_sidecar_audit(cfg: Config) -> int:
         st = os.fstat(fd)
         cursor = _read_cursor(cursor_path)
         if cursor is None:
-            # Corrupt cursor: start at the end rather than ingest twice.
+            # Corrupt cursor: start at the end rather than ingest the whole file again.
             _warn("audit ingest cursor reset")
             cursor = (st.st_size, st.st_ino)
         offset, ino = cursor
@@ -1796,23 +1816,23 @@ def ingest_sidecar_audit(cfg: Config) -> int:
             _write_cursor(cursor_path, offset, st.st_ino)
         return 0
     chunks = raw[: end + 1].split(b"\n")[:-1]
-    if not _write_cursor(cursor_path, offset + end + 1, st.st_ino):
-        _warn("audit ingest cursor unwritable")
-        return 0
     written = 0
-    position = offset
-    for chunk in chunks:
-        entry = _ingest_entry(chunk)
-        if entry is not None:
-            try:
-                _append_line(cfg.audit_log, json.dumps(entry, sort_keys=True, separators=(",", ":")))
-            except OSError:
-                _warn("audit ingest append failed")
-                if not _write_cursor(cursor_path, position, st.st_ino):
-                    _warn("audit ingest cursor unwritable")
-                return written
-            written += 1
-        position += len(chunk) + 1
+    position = offset  # end of the last line already appended (or skipped)
+    try:
+        for chunk in chunks:
+            entry = _ingest_entry(chunk)
+            if entry is not None:
+                try:
+                    _append_line(cfg.audit_log, json.dumps(entry, sort_keys=True, separators=(",", ":")))
+                except OSError:
+                    _warn("audit ingest append failed")
+                    break
+                written += 1
+            position += len(chunk) + 1
+    finally:
+        # Also on an interrupt: advance only past what was appended.
+        if (position != cursor[0] or ino != st.st_ino) and not _write_cursor(cursor_path, position, st.st_ino):
+            _warn("audit ingest cursor unwritable")
     return written
 
 
@@ -1848,8 +1868,18 @@ def process_pending(cfg: Config) -> list[dict[str, Any]]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    del argv
-    process_pending(config_from_env())
+    """No arguments: one pass over pending/ (the path unit). ``--ingest-only``:
+    copy new sidecar audit lines and touch no command (the timer unit, fix r2 S3)."""
+    import argparse
+
+    parser = argparse.ArgumentParser(prog="runner.py", add_help=False)
+    parser.add_argument("--ingest-only", action="store_true")
+    args = parser.parse_args(sys.argv[1:] if argv is None else list(argv))
+    cfg = config_from_env()
+    if args.ingest_only:
+        ingest_sidecar_audit(cfg)
+        return 0
+    process_pending(cfg)
     return 0
 
 
