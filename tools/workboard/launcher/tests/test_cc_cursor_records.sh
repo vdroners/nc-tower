@@ -71,6 +71,9 @@ for path in glob.glob(os.path.join(sys.argv[1], "*.json")):
 ' "$HOME/claude-jobs/runs")
 [ "$cc_rec" = yes ]
 
+# WP-S2 fix r1: the Cursor overage gate fails closed without a fresh pool reading, so seed one
+# under 100% in the temp HOME (no approval file; the gate answers cursor_overage=off).
+printf '{"pct": 10, "as_of_epoch": %s}\n' "$(date +%s)" > "$HOME/claude-jobs/queue/cursor-pool.json"
 printf 'Title: Cursor fixture\nWhy: prove the record\n' > "$HOME/cur-prompt.md"
 printf -- '- [x] One — done — %s\n' "$sha" > "$HOME/claude-jobs/a0cur.progress.md"
 CURSOR_BIN="$HOME/bin/cursor-agent" CURSOR_FOREGROUND=1 CURSOR_RTK=0 \
