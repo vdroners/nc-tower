@@ -1143,7 +1143,7 @@ def _read_overage(path: Path) -> dict[str, Any] | None:
         return None
     try:
         data = json.loads(os.read(fd, 65536))
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return None
     finally:
         os.close(fd)
@@ -1657,11 +1657,9 @@ def _finish(
 def _handle(cfg: Config, claimed: Path) -> dict[str, Any]:
     command_id = claimed.stem
     try:
-        loaded = json.loads(claimed.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError, UnicodeError):
-        return _finish(cfg, command_id, False, "invalid_command", None, {})
-    if not isinstance(loaded, dict):
-        return _finish(cfg, command_id, False, "invalid_command", None, {})
+        loaded = _read_command(claimed)
+    except (OSError, ValueError, RecursionError):
+        return _finish(cfg, command_id, False, "invalid_command", None, {"verb": "invalid"})
     mod = allowlist()
     # Re-validate with the runner's clock: an overage window that lapsed while
     # the file waited is refused here (until_past).
@@ -1716,7 +1714,7 @@ def _read_cursor(path: Path) -> tuple[int, int | None] | None:
         return None
     try:
         data = json.loads(os.read(fd, 4096))
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return None
     finally:
         os.close(fd)
@@ -1752,7 +1750,7 @@ def _ingest_entry(raw: bytes) -> dict[str, Any] | None:
     mod = allowlist()
     try:
         row = json.loads(raw.decode("utf-8"))
-    except (UnicodeError, ValueError):
+    except (ValueError, RecursionError):
         return None
     if not isinstance(row, dict) or row.get("source") != "sidecar":
         return None
@@ -1873,26 +1871,23 @@ def _ingest_locked(cfg: Config, mirror: Path) -> int:
 
 def _pending_order(path: Path) -> tuple[int, float, str]:
     """requested_at ascending, then name; a file without a good stamp goes last (R10)."""
-    stamp = None
     try:
-        fd = os.open(str(path), os.O_RDONLY | os.O_NOFOLLOW)
-        try:
-            data = json.loads(os.read(fd, 65536))
-        finally:
-            os.close(fd)
-        if isinstance(data, dict):
-            stamp = allowlist().parse_requested_at(data.get("requested_at"))
-    except (OSError, ValueError):
+        record = _read_command(path)
+        stamp = allowlist().parse_requested_at(record.get("requested_at"))
+    except (OSError, ValueError, RecursionError):
         stamp = None
     return (0, stamp, path.name) if stamp is not None else (1, 0.0, path.name)
+
+
+COMMAND_MAX_BYTES = 65536
 
 
 def _read_command(path: Path) -> dict[str, Any]:
     """Read a bounded command record, raising on unreadable or invalid data."""
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, "rb") as stream:
-        raw = stream.read(65536 + 1)
-    if len(raw) > 65536:
+        raw = stream.read(COMMAND_MAX_BYTES + 1)
+    if len(raw) > COMMAND_MAX_BYTES:
         raise ValueError("invalid_command")
     record = json.loads(raw.decode("utf-8"))
     if not isinstance(record, dict):

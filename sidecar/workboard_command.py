@@ -860,7 +860,7 @@ def read_audit(limit: Any = 100, commands_dir: str | Path | None = None, mask: C
     for text in reversed(lines):
         try:
             row = json.loads(text)
-        except json.JSONDecodeError:
+        except (ValueError, RecursionError):
             continue
         if not isinstance(row, dict):
             continue
@@ -944,7 +944,7 @@ def _iter_command_payloads(root: Path) -> Iterator[tuple[Path, dict[str, Any]]]:
                 seen.add(path.stem)
                 try:
                     payload = json.loads(text)
-                except json.JSONDecodeError:
+                except (ValueError, RecursionError):
                     continue
                 if isinstance(payload, dict):
                     yield path, payload
@@ -1106,7 +1106,7 @@ def command_status(command_id: str, commands_dir: str | Path | None = None) -> d
             return {"ok": True, "state": "pending", "uuid": safe}
         try:
             payload = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError, UnicodeError):
+        except (OSError, ValueError, RecursionError):
             return {"ok": False, "state": "refused", "reason": "invalid_result", "uuid": safe}
         if not isinstance(payload, dict):
             return {"ok": False, "state": "refused", "reason": "invalid_result", "uuid": safe}

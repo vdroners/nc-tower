@@ -237,3 +237,74 @@ class CompletionRecoveryTest(fix1.FixBase):
                 self.assertEqual(runner.main(["--ingest-only"]), 0)
         self.assertTrue(claimed.is_file())
         self.assertEqual(self.audit(), [{"source": "sidecar", "verb": "ack_problem"}])
+
+
+class StoredJsonTest(fix1.FixBase):
+    def assert_bad_command_and_pause(self, bad_record):
+        self.board()
+        bad = self.plant(self.record("pushdeploy_pause", {}, idempotency_key="bad"))
+        pending = self.commands / "pending"
+        (pending / f"{bad}.json").write_bytes(bad_record)
+        good = self.plant(self.record("pushdeploy_pause", {}, idempotency_key="good"))
+        # A valid command of exactly 65536 bytes is within the claimed-file limit.
+        with (pending / f"{good}.json").open("r+b") as stream:
+            length = stream.seek(0, os.SEEK_END)
+            stream.write(b" " * (65536 - length))
+        self.cfg.pushdeploy_enabled.parent.mkdir(parents=True)
+        self.cfg.pushdeploy_enabled.touch()
+        outcomes = {row["uuid"]: row for row in runner.process_pending(self.cfg)}
+        self.assertEqual(outcomes[bad]["reason"], "invalid_command")
+        self.assertEqual(self.done(bad)["reason"], "invalid_command")
+        audited = next(row for row in self.audit() if row["uuid"] == bad)
+        self.assertEqual((audited["verb"], audited["reason"], audited["outcome"]),
+                         ("invalid", "invalid_command", "refused"))
+        self.assertTrue(outcomes[good]["ok"])
+        self.assertTrue(self.done(good)["ok"])
+        self.assertFalse(self.cfg.pushdeploy_enabled.exists())
+        self.assertEqual(list((self.commands / "processing").iterdir()), [])
+
+    def test_t3_deeply_nested_verb_cannot_block_a_valid_pause(self):
+        self.assert_bad_command_and_pause(b'{"verb":' + b"[" * 30000 + b"0" + b"]" * 30000 + b"}")
+
+    def test_t3_oversized_command_is_refused_and_pass_continues(self):
+        valid = json.dumps(self.record("pushdeploy_pause", {})).encode("utf-8")
+        self.assert_bad_command_and_pause(valid.ljust(65537, b" "))
+
+    def test_t3_ingest_skips_a_deeply_nested_mirror_line(self):
+        mirror = self.cfg.audit_mirror
+        mirror.write_bytes(b'{"source":"sidecar","args":' + b"[" * 30000 + b"0" + b"]" * 30000 + b"}\n")
+        runner.allowlist().append_audit(mirror, {"source": "sidecar", "verb": "ack_problem"})
+        self.board()
+        uid, result = self.run_one(self.record("pushdeploy_pause", {}))
+        self.assertTrue(result["ok"])
+        self.assertTrue(self.done(uid)["ok"])
+        ingested = [row for row in self.audit() if row["source"] == "sidecar"]
+        self.assertEqual(ingested, [{"source": "sidecar", "verb": "ack_problem"}])
+        self.assertEqual(runner.ingest_sidecar_audit(self.cfg), 0)
+        self.assertEqual(list((self.commands / "processing").iterdir()), [])
+
+    def test_t3_deeply_nested_cursor_resets_and_ingests_the_mirror(self):
+        mirror = self.cfg.audit_mirror
+        runner.allowlist().append_audit(mirror, {"source": "sidecar", "verb": "ack_problem"})
+        cursor = mirror.parent / ".audit-ingest.cursor"
+        raw = b'{"offset":' + b"[" * 1500 + b"0" + b"]" * 1500 + b"}"
+        cursor.write_bytes(raw)
+        loads = json.loads
+
+        def decode(data, *args, **kwargs):
+            # Some Python versions accept this depth within the 4096-byte cursor read.
+            if data == raw:
+                raise RecursionError("injected cursor decode limit")
+            return loads(data, *args, **kwargs)
+
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr), mock.patch.object(runner.json, "loads", side_effect=decode):
+            self.assertEqual(runner.ingest_sidecar_audit(self.cfg), 1)
+        self.assertEqual(stderr.getvalue(), "workboard-runner: audit ingest cursor reset\n")
+        self.assertEqual(json.loads(cursor.read_bytes())["offset"], mirror.stat().st_size)
+        self.assertEqual(self.audit(), [{"source": "sidecar", "verb": "ack_problem"}])
+
+    def test_t3_deeply_nested_approval_reads_as_unavailable(self):
+        path = self.tmp / "overage-p2.json"
+        path.write_bytes(b'{"until":' + b"[" * 30000 + b"0" + b"]" * 30000 + b"}")
+        self.assertIsNone(runner._read_overage(path))
