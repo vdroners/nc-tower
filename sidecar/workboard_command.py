@@ -25,7 +25,7 @@ import threading
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 
 DEFAULT_COMMANDS_DIR = "/media/4TB/ops/workboard/commands"
 IDEMPOTENCY_WINDOW_S = 600
@@ -875,20 +875,62 @@ def _atomic_write(final: Path, payload: dict[str, Any]) -> None:
     os.replace(tmp, final)
 
 
-def _iter_command_files(root: Path) -> list[Path]:
-    found: list[Path] = []
-    for folder in ("pending", "processing", "done"):
-        directory = root / folder
-        if not directory.is_dir():
-            continue
-        try:
-            names = list(directory.iterdir())
-        except OSError:
-            continue
-        for path in names:
-            if path.is_file() and path.suffix == ".json" and UUID_RE.fullmatch(path.stem):
-                found.append(path)
-    return found
+# The runner moves a command pending -> processing -> done, without the
+# submit lock, and writes done/ before it removes processing/ (fix r2 S4).
+COMMAND_FOLDERS = ("pending", "processing", "done")
+
+
+def _list_folder(root: Path, folder: str) -> list[Path]:
+    """One listing of <root>/<folder>: uuid-named .json entries, sorted."""
+    directory = root / folder
+    try:
+        names = sorted(directory.iterdir())
+    except OSError:
+        return []
+    return [path for path in names if path.suffix == ".json" and UUID_RE.fullmatch(path.stem)]
+
+
+def _iter_command_payloads(root: Path) -> Iterator[tuple[Path, dict[str, Any]]]:
+    """(path, record) for each command file, listed lazily in movement order.
+
+    Each folder is listed only after the previous one was fully read, so a
+    file the runner moves forward during the scan is met again in a later
+    listing. A file that vanished between its listing and its read is retried
+    once from that folder (that folder and the next ones are listed again).
+    A uuid already read is not yielded twice.
+    """
+    seen: set[str] = set()
+    retried: set[tuple[str, str]] = set()
+    start = 0
+    while start < len(COMMAND_FOLDERS):
+        restart: int | None = None
+        for index in range(start, len(COMMAND_FOLDERS)):
+            folder = COMMAND_FOLDERS[index]
+            for path in _list_folder(root, folder):
+                if path.stem in seen:
+                    continue
+                try:
+                    text = path.read_text(encoding="utf-8")
+                except FileNotFoundError:
+                    if (folder, path.stem) not in retried:
+                        retried.add((folder, path.stem))
+                        restart = index
+                        break
+                    continue
+                except (OSError, UnicodeError):
+                    continue
+                seen.add(path.stem)
+                try:
+                    payload = json.loads(text)
+                except json.JSONDecodeError:
+                    continue
+                if isinstance(payload, dict):
+                    yield path, payload
+            if restart is not None:
+                break
+        if restart is None:
+            return
+        start = restart
 
 
 def _matching_uuid(root: Path, key: str, now: float) -> str | None:
@@ -897,13 +939,7 @@ def _matching_uuid(root: Path, key: str, now: float) -> str | None:
     The window ends at requested_at + 10 minutes, not at arrival + 10 minutes.
     A future requested_at stays reserved until that future stamp plus the window.
     """
-    for path in _iter_command_files(root):
-        try:
-            payload = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError, UnicodeError):
-            continue
-        if not isinstance(payload, dict):
-            continue
+    for path, payload in _iter_command_payloads(root):
         if payload.get("idempotency_key") != key:
             continue
         stamp = parse_requested_at(payload.get("requested_at"))
