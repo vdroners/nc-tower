@@ -141,6 +141,47 @@ class SharedTableTest(unittest.TestCase):
                 if row.get("dir_mode"):
                     os.chmod(d, 0o700)
 
+    def test_table_collector_agrees_with_guard(self):
+        """WT-14 (fix r1, gate F5): one decision. on/expiring iff the guards approve."""
+        bad = []
+        for row in TABLE["rows"]:
+            if row["guard"]:
+                ok = row["collector"] in ("on", "expiring")
+            else:
+                ok = row["collector"] == ("never" if row["account"] == "p1" else "off")
+            if not ok:
+                bad.append(row["name"])
+        self.assertEqual(bad, [])
+
+    def test_board_reader_error_is_off(self):
+        d = _tmpdir("boarderr")
+        write_approval(d, "p2", NOW - 60, NOW + 3600)
+        self.assertEqual(accounts.overage_state("p2", True, d, NOW)["state"], "on")
+        with mock.patch.object(accounts, "_approval_reader", side_effect=ImportError("gone")):
+            self.assertEqual(accounts.overage_state("p2", True, d, NOW),
+                             {"capable": True, "state": "off", "until": None, "remaining_s": None})
+        broken = types.SimpleNamespace(check=mock.Mock(side_effect=RuntimeError("boom")))
+        with mock.patch.object(accounts, "_approval_reader", return_value=broken):
+            self.assertEqual(accounts.overage_state("p2", True, d, NOW)["state"], "off")
+
+    def test_board_never_reads_p1_or_non_capable(self):
+        d = _tmpdir("boardp1")
+        write_approval(d, "p1", NOW - 60, NOW + 3600)
+        with mock.patch.object(accounts, "_approval_reader", side_effect=AssertionError("read")):
+            self.assertEqual(accounts.overage_state("p1", True, d, NOW)["state"], "never")
+            self.assertEqual(accounts.overage_state("p2", False, d, NOW)["state"], "never")
+
+    def test_board_loads_the_launcher_reader_by_path(self):
+        mod = accounts._approval_reader()
+        self.assertEqual(Path(mod.__file__).resolve(), (LAUNCHER / "overage_approval.py").resolve())
+
+    def test_board_shape_and_expiring(self):
+        d = _tmpdir("boardshape")
+        write_approval(d, "codex", NOW - 60, NOW + 600)
+        self.assertEqual(accounts.overage_state("codex", True, d, NOW),
+                         {"capable": True, "state": "expiring", "until": accounts._iso(NOW + 600),
+                          "remaining_s": 600})
+
     def test_reader_never_raises(self):
         d = _tmpdir("raise")
         write_approval(d, "p2", NOW - 60, NOW + 60)
@@ -179,6 +220,10 @@ class SharedTableTest(unittest.TestCase):
         runner.write_approval(Path(d) / "overage-p2.json", payload)
         self.assertEqual(oa.check("p2", now=NOW, approvals_dir=d)[0], True)
         self.assertEqual(oa.check("p2", now=NOW + 5400, approvals_dir=d)[0], False)
+        # Fix r1 (R3): the board reads the runner's own file as on, with the reader's until.
+        self.assertEqual(accounts.overage_state("p2", True, Path(d), NOW),
+                         {"capable": True, "state": "on", "until": accounts._iso(NOW + 5400), "remaining_s": 5400})
+        self.assertEqual(accounts.overage_state("p2", True, Path(d), NOW + 5400)["state"], "off")
 
     def test_allowlist_matches_the_sidecar(self):
         sys.path.insert(0, str(WORKBOARD.parent.parent / "sidecar"))

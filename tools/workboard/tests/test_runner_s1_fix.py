@@ -91,10 +91,13 @@ class FixBase(s1.S1Base):
         return json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
 
     def plant_approval(self, until_epoch, account="p2"):
-        self.cfg.approvals_dir.mkdir(parents=True, exist_ok=True)
-        path = self.cfg.approvals_dir / f"overage-{account}.json"
+        """The exact file the runner writes (WP-S2 fix r1: the board asks the guards' reader,
+        which accepts only the runner payload)."""
         until = datetime.fromtimestamp(until_epoch, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-        path.write_text(json.dumps({"account": account, "until": until, "user": "sarge"}), encoding="utf-8")
+        at = min(NOW, until_epoch - 60)
+        record = {"args": {"account": account, "until": until}, "user": "sarge", "reason": None}
+        runner.write_approval(self.cfg.approvals_dir / f"overage-{account}.json",
+                              runner._overage_payload(None, record, until_epoch, at))
         return until
 
     def on_accounts(self, until_epoch, account="p2"):
