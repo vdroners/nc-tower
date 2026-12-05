@@ -7,9 +7,14 @@
                                          approved or a fresh pool reading is under 100%. A spent
                                          pool and an unknown reading (missing, stale, malformed)
                                          both refuse. Prints cursor_overage=approved|off|unknown.
+  overage_approval.py codex-gate        exit 3 (refuse the launch) unless Codex overage is
+                                         approved, the newest Codex rate-limit snapshot shows no
+                                         spent window, or it shows no credits to spend. No readable
+                                         snapshot refuses. Prints codex_overage=approved|off|unknown.
 
-Used by ccprofile.py and ccguard.py (import, same directory) and by codexjob and
-cursorjob (the CLI). Sarge 2026-12-03 9:36/9:39 AM PT: the launch guards read the
+Used by ccprofile.py and ccguard.py (import, same directory), by codexjob and
+cursorjob (the CLI) and by the Work page board (tools/workboard/accounts.py loads
+this file by path), so the board and the guards make one decision (WT-14). Sarge 2026-12-03 9:36/9:39 AM PT: the launch guards read the
 approval file the Work page runner writes, in place of a hard-coded date; max 12 h;
 Claude profile 1 (Team) never.
 
@@ -185,15 +190,174 @@ def cursor_gate(now: float | None = None, approvals_dir: str | None = None,
     return True, "off", f"cursor pool {pct:.0f}%; " + why
 
 
+CODEX_SCAN_FILES = 20          # newest rollout files looked at
+CODEX_TAIL_BYTES = 256 * 1024  # read at most the last 256 KiB of each
+
+
+class _Unknown(Exception):
+    """The Codex usage reading cannot be established."""
+
+
+def codex_sessions_dir() -> str:
+    base = os.environ.get("CODEX_HOME") or os.path.join(os.path.expanduser("~"), ".codex")
+    return os.path.join(base, "sessions")
+
+
+def _rollouts(root: str, limit: int) -> list[str]:
+    """Newest rollout-*.jsonl files under root by mtime. Symlinks are not followed."""
+    found, stack = [], [root]
+    while stack:
+        d = stack.pop()
+        try:
+            with os.scandir(d) as it:
+                for e in it:
+                    if e.is_dir(follow_symlinks=False):
+                        stack.append(e.path)
+                    elif e.is_file(follow_symlinks=False) and e.name.startswith("rollout-") \
+                            and e.name.endswith(".jsonl"):
+                        found.append((e.stat(follow_symlinks=False).st_mtime, e.path))
+        except OSError:
+            continue
+    found.sort(reverse=True)
+    return [p for _m, p in found[:limit]]
+
+
+def _tail_lines(path: str) -> list[bytes]:
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            return []
+        start = max(0, st.st_size - CODEX_TAIL_BYTES)
+        os.lseek(fd, start, os.SEEK_SET)
+        chunks, left = [], CODEX_TAIL_BYTES
+        while left > 0:
+            b = os.read(fd, left)
+            if not b:
+                break
+            chunks.append(b)
+            left -= len(b)
+    finally:
+        os.close(fd)
+    lines = b"".join(chunks).split(b"\n")
+    if start > 0 and lines:
+        lines = lines[1:]  # the first line is cut by the tail read
+    return lines
+
+
+def _snapshot_in(lines: list[bytes]) -> dict | None:
+    """The last Codex rate-limit snapshot in these lines, or None when there is none.
+
+    Lines mentioning "rate_limits" that are not a payload.rate_limits snapshot are
+    skipped; a snapshot line that does not parse raises _Unknown (fail closed).
+    """
+    for raw in reversed(lines):
+        if b'"rate_limits"' not in raw:
+            continue
+        try:
+            obj = json.loads(raw.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError, RecursionError) as exc:
+            raise _Unknown("Codex rate-limit snapshot malformed") from exc
+        payload = obj.get("payload") if isinstance(obj, dict) else None
+        if not isinstance(payload, dict) or "rate_limits" not in payload or payload["rate_limits"] is None:
+            continue
+        rl = payload["rate_limits"]
+        if not isinstance(rl, dict):
+            raise _Unknown("Codex rate-limit snapshot malformed")
+        limit_id = rl.get("limit_id")
+        if limit_id is not None and limit_id != "codex":
+            continue
+        return rl
+    return None
+
+
+def _number(value) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        raise _Unknown("Codex rate-limit snapshot has a bad number")
+    return float(value)
+
+
+def _codex_spent(rl: dict, now: float) -> tuple[list[str], bool]:
+    """(spent window names, may_have_credits). Raises _Unknown on a bad shape."""
+    spent, seen = [], 0
+    for name in ("primary", "secondary"):
+        w = rl.get(name)
+        if w is None:
+            continue
+        if not isinstance(w, dict):
+            raise _Unknown("Codex rate-limit window malformed")
+        seen += 1
+        pct, reset = _number(w.get("used_percent")), _number(w.get("resets_at"))
+        if pct >= 100 and reset > now:  # a window whose resets_at has passed counts as reset
+            spent.append(name)
+    if not seen:
+        raise _Unknown("Codex rate-limit snapshot has no window")
+    credits = rl.get("credits")
+    if credits is None:
+        return spent, True
+    if not isinstance(credits, dict):
+        raise _Unknown("Codex credits malformed")
+    has = credits.get("has_credits")
+    if has is not None and not isinstance(has, bool):
+        raise _Unknown("Codex credits malformed")
+    return spent, has is not False
+
+
+def codex_reading(now: float, sessions_dir: str | None = None) -> tuple[list[str], bool]:
+    root = sessions_dir or codex_sessions_dir()
+    for path in _rollouts(root, CODEX_SCAN_FILES):
+        try:
+            lines = _tail_lines(path)
+        except OSError as exc:
+            raise _Unknown("Codex rollout unreadable") from exc
+        rl = _snapshot_in(lines)
+        if rl is not None:
+            return _codex_spent(rl, now)
+    raise _Unknown("no Codex rate-limit snapshot")
+
+
+def codex_gate(now: float | None = None, approvals_dir: str | None = None,
+               sessions_dir: str | None = None) -> tuple[bool, str, str]:
+    """(launch_ok, state, reason). state: approved | off | unknown. Never raises.
+
+    A valid codex approval allows. Otherwise the newest Codex rate-limit snapshot
+    decides: no spent window allows; a spent window (used_percent >= 100 and
+    resets_at still ahead) with credits available or possibly available refuses,
+    because the launch would spend credits; a spent window with has_credits false
+    allows (the job ends paid_wait on the usage limit, nothing is billed). No
+    readable snapshot refuses (fail closed). The reason never carries file contents
+    or the credit balance.
+    """
+    try:
+        now = time.time() if now is None else float(now)
+        ok, why, _until = check("codex", now=now, approvals_dir=approvals_dir)
+        if ok:
+            return True, "approved", why
+        try:
+            spent, may_have_credits = codex_reading(now, sessions_dir)
+        except _Unknown as exc:
+            return False, "unknown", f"{exc}; overage not approved: {why}"
+        if not spent:
+            return True, "off", "no Codex usage window spent; " + why
+        if not may_have_credits:
+            return True, "off", "Codex " + "+".join(spent) + " window spent, no credits to spend; " + why
+        return False, "off", ("Codex " + "+".join(spent) + " window spent, a launch would spend credits; "
+                              "overage not approved: " + why)
+    except Exception as exc:  # fail closed on anything unexpected
+        return False, "unknown", f"codex gate failed ({type(exc).__name__})"
+
+
 def main(argv: list[str] | None = None) -> int:
     a = list(sys.argv[1:] if argv is None else argv)
-    if a == ["cursor-gate"]:
-        ok, state, why = cursor_gate()
-        print("cursor_overage=" + state)
-        print("cursor_overage_reason=" + shlex.quote(why[:200]))
-        return 0 if ok else 3
+    for verb, gate in (("cursor-gate", cursor_gate), ("codex-gate", codex_gate)):
+        if a == [verb]:
+            ok, state, why = gate()
+            tag = verb.split("-")[0]
+            print(f"{tag}_overage=" + state)
+            print(f"{tag}_overage_reason=" + shlex.quote(why[:200]))
+            return 0 if ok else 3
     if len(a) != 2 or a[0] != "check":
-        print("usage: overage_approval.py check <account> | cursor-gate", file=sys.stderr)
+        print("usage: overage_approval.py check <account> | cursor-gate | codex-gate", file=sys.stderr)
         return 2
     ok, why, until = check(a[1])
     print(f"overage_approved={1 if ok else 0}")

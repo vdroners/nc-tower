@@ -444,6 +444,26 @@ done
 name=$1; pf=$2; dir=${3:-$repo_default}
 [ -n "$name" ] && [ -f "$pf" ] || { echo "usage: codexjob [--audit|--review] <name> <prompt-file> [dir]"; exit 1; }
 
+# WP-S2 (Sarge 2026-12-03 9:36 AM PT; fix r1, gate F2): Codex credit spend needs a Work
+# page approval (~/claude-jobs/approvals/overage-codex.json). `overage_approval.py
+# codex-gate` reads the newest Codex rate-limit snapshot (~/.codex/sessions rollouts):
+# a spent window with credits available and no valid codex approval refuses, and so
+# does no readable snapshot (fail closed). Runs BEFORE the priority hook, pregate, the
+# lock, the log, the tmux window and any file write. Exit 2 + BLOCKED: is a normal
+# jobqueue tick outcome (launch_is_blocked); the job stays queued. A missing reader
+# refuses too. A window that fills mid-job is not stopped here (paid_wait path below).
+oa_py="$(dirname "$self")/overage_approval.py"
+[ -f "$oa_py" ] || oa_py="${HOME}/.local/bin/overage_approval.py"
+oa_rc=0
+oa_out=$(python3 "$oa_py" codex-gate 2>/dev/null) || oa_rc=$?
+codex_overage=$(printf '%s\n' "$oa_out" | sed -n 's/^codex_overage=//p' | head -1)
+case "$codex_overage" in approved|off) ;; *) [ "$oa_rc" -ne 0 ] || oa_rc=1 ;; esac
+if [ "$oa_rc" -ne 0 ]; then
+  echo "BLOCKED: Codex overage gate refused (rc=$oa_rc): $(printf '%s\n' "$oa_out" | sed -n 's/^codex_overage_reason=//p' | head -1)"
+  exit 2
+fi
+unset oa_rc oa_out
+
 # Unified Codex priority (jobadvance yield-check). Same engine as joblock.sh.
 # Fail-open on errors; only exit 3 defers. CODEX_PRIORITY_SKIP=1 bypasses this hook.
 # joblock.sh also yield-checks on acquire; this catches any codexjob path that
@@ -472,17 +492,6 @@ fi
 if [ "$mode" = review ] && [ -f "$HOME/.local/bin/gatehook.sh" ]; then
   . "$HOME/.local/bin/gatehook.sh"
   gatehook_maybe_pregate_for_launch "$name" "$dir" || exit $?
-fi
-
-# WP-S2: record whether Codex overage (credits) is approved on the Work page
-# (~/claude-jobs/approvals/overage-codex.json via overage_approval.py). Fail closed: an
-# unreadable answer is "off". A usage cap still ends the job as paid_wait either way;
-# the launcher has no switch for Codex credit spend (see the WP-S2 progress file).
-oa_py="$(dirname "$self")/overage_approval.py"
-[ -f "$oa_py" ] || oa_py="${HOME}/.local/bin/overage_approval.py"
-codex_overage=off
-if python3 "$oa_py" check codex >/dev/null 2>&1; then
-  codex_overage=on
 fi
 
 model=${CODEX_MODEL:-gpt-6.2-sol}

@@ -1,0 +1,378 @@
+"""WP-S2 fix r1 (gate F2): a Codex launch that would spend credits needs a Work page approval.
+
+The signal is the newest Codex rate-limit snapshot in ~/.codex/sessions rollout files.
+codexjob asks `overage_approval.py codex-gate` BEFORE its priority hook, pregate, lock,
+log, tmux window or any file write. Every test runs in a temp HOME with stub codex, tmux
+and jobadvance.py that record any call; nothing under the real home is read or written.
+"""
+from __future__ import annotations
+
+import json
+import math
+import os
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from datetime import datetime, timezone
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+LAUNCHER = HERE.parent / "launcher"
+READER = LAUNCHER / "overage_approval.py"
+CODEXJOB = LAUNCHER / "codexjob"
+# A made-up balance. It must never appear in any gate or launcher output.
+FAKE_BALANCE = "987.65"
+ABSENT = object()
+
+
+def _tmpdir(prefix: str) -> str:
+    # Left in place on purpose (KNOWN-TRAPS 33: never rm -rf under /tmp).
+    d = tempfile.mkdtemp(prefix=f"wp-s2r1-{prefix}-")
+    os.chmod(d, 0o700)
+    return d
+
+
+def _stamp(epoch: float) -> str:
+    return datetime.fromtimestamp(epoch, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def approval_body(account, at, until, **override):
+    body = {"account": account, "user": "admin", "at": _stamp(at), "until": _stamp(until),
+            "duration_s": int(until - at), "reason": "test"}
+    body.update(override)
+    return json.dumps(body)
+
+
+def window(pct, reset_in, now, minutes=300):
+    reset = now + reset_in
+    return {"used_percent": pct, "window_minutes": minutes,
+            "resets_at": int(reset) if math.isfinite(reset) else reset}
+
+
+def snapshot_line(now, primary=(0.0, 3600), secondary=(10.0, 6 * 86400), credits=ABSENT,
+                  limit_id="codex", raw_rl=ABSENT):
+    if raw_rl is not ABSENT:
+        rl = raw_rl
+    else:
+        rl = {"limit_id": limit_id, "limit_name": None,
+              "primary": None if primary is None else window(primary[0], primary[1], now),
+              "secondary": None if secondary is None else window(secondary[0], secondary[1], now, 10080),
+              "credits": ({"has_credits": True, "unlimited": False, "balance": FAKE_BALANCE}
+                          if credits is ABSENT else credits),
+              "plan_type": "plus"}
+        if limit_id is ABSENT:
+            del rl["limit_id"]
+        if credits == "drop":
+            del rl["credits"]
+    return json.dumps({"timestamp": _stamp(now), "type": "event_msg",
+                       "payload": {"type": "token_count", "info": None, "rate_limits": rl}})
+
+
+def write_rollout(home, lines, name="rollout-2026-12-05T01-00-00-a.jsonl", mtime=None):
+    d = os.path.join(home, ".codex", "sessions", "2026", "12", "05")
+    os.makedirs(d, exist_ok=True)
+    path = os.path.join(d, name)
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write('{"type": "session_meta", "payload": {"id": "x"}}\n')
+        for line in lines:
+            fh.write(line + "\n")
+    if mtime is not None:
+        os.utime(path, (mtime, mtime))
+    return path
+
+
+def make_home(approvals=None, lines=None):
+    """approvals: {filename: raw text}; lines: rollout lines or None for no rollout."""
+    home = _tmpdir("home")
+    appr = os.path.join(home, "claude-jobs", "approvals")
+    os.makedirs(appr, mode=0o700)
+    for fname, raw in (approvals or {}).items():
+        path = os.path.join(appr, fname)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(raw)
+        os.chmod(path, 0o600)
+    if lines is not None:
+        write_rollout(home, lines)
+    return home
+
+
+def spent(now):
+    return [snapshot_line(now, secondary=(100.0, 3 * 86400))]
+
+
+def approval_cases(now):
+    """(name, approvals) that must NOT approve codex. Each with a spent window."""
+    a, u = now - 60, now + 3600
+    return [
+        ("no_approval", {}),
+        ("malformed", {"overage-codex.json": "{oops"}),
+        ("empty", {"overage-codex.json": ""}),
+        ("expired", {"overage-codex.json": approval_body("codex", now - 7200, now - 1)}),
+        ("names_p2", {"overage-codex.json": approval_body("p2", a, u)}),
+        ("names_cursor", {"overage-codex.json": approval_body("cursor", a, u)}),
+        ("only_p2_file", {"overage-p2.json": approval_body("p2", a, u)}),
+        ("only_cursor_file", {"overage-cursor.json": approval_body("cursor", a, u)}),
+        ("overlong", {"overage-codex.json": approval_body("codex", now - 60, now + 13 * 3600)}),
+        ("oversize", {"overage-codex.json": approval_body("codex", a, u, reason="x" * 70000)}),
+    ]
+
+
+def run_reader(home, *args, extra_env=None):
+    env = {"HOME": home, "PATH": os.environ.get("PATH", "/usr/bin:/bin")}
+    env.update(extra_env or {})
+    return subprocess.run([sys.executable, str(READER), *args], capture_output=True, text=True,
+                          env=env, timeout=30)
+
+
+class CodexGateCliTest(unittest.TestCase):
+    def assertGate(self, r, rc, state):
+        self.assertEqual(r.returncode, rc, r.stdout + r.stderr)
+        self.assertIn(f"codex_overage={state}\n", r.stdout)
+        self.assertNotIn(FAKE_BALANCE, r.stdout + r.stderr)
+        for line in r.stdout.splitlines():
+            self.assertTrue(line.startswith(("codex_overage=", "codex_overage_reason=")), line)
+
+    def test_spent_window_refuses_without_a_valid_codex_approval(self):
+        now = time.time()
+        for name, approvals in approval_cases(now):
+            with self.subTest(name):
+                self.assertGate(run_reader(make_home(approvals, spent(now)), "codex-gate"), 3, "off")
+
+    def test_primary_window_spent_also_refuses(self):
+        now = time.time()
+        home = make_home({}, [snapshot_line(now, primary=(100.0, 1800))])
+        self.assertGate(run_reader(home, "codex-gate"), 3, "off")
+
+    def test_unknown_reading_refuses(self):
+        now = time.time()
+        deep = '{"payload": {"rate_limits": ' + "[" * 5000 + "]" * 5000 + "}}"
+        cases = [
+            ("no_rollout", None),
+            ("no_snapshot_lines", ['{"type": "event_msg", "payload": {"type": "agent_message"}}']),
+            ("malformed_line", ['{"type": "event_msg", "payload": {"rate_limits": {"primary": ']),
+            ("deep_nesting", [deep]),
+            ("rate_limits_not_object", [snapshot_line(now, raw_rl=[1, 2])]),
+            ("nan_pct", [snapshot_line(now, secondary=(float("nan"), 3600))]),
+            ("inf_reset", [snapshot_line(now, secondary=(10.0, float("inf")))]),
+            ("bool_pct", [snapshot_line(now, raw_rl={"primary": {"used_percent": True, "resets_at": int(now)}})]),
+            ("string_reset", [snapshot_line(now, raw_rl={"primary": {"used_percent": 5, "resets_at": "soon"}})]),
+            ("window_not_object", [snapshot_line(now, raw_rl={"primary": "full"})]),
+            ("no_windows", [snapshot_line(now, primary=None, secondary=None)]),
+            ("credits_not_object", [snapshot_line(now, credits="lots")]),
+            ("has_credits_not_bool", [snapshot_line(now, credits={"has_credits": "yes"})]),
+            ("only_foreign_limit", [snapshot_line(now, limit_id="other")]),
+        ]
+        for name, lines in cases:
+            with self.subTest(name):
+                self.assertGate(run_reader(make_home({}, lines), "codex-gate"), 3, "unknown")
+
+    def test_allowed_cases(self):
+        now = time.time()
+        valid = {"overage-codex.json": approval_body("codex", now - 60, now + 3600)}
+        cases = [
+            ("approved_and_spent", valid, spent(now), "approved"),
+            ("approved_and_unknown", valid, None, "approved"),
+            ("not_spent", {}, [snapshot_line(now, secondary=(99.9, 3600))], "off"),
+            ("spent_no_credits", {}, [snapshot_line(now, secondary=(100.0, 3600),
+                                                    credits={"has_credits": False, "unlimited": False})], "off"),
+            ("reset_window", {}, [snapshot_line(now, secondary=(100.0, -60))], "off"),
+            ("limit_id_absent", {}, [snapshot_line(now, limit_id=ABSENT)], "off"),
+            ("foreign_limit_newer", {}, [snapshot_line(now), snapshot_line(now, secondary=(100.0, 3600),
+                                                                          limit_id="other")], "off"),
+            ("snapshot_mentioned_elsewhere", {}, [snapshot_line(now),
+                                                  '{"type": "x", "payload": {"type": "y"}, "z": {"rate_limits": 1}}'],
+             "off"),
+        ]
+        for name, approvals, lines, state in cases:
+            with self.subTest(name):
+                self.assertGate(run_reader(make_home(approvals, lines), "codex-gate"), 0, state)
+
+    def test_missing_credits_object_counts_as_may_have_credits(self):
+        now = time.time()
+        home = make_home({}, [snapshot_line(now, secondary=(100.0, 3600), credits="drop")])
+        self.assertGate(run_reader(home, "codex-gate"), 3, "off")
+        home = make_home({}, [snapshot_line(now, secondary=(100.0, 3600), credits=None)])
+        self.assertGate(run_reader(home, "codex-gate"), 3, "off")
+
+    def test_last_snapshot_line_in_a_file_wins(self):
+        now = time.time()
+        home = make_home({}, [snapshot_line(now, secondary=(100.0, 3600)), snapshot_line(now)])
+        self.assertGate(run_reader(home, "codex-gate"), 0, "off")
+        home = make_home({}, [snapshot_line(now), snapshot_line(now, secondary=(100.0, 3600))])
+        self.assertGate(run_reader(home, "codex-gate"), 3, "off")
+
+    def test_newest_file_by_mtime_wins(self):
+        now = time.time()
+        home = make_home({}, None)
+        write_rollout(home, spent(now), name="rollout-old.jsonl", mtime=now - 600)
+        write_rollout(home, [snapshot_line(now)], name="rollout-new.jsonl", mtime=now - 60)
+        self.assertGate(run_reader(home, "codex-gate"), 0, "off")
+        home = make_home({}, None)
+        write_rollout(home, [snapshot_line(now)], name="rollout-old.jsonl", mtime=now - 600)
+        write_rollout(home, spent(now), name="rollout-new.jsonl", mtime=now - 60)
+        self.assertGate(run_reader(home, "codex-gate"), 3, "off")
+
+    def test_newest_file_without_a_snapshot_falls_back_to_the_next(self):
+        now = time.time()
+        home = make_home({}, None)
+        write_rollout(home, spent(now), name="rollout-old.jsonl", mtime=now - 600)
+        write_rollout(home, [], name="rollout-new.jsonl", mtime=now - 60)
+        self.assertGate(run_reader(home, "codex-gate"), 3, "off")
+
+    def test_snapshot_after_a_large_prefix_is_found_in_the_tail(self):
+        now = time.time()
+        filler = ['{"type": "response_item", "payload": {"text": "%s"}}' % ("y" * 1000)] * 600
+        home = make_home({}, filler + spent(now))
+        self.assertGate(run_reader(home, "codex-gate"), 3, "off")
+
+    def test_codex_home_env_is_honoured(self):
+        now = time.time()
+        home = make_home({}, None)
+        alt = _tmpdir("codexhome")
+        write_rollout(home, [snapshot_line(now)])  # under ~/.codex: not spent
+        d = os.path.join(alt, "sessions")
+        os.makedirs(d)
+        with open(os.path.join(d, "rollout-x.jsonl"), "w") as fh:
+            fh.write(spent(now)[0] + "\n")
+        self.assertGate(run_reader(home, "codex-gate", extra_env={"CODEX_HOME": alt}), 3, "off")
+
+    def test_symlinked_rollout_is_not_followed(self):
+        now = time.time()
+        home = make_home({}, None)
+        real = os.path.join(_tmpdir("elsewhere"), "rollout-real.jsonl")
+        with open(real, "w") as fh:
+            fh.write(snapshot_line(now) + "\n")
+        d = os.path.join(home, ".codex", "sessions")
+        os.makedirs(d)
+        os.symlink(real, os.path.join(d, "rollout-link.jsonl"))
+        self.assertGate(run_reader(home, "codex-gate"), 3, "unknown")
+
+    def test_usage(self):
+        self.assertEqual(run_reader(make_home(), "codex-gate", "extra").returncode, 2)
+
+
+STUB_JOBLOCK = """# stub joblock.sh (WP-S2 fix r1 test): records calls, writes nothing itself
+joblock_acquire() { echo "joblock_acquire $*" >> "$CALLS"; echo "$HOME/claude-jobs/.lock.s1"; }
+joblock_slot_no() { echo 1; }
+joblock_wait_handoff() { echo "joblock_wait_handoff" >> "$CALLS"; return 0; }
+joblock_release() { echo "joblock_release" >> "$CALLS"; }
+"""
+STUB_CMD = """#!/bin/bash
+echo "$(basename "$0") $*" >> "$CALLS"
+exit 0
+"""
+STUB_JOBADVANCE = """import os, sys
+with open(os.environ["CALLS"], "a") as fh:
+    fh.write("jobadvance " + " ".join(sys.argv[1:]) + "\\n")
+"""
+
+
+class CodexjobGateTest(unittest.TestCase):
+    """The real codexjob, copied to a temp bin dir beside the reader."""
+
+    def _setup(self, approvals, lines, with_reader=True):
+        root = _tmpdir("codexjob")
+        home = make_home(approvals, lines)
+        bindir = os.path.join(root, "bin")
+        stubs = os.path.join(root, "stubs")
+        os.makedirs(bindir)
+        os.makedirs(stubs)
+        shutil.copy(CODEXJOB, os.path.join(bindir, "codexjob"))
+        if with_reader:
+            shutil.copy(READER, os.path.join(bindir, "overage_approval.py"))
+        lbin = os.path.join(home, ".local", "bin")
+        os.makedirs(lbin)
+        with open(os.path.join(lbin, "joblock.sh"), "w") as fh:
+            fh.write(STUB_JOBLOCK)
+        with open(os.path.join(lbin, "jobadvance.py"), "w") as fh:
+            fh.write(STUB_JOBADVANCE)
+        os.chmod(os.path.join(lbin, "jobadvance.py"), 0o755)
+        for name in ("tmux", "codex"):
+            p = os.path.join(stubs, name)
+            with open(p, "w") as fh:
+                fh.write(STUB_CMD)
+            os.chmod(p, 0o755)
+        work = os.path.join(root, "work")
+        os.makedirs(work)
+        prompt = os.path.join(root, "prompt.md")
+        with open(prompt, "w") as fh:
+            fh.write("task\nPush allowed: NO\n")
+        calls = os.path.join(root, "calls.log")
+        env = {"HOME": home, "PATH": stubs + ":" + os.environ.get("PATH", "/usr/bin:/bin"),
+               "CALLS": calls, "CODEX_BIN": os.path.join(stubs, "codex")}
+        argv = ["bash", os.path.join(bindir, "codexjob"), "s2r1test", prompt, work]
+        return home, calls, env, argv
+
+    def _snapshot(self, home):
+        out = []
+        for p in sorted(Path(home).rglob("*")):
+            st = p.lstat()
+            out.append((str(p.relative_to(home)), st.st_size, st.st_mtime_ns, stat.S_IFMT(st.st_mode)))
+        return out
+
+    def _calls(self, calls):
+        return Path(calls).read_text() if os.path.exists(calls) else ""
+
+    def assertRefused(self, approvals, lines, with_reader=True):
+        home, calls, env, argv = self._setup(approvals, lines, with_reader)
+        before = self._snapshot(home)
+        r = subprocess.run(argv, capture_output=True, text=True, env=env, timeout=60)
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("BLOCKED: Codex overage gate refused (rc=", r.stdout)
+        self.assertEqual(self._calls(calls), "", "a stub was invoked before the gate")
+        self.assertEqual(self._snapshot(home), before, "a file was written before the gate")
+        self.assertFalse(os.path.exists(os.path.join(home, "claude-jobs", "notify")))
+        self.assertNotIn(FAKE_BALANCE, r.stdout + r.stderr)
+        return r
+
+    def assertLaunched(self, approvals, lines, state):
+        home, calls, env, argv = self._setup(approvals, lines)
+        r = subprocess.run(argv, capture_output=True, text=True, env=env, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn("BLOCKED", r.stdout)
+        self.assertIn(f" overage={state} ", r.stdout)
+        got = self._calls(calls)
+        self.assertIn("jobadvance yield-check --name s2r1test", got)
+        self.assertIn("tmux new-window", got)
+        self.assertNotIn(FAKE_BALANCE, r.stdout + r.stderr)
+
+    def test_spent_window_refuses_before_any_invocation_or_write(self):
+        now = time.time()
+        for name, approvals in approval_cases(now):
+            with self.subTest(name):
+                r = self.assertRefused(approvals, spent(now))
+                self.assertIn("(rc=3)", r.stdout)
+
+    def test_unknown_reading_refuses_before_any_invocation_or_write(self):
+        for name, lines in (("no_rollout", None),
+                            ("malformed_rollout", ['{"payload": {"rate_limits": {"primary": '])):
+            with self.subTest(name):
+                r = self.assertRefused({}, lines)
+                self.assertIn("(rc=3)", r.stdout)
+
+    def test_missing_reader_refuses(self):
+        now = time.time()
+        valid = {"overage-codex.json": approval_body("codex", now - 60, now + 3600)}
+        self.assertRefused(valid, [snapshot_line(now)], with_reader=False)
+
+    def test_allowed_launches(self):
+        now = time.time()
+        valid = {"overage-codex.json": approval_body("codex", now - 60, now + 3600)}
+        cases = [
+            ("valid_approval_spent_window", valid, spent(now), "approved"),
+            ("no_spent_window", {}, [snapshot_line(now, secondary=(42.0, 3600))], "off"),
+            ("spent_no_credits", {}, [snapshot_line(now, secondary=(100.0, 3600),
+                                                    credits={"has_credits": False, "unlimited": False})], "off"),
+            ("reset_window", {}, [snapshot_line(now, primary=(100.0, -5), secondary=(100.0, -60))], "off"),
+        ]
+        for name, approvals, lines, state in cases:
+            with self.subTest(name):
+                self.assertLaunched(approvals, lines, state)
+
+
+if __name__ == "__main__":
+    unittest.main()
