@@ -190,8 +190,9 @@ def cursor_gate(now: float | None = None, approvals_dir: str | None = None,
     return True, "off", f"cursor pool {pct:.0f}%; " + why
 
 
-CODEX_SCAN_FILES = 20          # newest rollout files looked at
-CODEX_TAIL_BYTES = 256 * 1024  # read at most the last 256 KiB of each
+CODEX_SCAN_FILES = 20              # newest rollout files looked at
+CODEX_TAIL_BYTES = 256 * 1024      # first tail window of each file
+CODEX_TAIL_CAP = 8 * 1024 * 1024   # the window doubles up to this; past it, no snapshot is unknown
 
 
 class _Unknown(Exception):
@@ -222,15 +223,22 @@ def _rollouts(root: str, limit: int) -> list[str]:
     return [p for _m, p in found[:limit]]
 
 
-def _tail_lines(path: str) -> list[bytes]:
+def _tail_lines(path: str, nbytes: int = CODEX_TAIL_BYTES) -> tuple[list[bytes], bool]:
+    """(lines in the last nbytes of path, whether the window reached byte 0).
+
+    Reads one byte more than the window: the first line is dropped only when that
+    byte is not a newline, so a whole line starting exactly at the window start is
+    kept (fix r2, gate F2). Not a regular file: unknown (fail closed).
+    """
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
-            return []
-        start = max(0, st.st_size - CODEX_TAIL_BYTES)
-        os.lseek(fd, start, os.SEEK_SET)
-        chunks, left = [], CODEX_TAIL_BYTES
+            raise _Unknown("Codex rollout is not a regular file")
+        start = max(0, st.st_size - nbytes)
+        lead = 1 if start > 0 else 0
+        os.lseek(fd, start - lead, os.SEEK_SET)
+        chunks, left = [], st.st_size - start + lead
         while left > 0:
             b = os.read(fd, left)
             if not b:
@@ -239,10 +247,12 @@ def _tail_lines(path: str) -> list[bytes]:
             left -= len(b)
     finally:
         os.close(fd)
-    lines = b"".join(chunks).split(b"\n")
-    if start > 0 and lines:
+    data = b"".join(chunks)
+    cut = lead and data[:1] != b"\n"
+    lines = data[lead:].split(b"\n")
+    if cut:
         lines = lines[1:]  # the first line is cut by the tail read
-    return lines
+    return lines, start == 0
 
 
 def _snapshot_in(lines: list[bytes]) -> dict | None:
@@ -306,13 +316,25 @@ def _codex_spent(rl: dict, now: float) -> tuple[list[str], bool]:
 def codex_reading(now: float, sessions_dir: str | None = None) -> tuple[list[str], bool]:
     root = sessions_dir or codex_sessions_dir()
     for path in _rollouts(root, CODEX_SCAN_FILES):
-        try:
-            lines = _tail_lines(path)
-        except OSError as exc:
-            raise _Unknown("Codex rollout unreadable") from exc
-        rl = _snapshot_in(lines)
-        if rl is not None:
-            return _codex_spent(rl, now)
+        # Fix r2 (gate F2): a rollout with no snapshot in its tail window is read again
+        # with the window doubled, up to CODEX_TAIL_CAP. Only a file read to byte 0
+        # with no snapshot (a fresh session) falls through to the next older file;
+        # a file whose cap is hit first is unknown (fail closed). Each file costs at
+        # most about 2 * CODEX_TAIL_CAP bytes of reads.
+        nbytes = CODEX_TAIL_BYTES
+        while True:
+            try:
+                lines, whole = _tail_lines(path, nbytes)
+            except OSError as exc:
+                raise _Unknown("Codex rollout unreadable") from exc
+            rl = _snapshot_in(lines)
+            if rl is not None:
+                return _codex_spent(rl, now)
+            if whole:
+                break
+            if nbytes >= CODEX_TAIL_CAP:
+                raise _Unknown("no Codex rate-limit snapshot in the last 8 MiB of a rollout")
+            nbytes = min(nbytes * 2, CODEX_TAIL_CAP)
     raise _Unknown("no Codex rate-limit snapshot")
 
 

@@ -85,6 +85,45 @@ def write_rollout(home, lines, name="rollout-2026-12-05T01-00-00-a.jsonl", mtime
     return path
 
 
+TAIL = 256 * 1024  # the first tail window of the reader (old fixed window)
+CAP = 8 * 1024 * 1024  # the widened window's hard cap
+
+
+def pad_line(size):
+    """One JSONL tool-output record of exactly `size` bytes, newline excluded."""
+    head, tail = '{"type": "response_item", "payload": {"text": "', '"}}'
+    return head + "y" * (size - len(head) - len(tail)) + tail
+
+
+def write_raw_rollout(home, name, body, mtime):
+    d = os.path.join(home, ".codex", "sessions", "2026", "12", "05")
+    os.makedirs(d, exist_ok=True)
+    path = os.path.join(d, name)
+    with open(path, "wb") as fh:
+        fh.write(body)
+    os.utime(path, (mtime, mtime))
+    return path
+
+
+def snapshot_at(line, from_eof, before=b'{"type": "session_meta", "payload": {"id": "x"}}\n'):
+    """A rollout body whose `line` (one snapshot) starts exactly `from_eof` bytes before EOF.
+
+    The bytes after it are whole JSONL records of at most 64 KiB each.
+    """
+    after = from_eof - len(line) - 1
+    n_full, rem = divmod(after, 65536)
+    sizes = [65536] * n_full
+    if rem:
+        if rem < 100:
+            sizes[-1] -= 100
+            rem += 100
+        sizes.append(rem)
+    pads = [pad_line(size - 1).encode() + b"\n" for size in sizes]
+    body = before + line.encode() + b"\n" + b"".join(pads)
+    assert len(body) - len(before) == from_eof
+    return body
+
+
 def make_home(approvals=None, lines=None):
     """approvals: {filename: raw text}; lines: rollout lines or None for no rollout."""
     home = _tmpdir("home")
@@ -394,6 +433,14 @@ class CodexjobGateTest(_CodexjobHarness):
                 self.assertLaunched(approvals, lines, state)
 
 
+def _load_reader():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("_s2r2_overage_approval", READER)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
 class CodexHomeHandoffTest(_CodexjobHarness):
     """WP-S2 fix r2 (gate F1): the gate and the launched Codex use one Codex home.
 
@@ -445,6 +492,101 @@ class CodexHomeHandoffTest(_CodexjobHarness):
         r, got = self._launch(home, None)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn(f"codex CODEX_HOME={os.path.join(home, '.codex')} exec", got)
+
+
+class CodexTailWindowTest(_CodexjobHarness):
+    """WP-S2 fix r2 (gate F2): exact tail reading, widened window, fail closed past 8 MiB."""
+
+    META = b'{"type": "session_meta", "payload": {"id": "x"}}\n{"type": "turn_context", "payload": {}}\n'
+
+    def _home(self, newer_body, older_lines):
+        now = time.time()
+        home = make_home({}, None)
+        write_rollout(home, older_lines, name="rollout-old.jsonl", mtime=now - 600)
+        write_raw_rollout(home, "rollout-new.jsonl", newer_body, now - 60)
+        return home
+
+    def _both(self, newer_body, older_lines, rc, state):
+        """The CLI and the real codexjob agree on one prepared home."""
+        cli = run_reader(self._home(newer_body, older_lines), "codex-gate")
+        self.assertEqual(cli.returncode, rc, cli.stdout + cli.stderr)
+        self.assertIn(f"codex_overage={state}\n", cli.stdout)
+        self.assertNotIn(FAKE_BALANCE, cli.stdout + cli.stderr)
+        if rc:
+            self.assertIn("(rc=3)", self.assertRefused({}, None, home=self._home(newer_body, older_lines)).stdout)
+        else:
+            self.assertLaunched({}, None, state, home=self._home(newer_body, older_lines))
+
+    def test_complete_snapshot_starting_exactly_at_the_old_window_is_kept(self):
+        now = time.time()
+        body = snapshot_at(spent(now)[0], TAIL, before=self.META)
+        self.assertEqual(body[-TAIL - 1:-TAIL], b"\n")
+        self.assertTrue(body[-TAIL:].startswith(b'{"timestamp"'))
+        self._both(body, [snapshot_line(now)], 3, "off")
+
+    def test_spent_snapshot_past_256_kib_within_the_cap_refuses(self):
+        now = time.time()
+        for from_eof in (TAIL + 1, TAIL + 4096, 1024 * 1024, CAP - 4096):
+            with self.subTest(from_eof=from_eof):
+                self._both(snapshot_at(spent(now)[0], from_eof, before=self.META), [snapshot_line(now)], 3, "off")
+
+    def test_unspent_snapshot_past_256_kib_within_the_cap_allows(self):
+        now = time.time()
+        body = snapshot_at(snapshot_line(now), 1024 * 1024, before=self.META)
+        self._both(body, spent(now), 0, "off")
+
+    def test_no_snapshot_within_the_cap_in_the_newest_file_is_unknown(self):
+        now = time.time()
+        body = snapshot_at(snapshot_line(now), CAP + 65536, before=self.META)
+        self._both(body, [snapshot_line(now)], 3, "unknown")
+
+    def test_fresh_newest_rollout_falls_back_to_the_older_file(self):
+        now = time.time()
+        small = self.META
+        large = self.META + b"".join(pad_line(65535).encode() + b"\n" for _ in range(16))  # 1 MiB, no snapshot
+        for name, body in (("small", small), ("large", large)):
+            with self.subTest(name, older="spent"):
+                self._both(body, spent(now), 3, "off")
+            with self.subTest(name, older="unspent"):
+                self._both(body, [snapshot_line(now)], 0, "off")
+
+
+class TailLinesTest(unittest.TestCase):
+    """WP-S2 fix r2 (gate F2): _tail_lines keeps a whole first line and drops a cut one."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.oa = _load_reader()
+
+    def _file(self, body):
+        path = os.path.join(_tmpdir("tail"), "rollout-t.jsonl")
+        with open(path, "wb") as fh:
+            fh.write(body)
+        return path
+
+    def test_window_edges(self):
+        path = self._file(b"aaa\nbbb\nccc\n")
+        self.assertEqual(self.oa._tail_lines(path, 8), ([b"bbb", b"ccc", b""], False))
+        self.assertEqual(self.oa._tail_lines(path, 7), ([b"ccc", b""], False))
+        self.assertEqual(self.oa._tail_lines(path, 12), ([b"aaa", b"bbb", b"ccc", b""], True))
+        self.assertEqual(self.oa._tail_lines(path, 100), ([b"aaa", b"bbb", b"ccc", b""], True))
+
+    def test_reading_is_bounded(self):
+        now = time.time()
+        home = make_home({}, None)
+        write_raw_rollout(home, "rollout-big.jsonl", snapshot_at(snapshot_line(now), 3 * CAP), now)
+        real, total = os.read, [0]
+
+        def counting(fd, n):
+            b = real(fd, n)
+            total[0] += len(b)
+            return b
+
+        from unittest import mock
+        with mock.patch.object(os, "read", counting):
+            with self.assertRaises(self.oa._Unknown):
+                self.oa.codex_reading(now, os.path.join(home, ".codex", "sessions"))
+        self.assertLessEqual(total[0], 2 * CAP + 64)
 
 
 
