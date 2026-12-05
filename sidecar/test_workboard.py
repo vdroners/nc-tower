@@ -1400,6 +1400,24 @@ class TestWorkboardFreetier(unittest.TestCase):
             self.assertEqual(values[-1], f"{prefix}499")
 
 
+class TestWorkboardS1FixHead(unittest.TestCase):
+    """WP-S1 fix R1: repos[*].head passes only as 40 hex chars or null."""
+
+    def test_head_kept_or_dropped(self):
+        good = "a" * 40
+        data = sanitize_workboard({"pushdeploy": {"enabled": True, "repos": {
+            "gcs": {"ahead": 1, "head": good},
+            "tower": {"ahead": 0, "head": None},
+        }}})
+        repos = data["pushdeploy"]["repos"]
+        self.assertEqual(repos["gcs"]["head"], good)
+        self.assertIsNone(repos["tower"]["head"])
+        for bad in ("A" * 40, "a" * 39, "a" * 41, "g" * 40, 7, True, ["a" * 40], "a" * 39 + "\n"):
+            data = sanitize_workboard({"pushdeploy": {"repos": {"gcs": {"ahead": 1, "head": bad}}}})
+            self.assertNotIn("head", data["pushdeploy"]["repos"]["gcs"], repr(bad))
+            self.assertEqual(data["pushdeploy"]["repos"]["gcs"]["ahead"], 1)
+
+
 if __name__ == "__main__":
     unittest.main()
 

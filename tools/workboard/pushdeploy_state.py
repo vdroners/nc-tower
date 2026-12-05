@@ -1,7 +1,8 @@
 """Read-only pushdeploy status for the Work board (WP-D4).
 
 Reads only: ``state.json``, the pushdeploy log tail (scrubbed), the stat of the
-ENABLED flag, and ``git rev-list --count origin/main..main`` per repo. Never
+ENABLED flag, ``git rev-list --count origin/main..main`` and the full SHA of
+``main`` (``git rev-parse --verify main^{commit}``) per repo. Never
 fetches, never reads any dotenv or config file, never writes.
 """
 from __future__ import annotations
@@ -73,6 +74,30 @@ def ahead_count(repo, timeout=GIT_TIMEOUT_S):
         return None
 
 
+_HEX40 = frozenset("0123456789abcdef")
+
+
+def head_sha(repo, timeout=GIT_TIMEOUT_S):
+    """Full 40-hex SHA of ``main``, or None. List-form, no fetch, bounded (WP-S1 fix R1).
+
+    The run-now preview hash covers this, so a new commit on main with the
+    same ahead count makes an older preview stale.
+    """
+    env = dict(os.environ, GIT_OPTIONAL_LOCKS="0", GIT_TERMINAL_PROMPT="0")
+    try:
+        out = subprocess.run(
+            ["git", "-C", str(repo), "rev-parse", "--verify", "--quiet", "main^{commit}"],
+            capture_output=True, text=True, timeout=timeout, env=env, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if out.returncode != 0:
+        return None
+    sha = out.stdout.strip()
+    if len(sha) != 40 or not set(sha) <= _HEX40:
+        return None
+    return sha
+
+
 def build_pushdeploy(state_path, log_path, enabled_path, repos=None, now=None, timeout=GIT_TIMEOUT_S):
     state = _read_state(state_path)
     repos = DEFAULT_REPOS if repos is None else repos
@@ -85,7 +110,7 @@ def build_pushdeploy(state_path, log_path, enabled_path, repos=None, now=None, t
         enabled = False
     per_repo = {}
     for name, path in repos.items():
-        per_repo[str(name)] = {"ahead": ahead_count(path, timeout)}
+        per_repo[str(name)] = {"ahead": ahead_count(path, timeout), "head": head_sha(path, timeout)}
     return {
         "enabled": enabled,
         "last_run": last_run,

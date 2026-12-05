@@ -108,5 +108,35 @@ class PushdeployStateTest(unittest.TestCase):
         self.assertFalse(board["pushdeploy"]["enabled"])
 
 
+class PushdeployHeadTest(unittest.TestCase):
+    """WP-S1 fix R1: the collector reports the full SHA of main per repo."""
+
+    def setUp(self):
+        self.d = Path(tempfile.mkdtemp())
+
+    def test_head_from_temp_git_repo(self):
+        repo = self.d / "repo"
+        repo.mkdir()
+        git(repo, "init", "-q", "-b", "main")
+        (repo / "a").write_text("1")
+        git(repo, "add", "a")
+        git(repo, "commit", "-q", "-m", "one")
+        sha = subprocess.run(["git", "-C", str(repo), "rev-parse", "main"], capture_output=True,
+                             text=True, check=True).stdout.strip()
+        self.assertEqual(pd.head_sha(repo), sha)
+        r = pd.build_pushdeploy(self.d / "state.json", self.d / "log", self.d / "ENABLED",
+                                repos={"gcs": repo, "tower": self.d / "missing"})
+        self.assertEqual(r["repos"]["gcs"]["head"], sha)
+        self.assertRegex(r["repos"]["gcs"]["head"], r"^[0-9a-f]{40}$")
+        self.assertIsNone(r["repos"]["tower"]["head"])
+
+    def test_head_none_without_main(self):
+        repo = self.d / "empty"
+        repo.mkdir()
+        git(repo, "init", "-q", "-b", "main")
+        self.assertIsNone(pd.head_sha(repo))
+        self.assertIsNone(pd.head_sha(self.d / "nope"))
+
+
 if __name__ == "__main__":
     unittest.main()
