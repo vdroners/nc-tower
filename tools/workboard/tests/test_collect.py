@@ -9,7 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest import mock
 
@@ -191,10 +191,15 @@ class CollectorTest(unittest.TestCase):
 
     def test_accounts_block_wired_with_overage_and_null_sources(self):
         approvals = self.jobs / "approvals"
-        approvals.mkdir()
+        approvals.mkdir(mode=0o700)
         until = collect._iso(self.now + 3600)
         (approvals / "overage-p1.json").write_text(json.dumps({"account": "p1", "until": until}))
-        (approvals / "overage-p2.json").write_text(json.dumps({"account": "p2", "until": until}))
+        # The exact runner payload: the board asks the guards' reader (WP-S2 fix r1).
+        stamp = lambda t: datetime.fromtimestamp(t, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        (approvals / "overage-p2.json").write_text(json.dumps(
+            {"account": "p2", "user": "admin", "at": stamp(self.now), "until": stamp(self.now + 3600),
+             "duration_s": 3600, "reason": ""}))
+        os.chmod(approvals / "overage-p2.json", 0o600)
         board = collect.collect_board(self.config(), now=self.now)
         rows = {row["id"]: row for row in board["accounts"]}
         self.assertEqual(list(rows), ["p1", "p2", "codex", "cursor", "supergrok", "free"])

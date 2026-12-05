@@ -1,4 +1,5 @@
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -41,6 +42,14 @@ class AccountsTest(unittest.TestCase):
     def approve(self, account, until, name=None, **extra):
         data = {"account": account, "until": until, **extra}
         (self.dir / f"overage-{name or account}.json").write_text(json.dumps(data))
+
+    def approve_runner(self, account, seconds):
+        """The exact payload tools/workboard/runner.py writes (the only shape the guards accept)."""
+        until = datetime.fromtimestamp(NOW + seconds, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.approve(account, until, user="admin",
+                     at=datetime.fromtimestamp(NOW, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                     duration_s=seconds, reason="")
+        os.chmod(self.dir / f"overage-{account}.json", 0o600)
 
     def test_six_accounts_in_order(self):
         rows = accounts.build_accounts(NOW, approvals_dir=self.dir, rates=RATES)
@@ -136,11 +145,15 @@ class AccountsTest(unittest.TestCase):
     def test_p2_overage_states(self):
         iso = lambda s: datetime.fromtimestamp(NOW + s, timezone.utc).isoformat()
         self.assertEqual(self.build()["p2"]["overage"]["state"], "off")
-        self.approve("p2", iso(7200))
+        self.approve_runner("p2", 7200)
         over = self.build()["p2"]["overage"]
         self.assertEqual((over["capable"], over["state"], over["remaining_s"]), (True, "on", 7200))
-        self.approve("p2", iso(600))
+        self.assertEqual(over["until"], iso(7200))
+        self.approve_runner("p2", 600)
         self.assertEqual(self.build()["p2"]["overage"]["state"], "expiring")
+        # WP-S2 fix r1: a bare {account, until} file is refused by the guards, so the board says off.
+        self.approve("p2", iso(7200))
+        self.assertEqual(self.build()["p2"]["overage"]["state"], "off")
 
     def test_overage_fails_closed(self):
         iso = lambda s: datetime.fromtimestamp(NOW + s, timezone.utc).isoformat()

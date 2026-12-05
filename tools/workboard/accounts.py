@@ -10,10 +10,12 @@ labelled API-equivalent ``cost.estimate_usd`` are separate keys and never
 substitute for each other. Unknown is ``None``, never 0 (traps 15, 16, WT-15).
 """
 
+import importlib.util
 import json
 import math
 import os
 import re
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -28,7 +30,6 @@ ESTIMATE_LABEL = "estimate"
 BASIS_VALUES = ("api_equiv", "estimate", "free", "unknown")
 OVERAGE_STATES = ("never", "off", "on", "expiring")
 RATES_PATH = Path(__file__).resolve().parent / "rates.json"
-_READ_CAP = 4096
 
 ACCOUNTS = (
     {"id": "p1", "label": "Claude p1", "plan": "Team", "max": 1, "capable": False},
@@ -92,27 +93,40 @@ def _rate_for(rates, model):
     return (rate_in, rate_out) if rate_in is not None and rate_out is not None else None
 
 
-def _read_approval(directory, account):
-    path = Path(directory) / f"overage-{account}.json"
+_APPROVAL_READER = Path(__file__).resolve().parent / "launcher" / "overage_approval.py"
+_APPROVAL_ALIAS = "_wb_overage_approval"
+
+
+def _approval_reader():
+    """tools/workboard/launcher/overage_approval.py, the one reader the launch guards use.
+
+    Loaded by path next to this file (same style as runner._load_py), so it does
+    not depend on PYTHONPATH. A failed load is not cached and raises.
+    """
+    module = sys.modules.get(_APPROVAL_ALIAS)
+    if module is not None:
+        return module
+    spec = importlib.util.spec_from_file_location(_APPROVAL_ALIAS, _APPROVAL_READER)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"cannot load {_APPROVAL_READER}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[_APPROVAL_ALIAS] = module
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
-    except OSError:
-        return None
-    try:
-        data = json.loads(os.read(fd, _READ_CAP))
-    except (OSError, ValueError):
-        return None
-    finally:
-        os.close(fd)
-    return data if isinstance(data, dict) else None
+        spec.loader.exec_module(module)
+    except BaseException:
+        sys.modules.pop(_APPROVAL_ALIAS, None)
+        raise
+    return module
 
 
 def overage_state(account, capable, approvals_dir, now):
     """``{capable, state, until, remaining_s}``; fails closed.
 
     p1 (or any non-capable account) is ``never`` and its approval file is not
-    even read. A missing, malformed, wrong-account, expired or beyond-12-hour
-    file is ``off``.
+    even read. Otherwise the launch guards' reader (overage_approval.check)
+    decides: approved is ``on``, or ``expiring`` within EXPIRING_S of its until;
+    any refusal, and any load or reader error, is ``off`` (WT-14: the board shows
+    exactly what the guards honour).
     """
     never = {"capable": False, "state": "never", "until": None, "remaining_s": None}
     if account == "p1" or not capable:
@@ -120,11 +134,12 @@ def overage_state(account, capable, approvals_dir, now):
     off = {"capable": True, "state": "off", "until": None, "remaining_s": None}
     if approvals_dir is None:
         return off
-    data = _read_approval(approvals_dir, account)
-    if not data or data.get("account") != account:
+    try:
+        ok, _why, until = _approval_reader().check(account, now=now, approvals_dir=os.fspath(approvals_dir))
+    except Exception:
         return off
-    until = _parse_time(data.get("until"))
-    if until is None or until <= now or until - now > OVERAGE_MAX_S:
+    if ok is not True or isinstance(until, bool) or not isinstance(until, (int, float)) \
+            or not math.isfinite(until) or until <= now or until - now > OVERAGE_MAX_S:
         return off
     remaining = int(math.ceil(until - now))
     state = "expiring" if remaining <= EXPIRING_S else "on"
