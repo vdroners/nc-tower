@@ -452,10 +452,14 @@ name=$1; pf=$2; dir=${3:-$repo_default}
 # lock, the log, the tmux window and any file write. Exit 2 + BLOCKED: is a normal
 # jobqueue tick outcome (launch_is_blocked); the job stays queued. A missing reader
 # refuses too. A window that fills mid-job is not stopped here (paid_wait path below).
+# Fix r2 (gate F1): one Codex home for the gate and the launched Codex. The gate
+# reads this exact value and the tmux window gets it below, so the window cannot
+# fall back to the tmux server's environment.
+codex_home=${CODEX_HOME:-$HOME/.codex}
 oa_py="$(dirname "$self")/overage_approval.py"
 [ -f "$oa_py" ] || oa_py="${HOME}/.local/bin/overage_approval.py"
 oa_rc=0
-oa_out=$(python3 "$oa_py" codex-gate 2>/dev/null) || oa_rc=$?
+oa_out=$(CODEX_HOME="$codex_home" python3 "$oa_py" codex-gate 2>/dev/null) || oa_rc=$?
 codex_overage=$(printf '%s\n' "$oa_out" | sed -n 's/^codex_overage=//p' | head -1)
 case "$codex_overage" in approved|off) ;; *) [ "$oa_rc" -ne 0 ] || oa_rc=1 ;; esac
 if [ "$oa_rc" -ne 0 ]; then
@@ -614,6 +618,6 @@ keepwt=${CODEX_AUDIT_KEEP_WT:-0}
 keeprev=${CODEX_REVIEW_KEEP_WT:-0}
 revsbx=${CODEX_REVIEW_SANDBOX:-danger-full-access}
 tmux has-session -t cc 2>/dev/null || tmux new-session -d -s cc -n home
-tmux new-window -t cc -n "codex-$name" "PATH=${node_bin}:\$PATH CODEX_MODEL=$model CODEX_EFFORT=$effort CODEX_BIN=$cbin CODEX_AUDIT_KEEP_WT=$keepwt CODEX_REVIEW_KEEP_WT=$keeprev CODEX_REVIEW_SANDBOX=$revsbx CODEX_AUDIT_SANDBOX=${CODEX_AUDIT_SANDBOX:-read-only} JOB_LOCK=\"$lock\" $self --_run \"$name\" \"$dir\" \"$log\" \"$wrapped\" \"$progress\" \"$mode\" \"$report\" \"$created_wt\"; exec bash"
+tmux new-window -t cc -n "codex-$name" "PATH=${node_bin}:\$PATH CODEX_HOME=$(printf %q "$codex_home") CODEX_MODEL=$model CODEX_EFFORT=$effort CODEX_BIN=$cbin CODEX_AUDIT_KEEP_WT=$keepwt CODEX_REVIEW_KEEP_WT=$keeprev CODEX_REVIEW_SANDBOX=$revsbx CODEX_AUDIT_SANDBOX=${CODEX_AUDIT_SANDBOX:-read-only} JOB_LOCK=\"$lock\" $self --_run \"$name\" \"$dir\" \"$log\" \"$wrapped\" \"$progress\" \"$mode\" \"$report\" \"$created_wt\"; exec bash"
 joblock_wait_handoff "$lock" $$ || true
 echo "started slot$slot tmux cc:codex-$name model=$model effort=$effort mode=$mode overage=$codex_overage $push_note log=$log${report:+ report=$report}${created_wt:+ worktree=$created_wt}"

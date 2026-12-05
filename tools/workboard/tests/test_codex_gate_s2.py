@@ -265,18 +265,33 @@ STUB_CMD = """#!/bin/bash
 echo "$(basename "$0") $*" >> "$CALLS"
 exit 0
 """
+# The Codex stub records the CODEX_HOME it runs with (WP-S2 fix r2, gate F1).
+STUB_CODEX = """#!/bin/bash
+echo "codex CODEX_HOME=${CODEX_HOME-<unset>} $*" >> "$CALLS"
+exit 0
+"""
+# A tmux stub that runs the new-window command the way a running tmux server would:
+# in its own environment, which has no CODEX_HOME (WP-S2 fix r2, gate F1).
+STUB_TMUX_EXEC = """#!/bin/bash
+echo "tmux $1" >> "$CALLS"
+if [ "$1" = new-window ]; then
+  for last; do :; done
+  env -u CODEX_HOME bash -c "$last" </dev/null >/dev/null 2>&1
+fi
+exit 0
+"""
 STUB_JOBADVANCE = """import os, sys
 with open(os.environ["CALLS"], "a") as fh:
     fh.write("jobadvance " + " ".join(sys.argv[1:]) + "\\n")
 """
 
 
-class CodexjobGateTest(unittest.TestCase):
-    """The real codexjob, copied to a temp bin dir beside the reader."""
+class _CodexjobHarness(unittest.TestCase):
+    """The real codexjob, copied to a temp bin dir beside the reader (no tests here)."""
 
-    def _setup(self, approvals, lines, with_reader=True):
+    def _setup(self, approvals, lines, with_reader=True, home=None, tmux=STUB_CMD):
         root = _tmpdir("codexjob")
-        home = make_home(approvals, lines)
+        home = make_home(approvals, lines) if home is None else home
         bindir = os.path.join(root, "bin")
         stubs = os.path.join(root, "stubs")
         os.makedirs(bindir)
@@ -291,10 +306,10 @@ class CodexjobGateTest(unittest.TestCase):
         with open(os.path.join(lbin, "jobadvance.py"), "w") as fh:
             fh.write(STUB_JOBADVANCE)
         os.chmod(os.path.join(lbin, "jobadvance.py"), 0o755)
-        for name in ("tmux", "codex"):
+        for name, body in (("tmux", tmux), ("codex", STUB_CODEX)):
             p = os.path.join(stubs, name)
             with open(p, "w") as fh:
-                fh.write(STUB_CMD)
+                fh.write(body)
             os.chmod(p, 0o755)
         work = os.path.join(root, "work")
         os.makedirs(work)
@@ -317,8 +332,9 @@ class CodexjobGateTest(unittest.TestCase):
     def _calls(self, calls):
         return Path(calls).read_text() if os.path.exists(calls) else ""
 
-    def assertRefused(self, approvals, lines, with_reader=True):
-        home, calls, env, argv = self._setup(approvals, lines, with_reader)
+    def assertRefused(self, approvals, lines, with_reader=True, home=None, extra_env=None):
+        home, calls, env, argv = self._setup(approvals, lines, with_reader, home=home)
+        env.update(extra_env or {})
         before = self._snapshot(home)
         r = subprocess.run(argv, capture_output=True, text=True, env=env, timeout=60)
         self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
@@ -329,8 +345,8 @@ class CodexjobGateTest(unittest.TestCase):
         self.assertNotIn(FAKE_BALANCE, r.stdout + r.stderr)
         return r
 
-    def assertLaunched(self, approvals, lines, state):
-        home, calls, env, argv = self._setup(approvals, lines)
+    def assertLaunched(self, approvals, lines, state, home=None):
+        home, calls, env, argv = self._setup(approvals, lines, home=home)
         r = subprocess.run(argv, capture_output=True, text=True, env=env, timeout=60)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertNotIn("BLOCKED", r.stdout)
@@ -339,7 +355,11 @@ class CodexjobGateTest(unittest.TestCase):
         self.assertIn("jobadvance yield-check --name s2r1test", got)
         self.assertIn("tmux new-window", got)
         self.assertNotIn(FAKE_BALANCE, r.stdout + r.stderr)
+        return r, got
 
+
+
+class CodexjobGateTest(_CodexjobHarness):
     def test_spent_window_refuses_before_any_invocation_or_write(self):
         now = time.time()
         for name, approvals in approval_cases(now):
@@ -372,6 +392,60 @@ class CodexjobGateTest(unittest.TestCase):
         for name, approvals, lines, state in cases:
             with self.subTest(name):
                 self.assertLaunched(approvals, lines, state)
+
+
+class CodexHomeHandoffTest(_CodexjobHarness):
+    """WP-S2 fix r2 (gate F1): the gate and the launched Codex use one Codex home.
+
+    The tmux stub runs the window command in an environment without CODEX_HOME,
+    like a tmux server started before the invoker set it.
+    """
+
+    def _homes(self, default_lines, alt_lines, alt_name=None):
+        home = make_home({}, None)
+        write_rollout(home, default_lines)
+        alt = _tmpdir("codexhome")
+        if alt_name:
+            alt = os.path.join(alt, alt_name)
+            os.makedirs(alt)
+        d = os.path.join(alt, "sessions", "2026", "12", "05")
+        os.makedirs(d)
+        with open(os.path.join(d, "rollout-alt.jsonl"), "w") as fh:
+            fh.write("\n".join(alt_lines) + "\n")
+        return home, alt
+
+    def _launch(self, home, codex_home):
+        home, calls, env, argv = self._setup({}, None, home=home, tmux=STUB_TMUX_EXEC)
+        env.pop("CODEX_HOME", None)
+        if codex_home is not None:
+            env["CODEX_HOME"] = codex_home
+        r = subprocess.run(argv, capture_output=True, text=True, env=env, timeout=60)
+        return r, self._calls(calls)
+
+    def test_window_codex_sees_the_home_the_gate_read(self):
+        now = time.time()
+        for alt_name in (None, "codex home 'q'"):
+            with self.subTest(alt_name=alt_name):
+                home, alt = self._homes(spent(now), [snapshot_line(now)], alt_name)  # default spent, alternate not
+                r, got = self._launch(home, alt)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertIn(" overage=off ", r.stdout)
+                self.assertIn(f"codex CODEX_HOME={alt} exec", got)
+                self.assertNotIn(FAKE_BALANCE, r.stdout + r.stderr)
+
+    def test_spent_snapshot_in_the_alternate_home_refuses(self):
+        now = time.time()
+        home, alt = self._homes([snapshot_line(now)], spent(now))  # alternate spent, default not
+        r = self.assertRefused({}, None, home=home, extra_env={"CODEX_HOME": alt})
+        self.assertIn("(rc=3)", r.stdout)
+
+    def test_unset_codex_home_resolves_to_the_default_for_both(self):
+        now = time.time()
+        home, _alt = self._homes([snapshot_line(now)], spent(now))
+        r, got = self._launch(home, None)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn(f"codex CODEX_HOME={os.path.join(home, '.codex')} exec", got)
+
 
 
 if __name__ == "__main__":
