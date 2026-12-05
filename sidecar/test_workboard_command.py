@@ -33,19 +33,21 @@ import workboard_command as wc  # noqa: E402
 EXACT_VERBS = frozenset(
     {
         "ack_problem",
-        "fu_queue_pause",
-        "fu_queue_resume",
-        "reorder_queue",
         "mark_grade",
         "answer_needs_sarge",
         "stop_job",
         "requeue_findings",
         "move_builder",
-        "approve_deploy",
+        "pushdeploy_pause",
+        "pushdeploy_resume",
+        "pushdeploy_run_now",
+        "pushdeploy_clear_flag",
+        "approve_overage",
+        "revoke_overage",
     }
 )
 
-# Names that must never be verbs. approve_deploy is allowed and is not "deploy".
+# Names that must never be verbs (WP-S1 also has the full table in HARD_LIMITS).
 NEVER_VERBS = frozenset(
     {
         "merge",
@@ -68,17 +70,16 @@ NEVER_VERBS = frozenset(
     }
 )
 
+# Verbs that take args and need no preview hash. Preview verbs and the
+# no-arg pause are covered in test_workboard_s1.py.
 VALID_ARGS = {
     "ack_problem": {"item": "w5-fu-1"},
-    "fu_queue_pause": {"queue": "fu-queue"},
-    "fu_queue_resume": {"queue": "fu-queue"},
-    "reorder_queue": {"queue": "fu-queue", "order": ["row-a", "row-b"]},
     "mark_grade": {"item": "w5-fu-1", "grade": "A"},
     "answer_needs_sarge": {"id": "t2078s13681"},
     "stop_job": {"item": "w5-fu-1"},
     "requeue_findings": {"item": "w5-fu-1"},
     "move_builder": {"row": "row-a", "builder": "grok"},
-    "approve_deploy": {"item": "w5-fu-1", "version": "5.0.97"},
+    "revoke_overage": {"account": "p2"},
 }
 
 
@@ -94,10 +95,6 @@ def _body(verb: str, args: dict, **extra) -> dict:
         payload["reason"] = "operator stop"
     if verb == "answer_needs_sarge" and "note" not in extra:
         payload["note"] = "rerun after FU-6"
-    if verb == "approve_deploy" and "confirm_text" not in payload:
-        payload["confirm_text"] = "DEPLOY " + args.get("version", "0.0.0")
-    if verb == "approve_deploy":
-        payload["confirm_text"] = "DEPLOY " + str(args.get("version", ""))
     payload.update(extra)
     return payload
 
@@ -110,13 +107,17 @@ class AllowlistTests(unittest.TestCase):
 
     def test_classes(self):
         self.assertEqual(wc.verb_class("ack_problem"), "C0")
-        self.assertEqual(wc.verb_class("fu_queue_pause"), "C1")
+        self.assertEqual(wc.verb_class("pushdeploy_pause"), "C1")
         self.assertEqual(wc.verb_class("stop_job"), "C2")
-        self.assertEqual(wc.verb_class("approve_deploy"), "C3")
+        self.assertEqual(wc.verb_class("pushdeploy_run_now"), "C3")
+        self.assertEqual(wc.verb_class("approve_overage"), "C3")
         self.assertIsNone(wc.verb_class("deploy"))
+        self.assertIsNone(wc.verb_class("approve_deploy"))
         self.assertTrue(wc.touches_running("stop_job"))
-        self.assertTrue(wc.touches_running("approve_deploy"))
-        self.assertFalse(wc.touches_running("fu_queue_pause"))
+        self.assertTrue(wc.touches_running("pushdeploy_run_now"))
+        self.assertTrue(wc.touches_running("pushdeploy_clear_flag"))
+        self.assertFalse(wc.touches_running("pushdeploy_pause"))
+        self.assertFalse(wc.touches_running("revoke_overage"))
         self.assertFalse(wc.touches_running("mark_grade"))
 
     def test_unknown_verb_writes_nothing(self):
@@ -128,6 +129,12 @@ class AllowlistTests(unittest.TestCase):
                 now=lambda: 1_700_000_000.0,
             )
             self.assertEqual(result["http"], 400)
+            self.assertEqual(result["reason"], "never_verb")
+            result = wc.submit_command(
+                _body("frobnicate", {"item": "w5-fu-1"}),
+                commands_dir=root,
+                now=lambda: 1_700_000_000.0,
+            )
             self.assertEqual(result["reason"], "unknown_verb")
             self.assertFalse((root / "pending").exists())
 
@@ -202,23 +209,12 @@ class AllowlistTests(unittest.TestCase):
             ("move_builder", {"row": "row-a", "builder": "claude"}, "bad_arg:builder"),
             ("move_builder", {"row": "row-a", "builder": "opus"}, "bad_arg:builder"),
             ("move_builder", {"row": "row-a", "builder": "OpenClaw"}, "bad_arg:builder"),
-            ("approve_deploy", {"item": "w5-fu-1", "version": "5.0"}, "bad_arg:version"),
-            ("approve_deploy", {"item": "w5-fu-1", "version": "v5.0.97"}, "bad_arg:version"),
             ("ack_problem", {"item": "HasUpper"}, "bad_arg:item"),
             ("ack_problem", {"item": ""}, "bad_arg:item"),
-            ("reorder_queue", {"queue": "fu-queue", "order": ["row-a", "row-a"]}, "duplicate_row"),
         ]
         for verb, args, reason in cases:
             result = wc.validate_request(_body(verb, args))
             self.assertEqual(result.get("reason"), reason, (verb, args))
-        long_order = ["row-%02d" % n for n in range(51)]
-        result = wc.validate_request(_body("reorder_queue", {"queue": "fu-queue", "order": long_order}))
-        self.assertEqual(result.get("reason"), "order_too_long")
-        ok_order = ["row-%02d" % n for n in range(50)]
-        result = wc.validate_request(
-            _body("reorder_queue", {"queue": "fu-queue", "order": ok_order}, idempotency_key="order-50")
-        )
-        self.assertTrue(result.get("ok"))
 
     def test_free_text_is_capped_and_required_where_ruled(self):
         long_text = "x" * 501
@@ -241,18 +237,6 @@ class AllowlistTests(unittest.TestCase):
         )
         self.assertTrue(result.get("ok"))
 
-    def test_approve_confirm_must_equal_deploy_version(self):
-        args = {"item": "w5-fu-1", "version": "5.0.97"}
-        result = wc.validate_request(_body("approve_deploy", args, confirm_text="DEPLOY 5.0.97 "))
-        # _body overwrites confirm_text for approve_deploy, so set it after
-        payload = _body("approve_deploy", args)
-        payload["confirm_text"] = "deploy 5.0.97"
-        self.assertEqual(wc.validate_request(payload).get("reason"), "confirm_mismatch")
-        payload["confirm_text"] = "DEPLOY 5.0.98"
-        self.assertEqual(wc.validate_request(payload).get("reason"), "confirm_mismatch")
-        payload["confirm_text"] = "DEPLOY 5.0.97"
-        self.assertTrue(wc.validate_request(payload).get("ok"))
-
     def test_stored_record_rejects_extra_keys(self):
         payload = _body("ack_problem", {"item": "w5-fu-1"})
         checked = wc.validate_request(payload)
@@ -269,7 +253,7 @@ class SubmitTests(unittest.TestCase):
             root = Path(tmp)
             stamp = 1_700_000_000.0
             result = wc.submit_command(
-                _body("fu_queue_pause", {"queue": "fu-queue"}, idempotency_key="pause-1"),
+                _body("pushdeploy_pause", {}, idempotency_key="pause-1"),
                 commands_dir=root,
                 now=lambda: stamp,
             )
@@ -277,7 +261,7 @@ class SubmitTests(unittest.TestCase):
             mode = stat.S_IMODE(path.stat().st_mode)
             self.assertEqual(mode, 0o600)
             stored = json.loads(path.read_text(encoding="utf-8"))
-            self.assertEqual(stored["verb"], "fu_queue_pause")
+            self.assertEqual(stored["verb"], "pushdeploy_pause")
             self.assertEqual(stored["requested_at"], wc._iso(stamp))
             self.assertFalse(any((root / "tmp").glob("*.tmp")) if (root / "tmp").exists() else True)
             self.assertNotIn("http", stored)
@@ -291,7 +275,7 @@ class SubmitTests(unittest.TestCase):
             try:
                 with self.assertRaises(OSError):
                     wc.submit_command(
-                        _body("fu_queue_pause", {"queue": "fu-queue"}, idempotency_key="pause-2"),
+                        _body("pushdeploy_pause", {}, idempotency_key="pause-2"),
                         commands_dir=root,
                         now=lambda: stamp,
                     )
@@ -542,7 +526,7 @@ class HttpRouteTests(unittest.TestCase):
         code, payload = self._call(
             "POST",
             "/ops/workboard/command",
-            _body("fu_queue_pause", {"queue": "fu-queue"}, idempotency_key="http-1"),
+            _body("pushdeploy_pause", {}, idempotency_key="http-1"),
         )
         self.assertEqual(code, 200, payload)
         self.assertTrue(payload.get("ok"))
@@ -557,7 +541,7 @@ class HttpRouteTests(unittest.TestCase):
         code, again = self._call(
             "POST",
             "/ops/workboard/command",
-            _body("fu_queue_pause", {"queue": "fu-queue"}, idempotency_key="http-1"),
+            _body("pushdeploy_pause", {}, idempotency_key="http-1"),
         )
         self.assertEqual(code, 200)
         self.assertEqual(again["uuid"], command_id)

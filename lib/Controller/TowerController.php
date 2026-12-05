@@ -512,9 +512,299 @@ class TowerController extends Controller {
 			return new DataResponse(['ok' => false, 'error' => 'rate_limited'], 429);
 		}
 		$body = $this->jsonBody();
+		// WP-S1: hard limits and the allowlist run here first. The sidecar and
+		// the host runner repeat them; this layer only ever refuses more.
+		$refusal = self::workboardCommandRefusal($body, time());
+		if ($refusal !== null) {
+			$this->logWorkboardRefusal($userId, $body['verb'] ?? null, $refusal);
+			return new DataResponse(['ok' => false, 'error' => 'bad_request', 'reason' => $refusal], 400);
+		}
 		unset($body['user']);
 		$body['user'] = $userId;
+		// An empty PHP array encodes as a JSON list; args is always an object.
+		$body['args'] = (object) $body['args'];
 		return $this->requestJson('POST', '/ops/workboard/command', $body, 30);
+	}
+
+	/**
+	 * Read-only preview (facts, blockers, typed phrase, hash). Writes nothing.
+	 * Only `verb` plus that verb's own arg names are forwarded.
+	 */
+	#[NoCSRFRequired]
+	public function workboardPreview(): DataResponse {
+		$denied = $this->requireGroupAccess();
+		if ($denied !== null) {
+			return $denied;
+		}
+		$params = [];
+		foreach ($this->request->getParams() as $key => $value) {
+			if ($key === '_route' || $key === 'requesttoken') {
+				continue;
+			}
+			$params[$key] = $value;
+		}
+		if (self::workboardRepeatedKey((string) ($_SERVER['QUERY_STRING'] ?? ''))) {
+			return new DataResponse(['ok' => false, 'error' => 'bad_request', 'reason' => 'repeated_key'], 400);
+		}
+		$query = self::workboardPreviewQuery($params, time());
+		if (!is_string($query)) {
+			$reason = is_array($query) ? $query['reason'] : 'bad_query';
+			$this->logWorkboardRefusal($this->userSession->getUser()?->getUID() ?? '', $params['verb'] ?? null, $reason);
+			return new DataResponse(['ok' => false, 'error' => 'bad_request', 'reason' => $reason], 400);
+		}
+		return $this->getJson('/ops/workboard/preview' . $query, 15);
+	}
+
+	/** Read-only audit tail (approvals and command history). */
+	#[NoCSRFRequired]
+	public function workboardAudit(): DataResponse {
+		$denied = $this->requireGroupAccess();
+		if ($denied !== null) {
+			return $denied;
+		}
+		$params = [];
+		foreach ($this->request->getParams() as $key => $value) {
+			if ($key === '_route' || $key === 'requesttoken') {
+				continue;
+			}
+			$params[$key] = $value;
+		}
+		$limit = self::workboardAuditLimit($params);
+		if ($limit === null || self::workboardRepeatedKey((string) ($_SERVER['QUERY_STRING'] ?? ''))) {
+			return new DataResponse(['ok' => false, 'error' => 'bad_request', 'reason' => 'bad_limit'], 400);
+		}
+		return $this->getJson('/ops/workboard/audit?limit=' . $limit, 15);
+	}
+
+	private function logWorkboardRefusal(string $userId, $verb, string $reason): void {
+		$safeVerb = is_string($verb) && preg_match('/^[a-z0-9_]{1,40}$/D', $verb) === 1 ? $verb : 'invalid';
+		$this->logger->warning('workboard command refused at PHP', [
+			'app' => 'nc_tower',
+			'user' => $userId,
+			'verb' => $safeVerb,
+			'reason' => self::workboardSafeReason($reason),
+		]);
+	}
+
+	// ---- WP-S1 hard limits (Sarge 9:21 and 9:36 AM PT 12/3) ----------------
+	// Code, not config. Same table as sidecar/workboard_command.py; both are
+	// pinned to tests/fixtures/workboard-hard-limits.json (trap 28).
+
+	public const WORKBOARD_NEVER_VERBS = [
+		'aircraft', 'approve_overage_p1', 'arm', 'bump_version', 'container_restart', 'deploy', 'disarm',
+		'edit_prompt', 'force_push', 'gate_skip', 'gateway', 'gateway_restart', 'gcs_sitl', 'launch_opus',
+		'merge', 'opus', 'overage_p1', 'p1_overage', 'push', 'read_secret', 'rebase', 'release', 'restart',
+		'restart_container', 'restart_gateway', 'restart_service', 'run_prompt', 'shell', 'sign',
+		'skip_gate', 'vehicle_command', 'version_bump',
+	];
+	/** Compared after lowercasing and dropping everything but [a-z0-9]. */
+	public const WORKBOARD_NEVER_ACCOUNTS = ['claudep1', 'claudeteam', 'p1', 'profile1', 'team'];
+	public const WORKBOARD_RETIRED_VERBS = ['approve_deploy', 'fu_queue_pause', 'fu_queue_resume', 'reorder_queue'];
+	public const WORKBOARD_OVERAGE_ACCOUNTS = ['p2', 'codex', 'cursor'];
+	public const WORKBOARD_TEXT_MAX = 500;
+	public const WORKBOARD_OVERAGE_MAX_S = 43200;
+	public const WORKBOARD_BODY_FIELDS = [
+		'verb', 'args', 'user', 'idempotency_key', 'confirm_text', 'reason', 'note', 'preview_hash', 'preview_at',
+	];
+	public const WORKBOARD_VERBS = [
+		'ack_problem' => ['class' => 'C0', 'args' => ['item' => 'id'], 'optional' => []],
+		'mark_grade' => ['class' => 'C1', 'args' => ['item' => 'id', 'grade' => 'grade'], 'optional' => []],
+		'answer_needs_sarge' => ['class' => 'C1', 'args' => ['id' => 'id'], 'optional' => []],
+		'stop_job' => ['class' => 'C2', 'args' => ['item' => 'id'], 'optional' => []],
+		'requeue_findings' => ['class' => 'C2', 'args' => ['item' => 'id'], 'optional' => ['builder' => 'builder']],
+		'move_builder' => ['class' => 'C2', 'args' => ['row' => 'id', 'builder' => 'builder'], 'optional' => []],
+		'pushdeploy_pause' => ['class' => 'C1', 'args' => [], 'optional' => []],
+		'pushdeploy_resume' => ['class' => 'C3', 'args' => [], 'optional' => []],
+		'pushdeploy_run_now' => ['class' => 'C3', 'args' => ['repo' => 'repo'], 'optional' => ['mode' => 'pd_mode']],
+		'pushdeploy_clear_flag' => ['class' => 'C2', 'args' => ['flag' => 'flag'], 'optional' => []],
+		'approve_overage' => ['class' => 'C3', 'args' => ['account' => 'account', 'until' => 'until'], 'optional' => []],
+		'revoke_overage' => ['class' => 'C1', 'args' => ['account' => 'account'], 'optional' => []],
+	];
+	private const WORKBOARD_KIND_RE = [
+		'id' => '/^[a-z0-9][a-z0-9._-]{0,79}$/D',
+		'builder' => '/^(grok|cursor|openclaw)$/D',
+		'grade' => '/^[ABCDF]$/D',
+		'repo' => '/^(gcs|tower)$/D',
+		'pd_mode' => '/^(push-only|deploy-only)$/D',
+		'flag' => '/^(stop|pushdeploy)-[a-z0-9][a-z0-9._-]{0,79}$/D',
+		'account' => '/^(p2|codex|cursor)$/D',
+	];
+
+	public static function workboardNeverAccount($value): bool {
+		if (!is_string($value)) {
+			return false;
+		}
+		$folded = preg_replace('/[^a-z0-9]/', '', strtolower($value));
+		return in_array($folded, self::WORKBOARD_NEVER_ACCOUNTS, true);
+	}
+
+	/** Epoch seconds for the one documented form (YYYY-MM-DDTHH:MM:SSZ), else null. */
+	public static function workboardParseUntil($value): ?int {
+		if (!is_string($value) || preg_match('/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/D', $value) !== 1) {
+			return null;
+		}
+		$dt = \DateTimeImmutable::createFromFormat('!Y-m-d\TH:i:s\Z', $value, new \DateTimeZone('UTC'));
+		if ($dt === false || $dt->format('Y-m-d\TH:i:s\Z') !== $value) {
+			return null;
+		}
+		return $dt->getTimestamp();
+	}
+
+	public static function workboardVerbRefusal($verb): ?string {
+		if (!is_string($verb)) {
+			return 'bad_type:verb';
+		}
+		if (in_array($verb, self::WORKBOARD_NEVER_VERBS, true) || self::workboardNeverAccount($verb)) {
+			return 'never_verb';
+		}
+		if (in_array($verb, self::WORKBOARD_RETIRED_VERBS, true)) {
+			return 'retired_verb';
+		}
+		if (!array_key_exists($verb, self::WORKBOARD_VERBS)) {
+			return 'unknown_verb';
+		}
+		return null;
+	}
+
+	/** Same order and reasons as workboard_command._check_args + check_until. */
+	public static function workboardArgsRefusal(string $verb, $args, int $now): ?string {
+		if (!is_array($args) || ($args !== [] && array_is_list($args))) {
+			return 'bad_type:args';
+		}
+		$spec = self::WORKBOARD_VERBS[$verb];
+		$kinds = $spec['args'] + $spec['optional'];
+		foreach ($args as $key => $_) {
+			if (!array_key_exists((string) $key, $kinds)) {
+				return 'extra_arg:' . $key;
+			}
+		}
+		foreach ($kinds as $key => $kind) {
+			if (!array_key_exists($key, $args)) {
+				if (array_key_exists($key, $spec['args'])) {
+					return 'missing_arg:' . $key;
+				}
+				continue;
+			}
+			$value = $args[$key];
+			if (!is_string($value)) {
+				return 'bad_type:' . $key;
+			}
+			if ($kind === 'account' && self::workboardNeverAccount($value)) {
+				return 'never_account';
+			}
+			if ($kind === 'until') {
+				if (self::workboardParseUntil($value) === null) {
+					return 'bad_arg:' . $key;
+				}
+				continue;
+			}
+			if (preg_match(self::WORKBOARD_KIND_RE[$kind], $value) !== 1) {
+				return 'bad_arg:' . $key;
+			}
+		}
+		if (array_key_exists('until', $args)) {
+			$until = (int) self::workboardParseUntil($args['until']);
+			if ($until <= $now) {
+				return 'until_past';
+			}
+			if ($until - $now > self::WORKBOARD_OVERAGE_MAX_S) {
+				return 'until_over_cap';
+			}
+		}
+		return null;
+	}
+
+	private static function workboardTextLength(string $value): int {
+		if (function_exists('mb_strlen')) {
+			return mb_strlen($value, 'UTF-8');
+		}
+		return (int) preg_match_all('/./su', $value);
+	}
+
+	/**
+	 * Null when the POST body may go on to the sidecar, else the refusal word.
+	 * The sidecar still checks the user, idempotency key, typed phrase and
+	 * preview hash; this layer refuses never-verbs, retired verbs, forged
+	 * args, over-long text and an out-of-window `until`.
+	 *
+	 * @param array<string,mixed> $body
+	 */
+	public static function workboardCommandRefusal(array $body, int $now): ?string {
+		$extra = array_values(array_diff(array_map('strval', array_keys($body)), self::WORKBOARD_BODY_FIELDS));
+		if ($extra !== []) {
+			sort($extra, SORT_STRING);
+			return 'extra_field:' . $extra[0];
+		}
+		if (!array_key_exists('verb', $body)) {
+			return 'missing_field:verb';
+		}
+		$refusal = self::workboardVerbRefusal($body['verb']);
+		if ($refusal !== null) {
+			return $refusal;
+		}
+		if (!array_key_exists('args', $body)) {
+			return 'missing_field:args';
+		}
+		$argsRefusal = self::workboardArgsRefusal($body['verb'], $body['args'], $now);
+		foreach (['confirm_text', 'reason', 'note'] as $field) {
+			if (!array_key_exists($field, $body) || $body[$field] === null) {
+				continue;
+			}
+			if (!is_string($body[$field])) {
+				return $argsRefusal ?? 'bad_type:' . $field;
+			}
+			if (self::workboardTextLength($body[$field]) > self::WORKBOARD_TEXT_MAX) {
+				return $argsRefusal ?? 'text_too_long:' . $field;
+			}
+		}
+		return $argsRefusal;
+	}
+
+	/**
+	 * '?verb=...&<arg>=...' for the sidecar preview, or ['reason' => ...].
+	 *
+	 * @param array<string,mixed> $params
+	 * @return string|array{reason:string}
+	 */
+	public static function workboardPreviewQuery(array $params, int $now) {
+		if (!array_key_exists('verb', $params)) {
+			return ['reason' => 'missing_field:verb'];
+		}
+		$verb = $params['verb'];
+		$refusal = self::workboardVerbRefusal($verb);
+		if ($refusal !== null) {
+			return ['reason' => $refusal];
+		}
+		$args = $params;
+		unset($args['verb']);
+		$refusal = self::workboardArgsRefusal($verb, $args, $now);
+		if ($refusal !== null) {
+			return ['reason' => $refusal];
+		}
+		return '?' . http_build_query(['verb' => $verb] + $args, '', '&', PHP_QUERY_RFC3986);
+	}
+
+	/** @param array<string,mixed> $params */
+	public static function workboardAuditLimit(array $params): ?string {
+		foreach ($params as $key => $_) {
+			if ($key !== 'limit') {
+				return null;
+			}
+		}
+		$v = $params['limit'] ?? '100';
+		if ((!is_string($v) && !is_int($v)) || preg_match('/^[0-9]{1,3}$/D', (string) $v) !== 1) {
+			return null;
+		}
+		$n = (int) $v;
+		return $n >= 1 && $n <= 500 ? (string) $n : null;
+	}
+
+	public static function workboardSafeReason(string $reason): string {
+		if (preg_match('/^[a-z0-9_]{1,40}(:[A-Za-z0-9._-]{1,40})?$/D', $reason) === 1) {
+			return $reason;
+		}
+		$head = explode(':', $reason, 2)[0];
+		return preg_match('/^[a-z0-9_]{1,40}$/D', $head) === 1 ? $head : 'invalid';
 	}
 
 	#[NoCSRFRequired]
