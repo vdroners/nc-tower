@@ -589,6 +589,41 @@ class TailLinesTest(unittest.TestCase):
         self.assertLessEqual(total[0], 2 * CAP + 64)
 
 
+class CodexBadPercentTest(_CodexjobHarness):
+    """WP-S2 fix r2 (gate F3): a used_percent below 0 or above 1000 is unknown and refuses."""
+
+    def test_cli(self):
+        now = time.time()
+        valid = {"overage-codex.json": approval_body("codex", now - 60, now + 3600)}
+        cases = [
+            ("minus_one", {}, [snapshot_line(now, secondary=(-1, 3600))], 3, "unknown"),
+            ("minus_small", {}, [snapshot_line(now, secondary=(-0.001, 3600))], 3, "unknown"),
+            ("primary_negative", {}, [snapshot_line(now, primary=(-5.0, 3600))], 3, "unknown"),
+            ("huge", {}, [snapshot_line(now, secondary=(1e9, 3600))], 3, "unknown"),
+            ("just_over_1000", {}, [snapshot_line(now, secondary=(1000.001, 3600))], 3, "unknown"),
+            ("huge_but_reset", {}, [snapshot_line(now, secondary=(1e9, -60))], 3, "unknown"),
+            ("thousand_is_spent", {}, [snapshot_line(now, secondary=(1000, 3600))], 3, "off"),
+            ("zero", {}, [snapshot_line(now, primary=(0, 3600), secondary=(0.0, 3600))], 0, "off"),
+            ("under", {}, [snapshot_line(now, secondary=(99.9, 3600))], 0, "off"),
+            ("approved_negative", valid, [snapshot_line(now, secondary=(-1, 3600))], 0, "approved"),
+            ("approved_huge", valid, [snapshot_line(now, secondary=(1e9, 3600))], 0, "approved"),
+        ]
+        for name, approvals, lines, rc, state in cases:
+            with self.subTest(name):
+                r = run_reader(make_home(approvals, lines), "codex-gate")
+                self.assertEqual(r.returncode, rc, r.stdout + r.stderr)
+                self.assertIn(f"codex_overage={state}\n", r.stdout)
+
+    def test_codexjob(self):
+        now = time.time()
+        for name, pct in (("minus_one", -1), ("minus_small", -0.001), ("huge", 1e9)):
+            with self.subTest(name):
+                r = self.assertRefused({}, [snapshot_line(now, secondary=(pct, 3600))])
+                self.assertIn("(rc=3)", r.stdout)
+        self.assertLaunched({}, [snapshot_line(now, secondary=(0, 3600))], "off")
+        valid = {"overage-codex.json": approval_body("codex", now - 60, now + 3600)}
+        self.assertLaunched(valid, [snapshot_line(now, secondary=(-1, 3600))], "approved")
+
 
 if __name__ == "__main__":
     unittest.main()

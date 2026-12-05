@@ -164,9 +164,10 @@ def cursor_gate(now: float | None = None, approvals_dir: str | None = None,
     """(launch_ok, state, reason). state: approved | off | unknown.
 
     A valid cursor approval allows. Otherwise only a fresh pool reading (under 24 h,
-    not from the future, a finite number) below 100% allows. A reading at or above
-    100% refuses (state off). A missing, stale, malformed, bool or non-finite reading
-    refuses too (state unknown): fail closed (WP-S2 fix r1, gate F1).
+    not from the future, a finite number, not negative) below 100% allows. A reading at
+    or above 100% refuses (state off). A missing, stale, malformed, bool, non-finite or
+    negative reading refuses too (state unknown): fail closed (WP-S2 fix r1, gate F1;
+    fix r2, gate F3).
     """
     now = time.time() if now is None else float(now)
     ok, why, _until = check("cursor", now=now, approvals_dir=approvals_dir)
@@ -181,8 +182,8 @@ def cursor_gate(now: float | None = None, approvals_dir: str | None = None,
         pct, seen = pool.get("pct"), pool.get("as_of_epoch")
         if isinstance(pct, bool) or isinstance(seen, bool) or not isinstance(pct, (int, float)) \
                 or not isinstance(seen, (int, float)) or not math.isfinite(pct) or not math.isfinite(seen) \
-                or not (0 <= now - seen < POOL_FRESH_S):
-            return unknown
+                or not (0 <= now - seen < POOL_FRESH_S) or not (0 <= pct):
+            return unknown  # fix r2 (gate F3): a negative percentage is unknown too
     except Exception:
         return unknown
     if pct >= 100:
@@ -193,6 +194,7 @@ def cursor_gate(now: float | None = None, approvals_dir: str | None = None,
 CODEX_SCAN_FILES = 20              # newest rollout files looked at
 CODEX_TAIL_BYTES = 256 * 1024      # first tail window of each file
 CODEX_TAIL_CAP = 8 * 1024 * 1024   # the window doubles up to this; past it, no snapshot is unknown
+CODEX_PCT_MAX = 1000               # a used_percent above this (or below 0) is a bad number
 
 
 class _Unknown(Exception):
@@ -298,6 +300,8 @@ def _codex_spent(rl: dict, now: float) -> tuple[list[str], bool]:
             raise _Unknown("Codex rate-limit window malformed")
         seen += 1
         pct, reset = _number(w.get("used_percent")), _number(w.get("resets_at"))
+        if not (0 <= pct <= CODEX_PCT_MAX):  # fix r2 (gate F3): below 0 or nonsense high is unknown
+            raise _Unknown("Codex rate-limit snapshot has a bad number")
         if pct >= 100 and reset > now:  # a window whose resets_at has passed counts as reset
             spent.append(name)
     if not seen:

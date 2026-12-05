@@ -444,6 +444,25 @@ class CliTest(unittest.TestCase):
                 self.assertEqual(r.returncode, rc, r.stdout + r.stderr)
                 self.assertIn(f"cursor_overage={state}\n", r.stdout)
 
+    def test_cursor_gate_negative_reading_is_unknown(self):
+        """WP-S2 fix r2 (gate F3): a negative pool percentage is unknown and refuses."""
+        now = time.time()
+        cases = [
+            ("minus_one", None, {"pct": -1, "as_of_epoch": now}, 3, "unknown"),
+            ("minus_small", None, {"pct": -0.001, "as_of_epoch": now}, 3, "unknown"),
+            ("minus_tiny", None, {"pct": -1e-9, "as_of_epoch": now}, 3, "unknown"),
+            ("minus_one_float", None, {"pct": -1.0, "as_of_epoch": now}, 3, "unknown"),
+            ("approved_negative", ("cursor",), {"pct": -1, "as_of_epoch": now}, 0, "approved"),
+            ("zero", None, {"pct": 0, "as_of_epoch": now}, 0, "off"),
+            ("zero_float", None, {"pct": 0.0, "as_of_epoch": now}, 0, "off"),
+            ("under", None, {"pct": 99.9, "as_of_epoch": now}, 0, "off"),
+        ]
+        for name, approve, pool, rc, state in cases:
+            with self.subTest(name):
+                r = self._run("cursor-gate", home=self._home(approve=approve, pool=pool))
+                self.assertEqual(r.returncode, rc, r.stdout + r.stderr)
+                self.assertIn(f"cursor_overage={state}\n", r.stdout)
+
 
 class CursorjobRefusalTest(unittest.TestCase):
     """cursorjob refuses before its first write (lock, log, notify, wrap file)."""
@@ -496,6 +515,36 @@ class CursorjobRefusalTest(unittest.TestCase):
                 self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
                 self.assertIn("BLOCKED: Cursor overage gate refused (rc=3)", r.stdout)
                 self.assertEqual(self._snapshot(home), before)
+
+    def test_negative_pool_reading_refuses_before_any_write(self):
+        """WP-S2 fix r2 (gate F3): a negative reading, no approval -> exit 2, BLOCKED, no write."""
+        for name, pct in (("minus_one", -1), ("minus_small", -0.001), ("minus_tiny", -1e-9)):
+            with self.subTest(name):
+                home = self._home({"pct": pct, "as_of_epoch": time.time()})
+                before = self._snapshot(home)
+                r = self._run(str(LAUNCHER / "cursorjob"), home)
+                self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+                self.assertIn("BLOCKED: Cursor overage gate refused (rc=3)", r.stdout)
+                self.assertEqual(self._snapshot(home), before)
+
+    def test_host_cursorpool_set_minus_one_refuses(self):
+        """The gate's repro: a copy of the host's cursorpool.py writes `set -1` into the temp HOME."""
+        src = os.environ.get("WP_S2_CURSORPOOL") or os.path.expanduser("~/claude-jobs/queue/cursorpool.py")
+        if not os.path.isfile(src):
+            self.skipTest(f"cursorpool.py not found at {src}")
+        copy = os.path.join(_tmpdir("cursorpool"), "cursorpool.py")
+        shutil.copy(src, copy)
+        home = self._home(None)
+        w = subprocess.run([sys.executable, "-I", copy, "set", "-1", "test"], capture_output=True, text=True,
+                           env={"HOME": home, "PATH": os.environ.get("PATH", "/usr/bin:/bin")}, timeout=30)
+        self.assertEqual(w.returncode, 0, w.stdout + w.stderr)
+        with open(os.path.join(home, "claude-jobs", "queue", "cursor-pool.json")) as fh:
+            self.assertEqual(json.load(fh)["pct"], -1.0)
+        before = self._snapshot(home)
+        r = self._run(str(LAUNCHER / "cursorjob"), home)
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("BLOCKED: Cursor overage gate refused (rc=3)", r.stdout)
+        self.assertEqual(self._snapshot(home), before)
 
 
 class PushdeployRunNowTest(unittest.TestCase):
