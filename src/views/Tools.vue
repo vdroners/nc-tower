@@ -67,6 +67,10 @@ import Poller from '../services/poll.js'
  * return 404 at `/` while perfectly healthy, so only a connection failure counts
  * as down — otherwise this page would cry wolf on two working services.
  *
+ * A probe-endpoint outage is not an empty configuration: keep the last-known
+ * probes on the page (rows without any data say "probe unavailable") and only
+ * a setup with no URLs at all gets pointed at Settings.
+ *
  * 1.16.0: Absorbed + Break-glass merge into one Legacy consoles group —
  * Webmin/Portainer already say Tower has parity.
  */
@@ -189,13 +193,14 @@ export default {
 			try {
 				const [tools, services] = await Promise.all([
 					get('/tower/tools'),
-					get('/tower/services').catch((error) => {
+					get('/tower/services').catch(() => {
 						this.probesFailed = true
-						return { services: [] }
+						return null
 					}),
 				])
 				this.tools = tools
-				if (!this.probesFailed) {
+				if (services !== null) {
+					this.probesFailed = false
 					this.probes = Object.fromEntries((services.services || []).map((row) => [row.name, row]))
 				}
 				this.probesLoaded = true

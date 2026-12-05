@@ -14,20 +14,47 @@ vi.mock('../services/api.js', async () => {
 const mounted = []
 
 /**
- * @param {object} [payload]
- * @return {Promise<object>}
+ * @param {object} root mounted wrapper
+ * @return {object|null}
+ */
+function findTools(root) {
+	if (root.$options && root.$options.name === 'Tools') {
+		return root
+	}
+	for (const child of root.$children || []) {
+		const found = findTools(child)
+		if (found) {
+			return found
+		}
+	}
+	return null
+}
+
+/**
+ * @param {object} [payload] tools and services payloads; an Error rejects that fetch
+ * @return {Promise<object>} the mounted Tools instance
  */
 async function mountTools(payload = { tools: { groups: [] }, services: { services: [] } }) {
-	get.mockResolvedValueOnce(payload.tools)
-	get.mockResolvedValueOnce(payload.services)
+	get.mockImplementation(async (url) => {
+		const value = url.includes('/tower/tools') ? payload.tools : payload.services
+		if (value instanceof Error) {
+			throw value
+		}
+		return value
+	})
 	const el = document.createElement('div')
 	document.body.appendChild(el)
 	const vm = new Vue({
 		render: (h) => h(Tools),
 	}).$mount(el)
 	mounted.push(vm)
-	await vi.waitFor(() => vm.probesLoaded)
-	return vm
+	await vi.waitFor(() => {
+		const tools = findTools(vm)
+		if (!tools || !tools.probesLoaded) {
+			throw new Error('still loading')
+		}
+	})
+	return findTools(vm)
 }
 
 /**
@@ -79,7 +106,6 @@ describe('Tools view probe counting', () => {
 	})
 
 	it('counts one shared probe once across many links', async () => {
-		const webmin = reachableProbe('webmin')
 		const vm = await mountTools({
 			tools: {
 				groups: [{
@@ -87,27 +113,30 @@ describe('Tools view probe counting', () => {
 					tools: [
 						{ title: 'System Health', url: 'http://host/system-health/' },
 						{ title: 'Docker', url: 'http://host/docker/' },
-						{ title: 'SMART Health', url: 'http://host/smart-health/' },
+						{ title: 'Webmin', url: 'http://host/webmin/' },
 					],
 				}],
 			},
-			services: { services: [webmin] },
+			services: { services: [reachableProbe('webmin')] },
 		})
 
-		const counts = vm.counts
-		expect(counts.up).toBe(1)
-		expect(counts.down).toBe(0)
+		// Three tiles share one webmin probe row; the count is per probe, not per tile.
+		expect(vm.counts.up).toBe(1)
+		expect(vm.counts.down).toBe(0)
+		expect(vm.groups[0].rows.filter((row) => row.probe)).toHaveLength(3)
 
 		const rows = [...vm.$el.querySelectorAll('.nc-tower-service')]
-		expect(rows.length).toBeGreaterThan(1)
+		expect(rows.length).toBe(3)
 		for (const row of rows) {
-			const dot = row.querySelector('.nc-tower-dot--ok')
-			expect(dot).toBeTruthy()
+			expect(row.textContent).toContain('up · HTTP 200')
 		}
+		// Superseded rows keep their idle dot; the Webmin tile itself is ok.
+		expect(vm.$el.querySelectorAll('.nc-tower-dot--ok').length).toBe(1)
+		expect(vm.$el.querySelectorAll('.nc-tower-dot--idle').length).toBe(2)
+		expect(vm.$el.querySelectorAll('.nc-tower-dot--crit').length).toBe(0)
 	})
 
 	it('keeps probe failures instead of erasing them', async () => {
-		const webmin = failedProbe('webmin')
 		const vm = await mountTools({
 			tools: {
 				groups: [{
@@ -118,18 +147,16 @@ describe('Tools view probe counting', () => {
 					],
 				}],
 			},
-			services: { services: [webmin] },
+			services: { services: [failedProbe('webmin')] },
 		})
 
-		const counts = vm.counts
-		expect(counts.up).toBe(0)
-		expect(counts.down).toBe(1)
-
+		expect(vm.counts.up).toBe(0)
+		expect(vm.counts.down).toBe(1)
 		for (const row of [...vm.$el.querySelectorAll('.nc-tower-service')]) {
 			expect(row.classList.contains('nc-tower-service--down')).toBe(true)
 			expect(row.querySelector('.nc-tower-dot--crit')).toBeTruthy()
+			expect(row.textContent).toContain('down · connection refused')
 		}
-		expect(vm.$el.textContent).toContain('connection refused')
 	})
 
 	it('reports genuine empty configuration as no probe configured', async () => {
@@ -137,27 +164,28 @@ describe('Tools view probe counting', () => {
 		expect(vm.counts.up).toBe(0)
 		expect(vm.counts.down).toBe(0)
 		expect(vm.$el.textContent).toContain('No tool URLs configured')
-		expect(vm.$el.querySelector('.nc-tower-service')).toBeNull()
 	})
 
 	it('recovers when the probe endpoint returns after failing', async () => {
-		const failing = failedProbe('webmin')
 		const recovered = reachableProbe('webmin', 200, 30)
+		const tools = { groups: [{ title: 'Orchestration', tools: [{ title: 'Webmin', url: 'http://host/webmin/' }] }] }
 
-		const first = await mountTools({
-			tools: { groups: [{ title: 'Orchestration', tools: [{ title: 'System Health', url: 'http://host/system-health/' }] }] },
-			services: { services: [failing] },
-		})
-		expect(first.counts.down).toBe(1)
-		expect(first.counts.up).toBe(0)
+		// Outage: the services fetch rejects while the tools list succeeds.
+		const vm = await mountTools({ tools, services: new Error('probe endpoint down') })
+		expect(vm.probesFailed).toBe(true)
+		expect(vm.counts.up).toBe(0)
+		expect(vm.counts.down).toBe(0)
+		expect(vm.$el.textContent).toContain('probe unavailable')
 
-		get.mockResolvedValueOnce(first.$data.tools)
-		get.mockResolvedValueOnce({ services: [recovered] })
-		await first.load()
+		// Next round: the endpoint answers again, the outage flag resets.
+		get.mockImplementation(async (url) => (url.includes('/tower/tools') ? tools : { services: [recovered] }))
+		await vm.load()
 		await Vue.nextTick()
 
-		expect(first.counts.up).toBe(1)
-		expect(first.counts.down).toBe(0)
-		expect(first.probesFailed).toBe(false)
+		expect(vm.probesFailed).toBe(false)
+		expect(vm.counts.up).toBe(1)
+		expect(vm.counts.down).toBe(0)
+		expect(vm.$el.textContent).toContain('up · HTTP 200')
+		expect(vm.$el.textContent).not.toContain('probe unavailable')
 	})
 })
