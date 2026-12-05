@@ -13,6 +13,7 @@ pushdeploy check still applies inside that run (WP-S1, Sarge 9:36 AM PT 12/3).
 
 from __future__ import annotations
 
+import fcntl
 import importlib.util
 import json
 import math
@@ -239,12 +240,7 @@ def _atomic_json(final: Path, payload: dict[str, Any], shared: bool = False) -> 
 def _append_line(path: Path, line: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     data = (line if line.endswith("\n") else line + "\n").encode("utf-8")
-    fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
-    try:
-        allowlist().write_all(fd, data)
-        os.fsync(fd)
-    finally:
-        os.close(fd)
+    allowlist().append_record(path, data, 0o600)
 
 
 def _run_list(cfg: Config, argv: list[str]) -> int:
@@ -311,8 +307,6 @@ def _flock(path: Path, blocking: bool) -> Iterator[int]:
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         fd = os.open(str(path), os.O_RDWR | os.O_CREAT, 0o644)
-        import fcntl
-
         if blocking:
             fcntl.flock(fd, fcntl.LOCK_EX)
         else:
@@ -324,8 +318,6 @@ def _flock(path: Path, blocking: bool) -> Iterator[int]:
     finally:
         if fd >= 0:
             try:
-                import fcntl
-
                 fcntl.flock(fd, fcntl.LOCK_UN)
             except OSError:
                 pass
@@ -1809,29 +1801,39 @@ def _ingest_locked(cfg: Config, mirror: Path) -> int:
         _warn("audit ingest unavailable")
         return 0
     try:
+        # Snapshot only bytes left by completed appends or an interrupted writer.
+        fcntl.flock(fd, fcntl.LOCK_SH)
         st = os.fstat(fd)
         cursor = _read_cursor(cursor_path)
         if cursor is None:
-            # Corrupt cursor: start at the end rather than ingest the whole file again.
             _warn("audit ingest cursor reset")
-            cursor = (st.st_size, st.st_ino)
+            cursor = (0, None)
         offset, ino = cursor
         if ino != st.st_ino or offset > st.st_size:
             offset = 0
         os.lseek(fd, offset, os.SEEK_SET)
-        raw = os.read(fd, min(INGEST_MAX_BYTES, max(0, st.st_size - offset)))
+
+        def read_batch() -> bytes:
+            return os.read(fd, min(INGEST_MAX_BYTES, st.st_size - os.lseek(fd, 0, os.SEEK_CUR)))
+
+        raw = read_batch()
+        # Skip an oversized record only after finding its terminating newline.
+        if len(raw) == INGEST_MAX_BYTES and b"\n" not in raw:
+            position = offset + len(raw)
+            while raw := read_batch():
+                newline = raw.find(b"\n")
+                if newline >= 0:
+                    offset = position + newline + 1
+                    os.lseek(fd, offset, os.SEEK_SET)
+                    raw = read_batch()
+                    break
+                position += len(raw)
     except OSError:
         _warn("audit ingest unavailable")
         return 0
     finally:
         os.close(fd)
     end = raw.rfind(b"\n")
-    if end < 0:
-        if len(raw) >= INGEST_MAX_BYTES:  # one unterminated giant line: skip it
-            _write_cursor(cursor_path, offset + len(raw), st.st_ino)
-        elif ino != st.st_ino or cursor[0] != offset:
-            _write_cursor(cursor_path, offset, st.st_ino)
-        return 0
     chunks = raw[: end + 1].split(b"\n")[:-1]
     written = 0
     position = offset  # end of the last line already appended (or skipped)

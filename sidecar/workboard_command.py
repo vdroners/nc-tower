@@ -16,6 +16,7 @@ over board facts; sidecar and runner recompute it with preview_facts().
 from __future__ import annotations
 
 import errno
+import fcntl
 import hashlib
 import hmac
 import json
@@ -731,22 +732,43 @@ def write_all(fd: int, data: bytes) -> None:
         view = view[written:]
 
 
-def append_audit(path: Path, entry: dict[str, Any]) -> bool:
-    """One JSON line, O_APPEND|O_NOFOLLOW, 0660, fsync. Never raises.
+def append_record(path: Path, data: bytes, mode: int) -> None:
+    """Append one newline-terminated record under a lock on the destination."""
+    fd = os.open(path, os.O_RDWR | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, mode)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        try:
+            if mode == SHARED_FILE_MODE:
+                _share_fd(fd)
+            size = os.fstat(fd).st_size
+            if size and os.pread(fd, 1, size - 1) != b"\n":
+                write_all(fd, b"\n")
+                size += 1
+            try:
+                write_all(fd, data)
+                os.fsync(fd)
+            except OSError:
+                try:
+                    os.ftruncate(fd, size)
+                except OSError:
+                    pass
+                raise
+        finally:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+            except OSError:
+                pass
+    finally:
+        os.close(fd)
 
-    Returns False when the whole line was not written, so the caller can say so.
-    """
+
+def append_audit(path: Path, entry: dict[str, Any]) -> bool:
+    """Append a shared mirror line. Return False on an I/O failure."""
     line = {k: entry[k] for k in AUDIT_KEYS if k in entry}
     data = (json.dumps(line, sort_keys=True, separators=(",", ":")) + "\n").encode("utf-8")
     try:
         ensure_shared_dir(path.parent)
-        fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, SHARED_FILE_MODE)
-        try:
-            _share_fd(fd)
-            write_all(fd, data)
-            os.fsync(fd)
-        finally:
-            os.close(fd)
+        append_record(path, data, SHARED_FILE_MODE)
     except OSError:
         return False
     return True
