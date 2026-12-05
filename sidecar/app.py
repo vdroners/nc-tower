@@ -24,9 +24,12 @@ from typing import Any
 from urllib.parse import parse_qs, unquote, urlparse
 
 from chassis_fan import ChassisFanController
-from workboard import load_workboard, load_workboard_view
+from workboard import load_workboard, load_workboard_view, mask_secrets
 from workboard_command import handle_get as workboard_command_get
 from workboard_command import handle_post as workboard_command_post
+from workboard_command import handle_preview as workboard_command_preview
+from workboard_command import read_audit as workboard_audit_read
+from workboard_command import record_php_refusal as workboard_php_refusal
 from inventory import (
     SmartTrendSampler,
     TempHistorySampler,
@@ -2536,6 +2539,15 @@ def _backup_summary() -> dict[str, Any]:
     }
 
 
+def ops_workboard_data() -> dict[str, Any] | None:
+    """Sanitized board for the preview hash. None when it cannot be read."""
+    loaded = load_workboard(OPS_ROOT / "state" / "workboard.json")
+    if not isinstance(loaded, dict) or loaded.get("ok") is not True:
+        return None
+    data = loaded.get("data")
+    return data if isinstance(data, dict) else None
+
+
 def ops_workboard() -> dict[str, Any]:
     return load_workboard(OPS_ROOT / "state" / "workboard.json")
 
@@ -2838,6 +2850,17 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(code, payload, extra)
             elif (match := re.fullmatch(r"/ops/workboard/command/([^/]+)", path)):
                 self._result(workboard_command_get(unquote(match.group(1))))
+            elif path == "/ops/workboard/preview":
+                # Read-only: computes facts and a hash, writes nothing.
+                self._result(workboard_command_preview(query, ops_workboard_data()))
+            elif path == "/ops/workboard/audit":
+                limit = query.get("limit") or ["100"]
+                self._result(
+                    workboard_audit_read(
+                        limit[0] if len(limit) == 1 else "",
+                        mask=lambda row: mask_secrets(row),
+                    )
+                )
             elif path == "/ops/timeline":
                 try:
                     hours = int((query.get("hours") or ["24"])[0])
@@ -2917,7 +2940,7 @@ class Handler(BaseHTTPRequestHandler):
                 self._result(ops_inbox_archive_stale(hours))
                 return
             if path == "/ops/workboard/command":
-                result = workboard_command_post(body)
+                result = workboard_command_post(body, board_loader=ops_workboard_data)
                 if result.get("ok"):
                     # Ids only. Reason and note stay out of this line; the runner
                     # writes the masked audit record.
@@ -2926,6 +2949,12 @@ class Handler(BaseHTTPRequestHandler):
                         % (result.get("uuid"), body.get("verb"), body.get("user"))
                     )
                 self._result(result)
+                return
+            if path == "/ops/workboard/refusal":
+                # Server-to-server from TowerController after a PHP-layer
+                # refusal (WP-S1 fix R6d). Token-checked like every POST here;
+                # only verb, user and reason are read, each as a safe token.
+                self._result(workboard_php_refusal(body))
                 return
             if match := re.fullmatch(r"/jobs/([a-z-]+)", path):
                 self._result(job_start(match.group(1), body))

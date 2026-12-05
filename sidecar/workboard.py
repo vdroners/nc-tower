@@ -809,11 +809,14 @@ def _sanitize_freetier(obj: dict[str, Any]) -> dict[str, Any]:
 #   "s" str, "ns" nullable str, "i" int, "ni" nullable int, "n" num,
 #   "nn" nullable num, "b" bool, "nb" nullable bool,
 #   "w" nullable "when" (ISO string or epoch seconds, WT-7), "sl" str list,
-#   "im" map of str -> int, ("e", {values}) enum (anything else is dropped),
+#   "im" map of str -> int, "sha" 40-hex git SHA or null,
+#   ("e", {values}) enum (anything else is dropped),
 #   ("l", spec, cap) list, ("o", {key: spec}) object.
 # Unknown keys are dropped; a wrong type drops the key; a bad enum value is
 # dropped (never passed through). A new collector field needs a spec entry here.
 # ---------------------------------------------------------------------------
+
+_SHA40_RE = re.compile(r"[0-9a-f]{40}")
 
 TESTING_STATES = frozenset({"testing", "probation", "probe_pending", "timeout", "disabled"})
 HANDOFF_ACTIONS = frozenset({"wait", "handoff"})
@@ -870,7 +873,8 @@ ACCOUNT_SPEC = ("o", {
 
 PUSHDEPLOY_SPEC = ("o", {
     "enabled": "nb", "last_run": "w", "last_run_age_s": "nn", "last_result": "ns",
-    "repos": ("m", ("o", {"ahead": "ni"}), 20),
+    # head: full SHA of main (WP-S1 fix R1). 40 lowercase hex or null; else dropped.
+    "repos": ("m", ("o", {"ahead": "ni", "head": "sha"}), 20),
     "flags": ("m", "nn", 50),
     "blocked_since": ("m", "nn", 50),
     "log_tail": "sl", "last_backup": "ns",
@@ -915,6 +919,12 @@ def _san_spec(spec: Any, v: Any, key: str | None = None) -> Any:
             if not isinstance(v, list):
                 return _DROP
             return [mask_secrets(x, key) for x in v[:50] if isinstance(x, str)]
+        if spec == "sha":  # git object name: 40 lowercase hex, or null
+            if v is None:
+                return None
+            if isinstance(v, str) and _SHA40_RE.fullmatch(v):
+                return v
+            return _DROP
         if spec == "im":
             if not isinstance(v, dict):
                 return _DROP
