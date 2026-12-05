@@ -29,6 +29,7 @@ from workboard_command import handle_get as workboard_command_get
 from workboard_command import handle_post as workboard_command_post
 from workboard_command import handle_preview as workboard_command_preview
 from workboard_command import read_audit as workboard_audit_read
+from workboard_command import record_php_refusal as workboard_php_refusal
 from inventory import (
     SmartTrendSampler,
     TempHistorySampler,
@@ -2948,6 +2949,12 @@ class Handler(BaseHTTPRequestHandler):
                         % (result.get("uuid"), body.get("verb"), body.get("user"))
                     )
                 self._result(result)
+                return
+            if path == "/ops/workboard/refusal":
+                # Server-to-server from TowerController after a PHP-layer
+                # refusal (WP-S1 fix R6d). Token-checked like every POST here;
+                # only verb, user and reason are read, each as a safe token.
+                self._result(workboard_php_refusal(body))
                 return
             if match := re.fullmatch(r"/jobs/([a-z-]+)", path):
                 self._result(job_start(match.group(1), body))

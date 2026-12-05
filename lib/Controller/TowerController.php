@@ -577,13 +577,82 @@ class TowerController extends Controller {
 	}
 
 	private function logWorkboardRefusal(string $userId, $verb, string $reason): void {
-		$safeVerb = is_string($verb) && preg_match('/^[a-z0-9_]{1,40}$/D', $verb) === 1 ? $verb : 'invalid';
+		$report = self::workboardRefusalReport($userId, $verb, $reason);
 		$this->logger->warning('workboard command refused at PHP', [
 			'app' => 'nc_tower',
 			'user' => $userId,
-			'verb' => $safeVerb,
-			'reason' => self::workboardSafeReason($reason),
+			'verb' => $report['verb'],
+			'reason' => $report['reason'],
 		]);
+		// Fix R6d: the canonical audit gets PHP-layer refusals too, through the
+		// sidecar mirror the host runner ingests. Best effort.
+		self::workboardSendRefusal($this->sidecarBase(), $this->sidecarToken(), $report);
+	}
+
+	/**
+	 * The only fields a PHP refusal report carries: a safe verb token, the
+	 * session user (or '' if it is not a plain token), a safe reason word.
+	 *
+	 * @return array{verb:string,user:string,reason:string}
+	 */
+	public static function workboardRefusalReport(string $userId, $verb, string $reason): array {
+		return [
+			'verb' => is_string($verb) && preg_match('/^[a-z0-9_]{1,40}$/D', $verb) === 1 ? $verb : 'invalid',
+			'user' => preg_match('/^[A-Za-z0-9][A-Za-z0-9._@-]{0,63}$/D', $userId) === 1 ? $userId : '',
+			'reason' => self::workboardSafeReason($reason),
+		];
+	}
+
+	/** @var (callable(string, array<string,string>): void)|null */
+	private static $workboardRefusalSink = null;
+
+	/**
+	 * Test seam for the refusal report (static, not a constructor argument:
+	 * Nextcloud would autowire an optional service param, trap 70).
+	 *
+	 * @param (callable(string, array<string,string>): void)|null $sink
+	 */
+	public static function setWorkboardRefusalSink(?callable $sink): void {
+		self::$workboardRefusalSink = $sink;
+	}
+
+	/**
+	 * POST /ops/workboard/refusal, server to server: same token header as the
+	 * other sidecar POSTs, 2 s timeout, every failure ignored. Never throws.
+	 *
+	 * @param array{verb:string,user:string,reason:string} $report
+	 */
+	public static function workboardSendRefusal(string $base, string $token, array $report): void {
+		$body = [
+			'verb' => (string) ($report['verb'] ?? 'invalid'),
+			'user' => (string) ($report['user'] ?? ''),
+			'reason' => (string) ($report['reason'] ?? 'invalid'),
+		];
+		try {
+			if (self::$workboardRefusalSink !== null) {
+				(self::$workboardRefusalSink)('/ops/workboard/refusal', $body);
+				return;
+			}
+			if ($token === '' || !function_exists('curl_init')) {
+				return;
+			}
+			$ch = curl_init($base . '/ops/workboard/refusal');
+			if ($ch === false) {
+				return;
+			}
+			curl_setopt_array($ch, [
+				CURLOPT_RETURNTRANSFER => true,
+				CURLOPT_CONNECTTIMEOUT => 2,
+				CURLOPT_TIMEOUT => 2,
+				CURLOPT_CUSTOMREQUEST => 'POST',
+				CURLOPT_HTTPHEADER => ['Accept: application/json', 'Content-Type: application/json', 'X-Ops-Token: ' . $token],
+				CURLOPT_POSTFIELDS => json_encode($body),
+			]);
+			curl_exec($ch);
+			curl_close($ch);
+		} catch (\Throwable $e) {
+			// Best effort: the Nextcloud log line above already exists.
+		}
 	}
 
 	// ---- WP-S1 hard limits (Sarge 9:21 and 9:36 AM PT 12/3) ----------------
@@ -619,6 +688,9 @@ class TowerController extends Controller {
 		'pushdeploy_clear_flag' => ['class' => 'C2', 'args' => ['flag' => 'flag'], 'optional' => []],
 		'approve_overage' => ['class' => 'C3', 'args' => ['account' => 'account', 'until' => 'until'], 'optional' => []],
 		'revoke_overage' => ['class' => 'C1', 'args' => ['account' => 'account'], 'optional' => []],
+		// Plan 6.2: a sooner until is one confirm (fix R7). The sidecar and the
+		// runner refuse anything that is not a shortening of an active approval.
+		'shorten_overage' => ['class' => 'C1', 'args' => ['account' => 'account', 'until' => 'until'], 'optional' => []],
 	];
 	private const WORKBOARD_KIND_RE = [
 		'id' => '/^[a-z0-9][a-z0-9._-]{0,79}$/D',

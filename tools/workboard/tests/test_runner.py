@@ -34,6 +34,7 @@ EXPECTED_VERBS = frozenset({
     "pushdeploy_clear_flag",
     "approve_overage",
     "revoke_overage",
+    "shorten_overage",
 })
 
 # Retired by Sarge's 9:36/9:39 AM PT 12/3 ruling (FU queue removed entirely;
@@ -225,7 +226,8 @@ class RunnerTest(unittest.TestCase):
         path = self.commands / "done" / f"{name}.json"
         self.assertTrue(path.is_file(), "done file missing")
         mode = os.stat(path).st_mode & 0o777
-        self.assertEqual(mode, 0o600)
+        # WP-S1 fix R6a: the sidecar (root, group vdroners) reads done/ back.
+        self.assertEqual(mode, 0o660)
         return json.loads(path.read_text(encoding="utf-8"))
 
     def audit(self):

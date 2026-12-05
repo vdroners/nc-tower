@@ -15,13 +15,14 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import math
 import os
 import signal
 import sys
 import threading
 import time
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterator
@@ -33,6 +34,9 @@ DEFAULT_WORKSTAGE = "/home/vdroners/.local/bin/workstage"
 # Same gateway and env file as pushdeploy.py's no-open-flight-session gate.
 DEFAULT_GATEWAY_URL = "http://10.0.0.84:8180"
 DEFAULT_GATEWAY_ENV = "/media/4TB/nc-gcs/.env"
+# Same checkouts pushdeploy_state.DEFAULT_REPOS reports (run-now head check).
+DEFAULT_REPO_PATHS = {"gcs": "/media/4TB/nc-gcs", "tower": "/media/4TB/nc-tower"}
+GIT_TIMEOUT_S = 3.0
 
 # Basename of a launcher we accept as the slot-lock process, and the comm
 # token of its builder child (the process that receives SIGINT).
@@ -86,6 +90,15 @@ class Config:
     armed_check: Callable[[Any], tuple[bool, str]] | None = None
     flight_check: Callable[[Any], tuple[bool, str]] | None = None
     now: Callable[[], float] | None = None
+    # WP-S1 fix R1: repo checkouts for the live head of main at run-now, and a
+    # test seam for the reader (name, path) -> 40-hex SHA or None.
+    repo_paths: dict[str, Path] = field(default_factory=dict)
+    head_reader: Callable[[str, Path], str | None] | None = None
+    # WP-S1 fix R8: wake notice. ``jobqueue`` is loaded by path (as pushdeploy's
+    # post_wake does); empty disables it. ``notify`` replaces notify_webhook in
+    # tests so no test can reach the real webhook.
+    jobqueue: str = ""
+    notify: Callable[..., Any] | None = None
 
 
 def config_from_env(env: dict[str, str] | None = None, home: str | Path | None = None) -> Config:
@@ -124,6 +137,11 @@ def config_from_env(env: dict[str, str] | None = None, home: str | Path | None =
         audit_mirror=commands.parent / "audit.jsonl",
         armed_script=env.get("WORKBOARD_ARMED_SCRIPT", DEFAULT_ARMED_SCRIPT),
         armed_timeout=float(env.get("WORKBOARD_ARMED_TIMEOUT", "20")),
+        repo_paths={
+            "gcs": Path(env.get("WORKBOARD_REPO_GCS", DEFAULT_REPO_PATHS["gcs"])),
+            "tower": Path(env.get("WORKBOARD_REPO_TOWER", DEFAULT_REPO_PATHS["tower"])),
+        },
+        jobqueue=env.get("WORKBOARD_JOBQUEUE", str(home_path / ".local" / "bin" / "jobqueue")),
     )
 
 
@@ -153,6 +171,24 @@ def _locks():
     return _load_py("_wb_e_locks", Path(__file__).resolve().parent / "locks.py")
 
 
+def _accounts():
+    """tools/workboard/accounts.py: the one overage_state rule (R4)."""
+    return _load_py("_wb_e_accounts", Path(__file__).resolve().parent / "accounts.py")
+
+
+def _pd_state():
+    """tools/workboard/pushdeploy_state.py: the collector's head_sha (R1)."""
+    return _load_py("_wb_e_pushdeploy_state", Path(__file__).resolve().parent / "pushdeploy_state.py")
+
+
+def _warn(word: str) -> None:
+    """One fixed-word line for the journal. Never content, never a value."""
+    try:
+        print(f"workboard-runner: {word}", file=sys.stderr, flush=True)
+    except Exception:
+        pass
+
+
 def _now(cfg: Config) -> float:
     if cfg.now is not None:
         return float(cfg.now())
@@ -173,21 +209,31 @@ def _pt(epoch: float) -> str:
         return _iso(epoch)
 
 
-def _atomic_json(final: Path, payload: dict[str, Any]) -> None:
-    final.parent.mkdir(parents=True, exist_ok=True)
+def _atomic_json(final: Path, payload: dict[str, Any], shared: bool = False) -> None:
+    """Temp file in <parent>/../tmp, fsync, rename.
+
+    shared=True is for files the sidecar (root, group vdroners) reads back:
+    commands/done. Those are 0660 by fchmod, O_NOFOLLOW, in setgid dirs (R6a).
+    Everything else under ~/claude-jobs stays 0600.
+    """
+    mode = 0o660 if shared else 0o600
     tmp_dir = final.parent.parent / "tmp"
-    tmp_dir.mkdir(parents=True, exist_ok=True)
+    if shared:
+        allowlist().ensure_shared_dir(final.parent)
+        allowlist().ensure_shared_dir(tmp_dir)
+    else:
+        final.parent.mkdir(parents=True, exist_ok=True)
+        tmp_dir.mkdir(parents=True, exist_ok=True)
     tmp = tmp_dir / f".{final.name}.{os.getpid()}.{threading.get_ident()}.tmp"
     data = (json.dumps(payload, sort_keys=True, separators=(",", ":")) + "\n").encode("utf-8")
-    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, mode)
     try:
+        os.fchmod(fd, mode)
         os.write(fd, data)
         os.fsync(fd)
     finally:
         os.close(fd)
-    os.chmod(tmp, 0o600)
     os.replace(tmp, final)
-    os.chmod(final, 0o600)
 
 
 def _append_line(path: Path, line: str) -> None:
@@ -883,7 +929,7 @@ def gateway_flight_check(cfg: Config, opener: Callable[..., Any] | None = None) 
     import urllib.request
 
     req = urllib.request.Request(url + "/api/flights/active", headers={"Authorization": "Bearer " + token})
-    open_fn = opener or urllib.request.urlopen
+    open_fn = opener or _no_redirect_opener().open
     try:
         with open_fn(req, timeout=10) as resp:
             status = int(getattr(resp, "status", 0))
@@ -902,6 +948,22 @@ def gateway_flight_check(cfg: Config, opener: Callable[..., Any] | None = None) 
     if flights:
         return False, "flight_session_open"
     return True, "ok"
+
+
+def _no_redirect_opener():
+    """An opener that never follows a 3xx (R9).
+
+    urllib's default redirect handler re-sends the Authorization header to the
+    Location target. Here a 3xx surfaces as an HTTPError, which the caller
+    turns into flight_probe_unknown.
+    """
+    import urllib.request
+
+    class _NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: ARG002
+            return None
+
+    return urllib.request.build_opener(_NoRedirect())
 
 
 def _run_flight_check(cfg: Config) -> tuple[bool, str]:
@@ -965,20 +1027,71 @@ def run_now_argv(cfg: Config, record: dict[str, Any], epoch: float) -> list[str]
     return argv
 
 
-def _do_pd_run_now(cfg: Config, record: dict[str, Any], _board: dict[str, Any]) -> dict[str, Any]:
+def _confirmed_facts(record: dict[str, Any], board: dict[str, Any]) -> dict[str, Any]:
+    """The facts the confirmed hash covers, re-derived from the board the
+    runner already checked the hash against (check_preview in _handle)."""
+    mod = allowlist()
+    try:
+        facts, _blockers = mod.preview_facts(record["verb"], record["args"], board.get("data"))
+    except mod.PreviewError as exc:
+        raise Refuse(exc.reason) from exc
+    return facts
+
+
+def live_head(cfg: Config, repo: str) -> str | None:
+    """Full SHA of main in the repo checkout now, or None. List-form git only."""
+    path = cfg.repo_paths.get(repo) if isinstance(cfg.repo_paths, dict) else None
+    if path is None:
+        return None
+    try:
+        if cfg.head_reader is not None:
+            sha = cfg.head_reader(repo, Path(path))
+        else:
+            sha = _pd_state().head_sha(Path(path), GIT_TIMEOUT_S)
+    except Exception:
+        return None
+    return sha if isinstance(sha, str) and allowlist().HEAD_RE.fullmatch(sha) else None
+
+
+def _do_pd_run_now(cfg: Config, record: dict[str, Any], board: dict[str, Any]) -> dict[str, Any]:
+    """Bound to the reviewed revision (R1): the confirmed head must still be main.
+
+    The head stays off the command line; pushdeploy reads main itself and
+    re-runs every gate. The confirmed head goes into the result and audit.
+    """
+    mod = allowlist()
+    repo = record["args"]["repo"]
+    confirmed = _confirmed_facts(record, board).get("head")
+    if not isinstance(confirmed, str) or mod.HEAD_RE.fullmatch(confirmed) is None:
+        raise Refuse("head_not_reported")
     argv = run_now_argv(cfg, record, _now(cfg))
+    current = live_head(cfg, repo)
+    if current is None:
+        raise Refuse("head_unavailable")
+    if current != confirmed:
+        raise Refuse("stale_head")
     if _run_list(cfg, argv) != 0:
         raise Refuse("launch_failed")
     # Launched, not finished: pushdeploy's own checks decide the deploy.
-    return {"repo": record["args"]["repo"], "mode": record["args"].get("mode"), "launched": True, "unit": argv[2][7:]}
+    return {"repo": repo, "mode": record["args"].get("mode"), "launched": True, "unit": argv[2][7:],
+            "head": confirmed}
 
 
-def _do_pd_clear_flag(cfg: Config, record: dict[str, Any], _board: dict[str, Any]) -> dict[str, Any]:
-    """Rename one uncleared STOP-/PUSHDEPLOY- file to <name>.cleared-<ts>-board."""
+def _do_pd_clear_flag(cfg: Config, record: dict[str, Any], board: dict[str, Any]) -> dict[str, Any]:
+    """Rename one uncleared STOP-/PUSHDEPLOY- file to <name>.cleared-<ts>-board.
+
+    R3: only the file the operator confirmed. Its mtime (to the second, the
+    rule pipeline.build_triage uses for ``since``) must equal the confirmed
+    row's since; a file recreated under the same name is refused.
+    """
     import stat as stat_mod
 
     triage = _need_path(cfg.triage_dir, "triage_unconfigured")
     flag = record["args"]["flag"]
+    row = _confirmed_facts(record, board).get("flag")
+    since = allowlist().parse_stamp(row.get("since") if isinstance(row, dict) else None)
+    if since is None:
+        raise Refuse("flag_since_unknown")
     with _flock(triage / ".workboard-clear.lock", blocking=True):
         try:
             names = [entry.name for entry in os.scandir(triage)]
@@ -999,11 +1112,13 @@ def _do_pd_clear_flag(cfg: Config, record: dict[str, Any], _board: dict[str, Any
         source = triage / name
         # Trap 6: stale-check the source before the new name exists.
         try:
-            mode = os.lstat(source).st_mode
+            st = os.lstat(source)
         except FileNotFoundError as exc:
             raise Refuse("flag_missing") from exc
-        if not stat_mod.S_ISREG(mode):
+        if not stat_mod.S_ISREG(st.st_mode):
             raise Refuse("flag_not_a_file")
+        if math.floor(st.st_mtime) != math.floor(since):
+            raise Refuse("flag_replaced")
         stamp = datetime.fromtimestamp(_now(cfg), timezone.utc).strftime("%Y%m%d-%H%M%S")
         target = triage / f"{name}.cleared-{stamp}-board"
         if os.path.lexists(target):
@@ -1065,47 +1180,128 @@ def write_approval(path: Path, payload: dict[str, Any]) -> None:
         os.close(dfd)
 
 
-def _do_approve_overage(cfg: Config, record: dict[str, Any], _board: dict[str, Any]) -> dict[str, Any]:
-    mod = allowlist()
-    account = record["args"]["account"]
-    path = _overage_path(cfg, account)
-    until = mod.parse_until(record["args"]["until"])
-    now = _now(cfg)
+@contextmanager
+def _overage_lock(cfg: Config) -> Iterator[int]:
+    """Exclusive flock on <approvals>/.overage.lock for approve, shorten and
+    revoke, so the live check and the write are one step (R4)."""
+    root = _need_path(cfg.approvals_dir, "approvals_unconfigured")
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with _flock(root / ".overage.lock", blocking=True) as fd:
+        yield fd
+
+
+def _live_overage_until(cfg: Config, account: str, now: float) -> float | None:
+    """Effective until of the live approval file, or None when it is off.
+
+    Same rule as the collector (accounts.overage_state): valid json, account
+    matches, until parses, strictly future, within 12 h.
+    """
+    try:
+        state = _accounts().overage_state(account, True, cfg.approvals_dir, now)
+    except Exception as exc:
+        raise Refuse("overage_state_unavailable") from exc
+    if not isinstance(state, dict) or state.get("state") not in allowlist().ACTIVE_OVERAGE:
+        return None
+    until = allowlist().parse_stamp(state.get("until"))
     if until is None:
-        raise Refuse("bad_arg:until")
-    window = mod.check_until(until, now)
-    if window:
-        raise Refuse(window)
-    previous = _read_overage(path)
-    prev_until = mod.parse_until(previous.get("until")) if previous else None
+        raise Refuse("overage_state_unavailable")
+    return until
+
+
+def _confirmed_overage_until(facts: dict[str, Any]) -> float | None:
+    """current_until the operator saw; None when the board said off."""
+    if facts.get("state") not in allowlist().ACTIVE_OVERAGE:
+        return None
+    until = allowlist().parse_stamp(facts.get("current_until"))
+    if until is None:
+        raise Refuse("stale_overage")
+    return until
+
+
+def _same_second(a: float | None, b: float | None) -> bool:
+    if a is None or b is None:
+        return a is None and b is None
+    return math.floor(a) == math.floor(b)
+
+
+def _overage_payload(cfg: Config, record: dict[str, Any], until: float, now: float) -> dict[str, Any]:
     reason = record.get("reason")
-    payload = {
-        "account": account,
+    return {
+        "account": record["args"]["account"],
         "user": record["user"],
         "at": _iso(now),
         "until": record["args"]["until"],
         "duration_s": int(until - now),
         "reason": _masked_note(reason) if isinstance(reason, str) else "",
     }
-    write_approval(path, payload)
-    adjusted = prev_until is not None and prev_until > now
+
+
+def _requested_until(record: dict[str, Any], now: float) -> float:
+    mod = allowlist()
+    until = mod.parse_until(record["args"]["until"])
+    if until is None:
+        raise Refuse("bad_arg:until")
+    window = mod.check_until(until, now)
+    if window:
+        raise Refuse(window)
+    return until
+
+
+def _do_approve_overage(cfg: Config, record: dict[str, Any], board: dict[str, Any]) -> dict[str, Any]:
+    account = record["args"]["account"]
+    path = _overage_path(cfg, account)
+    now = _now(cfg)
+    until = _requested_until(record, now)
+    confirmed = _confirmed_overage_until(_confirmed_facts(record, board))
+    with _overage_lock(cfg):
+        live = _live_overage_until(cfg, account, now)
+        if not _same_second(live, confirmed):
+            raise Refuse("stale_overage")
+        payload = _overage_payload(cfg, record, until, now)
+        write_approval(path, payload)
+    adjusted = live is not None
     return {
         "account": account,
         "until": payload["until"],
         "duration_s": payload["duration_s"],
-        "replaced_until": previous.get("until") if adjusted and previous else None,
+        "replaced_until": _iso(live) if live is not None else None,
         "outcome": "adjusted" if adjusted else "approved",
+    }
+
+
+def _do_shorten_overage(cfg: Config, record: dict[str, Any], board: dict[str, Any]) -> dict[str, Any]:
+    """R7: one-confirm C1. Only a sooner, still-future until on an active approval."""
+    account = record["args"]["account"]
+    path = _overage_path(cfg, account)
+    now = _now(cfg)
+    until = _requested_until(record, now)
+    confirmed = _confirmed_overage_until(_confirmed_facts(record, board))
+    with _overage_lock(cfg):
+        live = _live_overage_until(cfg, account, now)
+        if not _same_second(live, confirmed):
+            raise Refuse("stale_overage")
+        if live is None or not (now < until and math.floor(until) < math.floor(live)):
+            raise Refuse("not_a_shortening")
+        payload = _overage_payload(cfg, record, until, now)
+        write_approval(path, payload)
+    return {
+        "account": account,
+        "until": payload["until"],
+        "duration_s": payload["duration_s"],
+        "replaced_until": _iso(live),
+        "outcome": "adjusted",
     }
 
 
 def _do_revoke_overage(cfg: Config, record: dict[str, Any], _board: dict[str, Any]) -> dict[str, Any]:
     account = record["args"]["account"]
     path = _overage_path(cfg, account)
-    existed = os.path.lexists(path)
-    if existed:
-        path.unlink()
-    if os.path.lexists(path):
-        raise Refuse("revoke_unconfirmed")
+    with _overage_lock(cfg):
+        existed = os.path.lexists(path)
+        if existed:
+            path.unlink()
+        if os.path.lexists(path):
+            raise Refuse("revoke_unconfirmed")
     return {"account": account, "revoked": existed}
 
 
@@ -1117,7 +1313,14 @@ PREVIEW_OR_BOARDLESS = frozenset(
         "pushdeploy_clear_flag",
         "approve_overage",
         "revoke_overage",
+        "shorten_overage",
     }
+)
+
+# R6e: these add permission or touch the release path. Each writes a
+# "started" line to the canonical log first and refuses if it cannot.
+FAIL_CLOSED_AUDIT = frozenset(
+    {"pushdeploy_resume", "pushdeploy_run_now", "pushdeploy_clear_flag", "approve_overage"}
 )
 
 _ACTIONS = {
@@ -1132,10 +1335,13 @@ _ACTIONS = {
     "pushdeploy_clear_flag": _do_pd_clear_flag,
     "approve_overage": _do_approve_overage,
     "revoke_overage": _do_revoke_overage,
+    "shorten_overage": _do_shorten_overage,
 }
 
 
-def _dispatch(cfg: Config, record: dict[str, Any], board: dict[str, Any]) -> dict[str, Any]:
+def _dispatch(
+    cfg: Config, record: dict[str, Any], board: dict[str, Any], command_id: str | None = None
+) -> dict[str, Any]:
     verb = record["verb"]
     if verb == "stop_job":
         ctx = _prepare_stop(cfg, record)
@@ -1155,17 +1361,20 @@ def _dispatch(cfg: Config, record: dict[str, Any], board: dict[str, Any]) -> dic
     action = _ACTIONS.get(verb)
     if action is None:
         raise Refuse("unknown_verb")
+    if verb in FAIL_CLOSED_AUDIT and not _audit_started(cfg, record, command_id):
+        raise Refuse("audit_unavailable")
     return action(cfg, record, board)
 
 
-def _audit(
+def _canonical(
     cfg: Config,
     record: dict[str, Any],
     outcome: str,
     detail: str | None,
-    command_id: str | None = None,
-    result: dict[str, Any] | None = None,
-) -> None:
+    command_id: str | None,
+    result: dict[str, Any] | None,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """(raw payload, masked line) for ~/claude-jobs/workboard-audit.log."""
     payload = {
         "user": record.get("user"),
         "verb": record.get("verb"),
@@ -1188,10 +1397,33 @@ def _audit(
         masked = {"outcome": outcome, "reason": detail}
     if isinstance(result, dict):
         masked["result"] = _audit_result(result)
+    return payload, masked
+
+
+def _audit_started(cfg: Config, record: dict[str, Any], command_id: str | None) -> bool:
+    """Canonical "started" line before a host mutation. False: do not mutate."""
+    _payload, masked = _canonical(cfg, record, "started", None, command_id, None)
     try:
         _append_line(cfg.audit_log, json.dumps(masked, sort_keys=True, separators=(",", ":")))
     except OSError:
-        pass
+        _warn("audit log unavailable")
+        return False
+    return True
+
+
+def _audit(
+    cfg: Config,
+    record: dict[str, Any],
+    outcome: str,
+    detail: str | None,
+    command_id: str | None = None,
+    result: dict[str, Any] | None = None,
+) -> None:
+    payload, masked = _canonical(cfg, record, outcome, detail, command_id, result)
+    try:
+        _append_line(cfg.audit_log, json.dumps(masked, sort_keys=True, separators=(",", ":")))
+    except OSError:
+        _warn("audit log append failed")
     if cfg.audit_mirror is None:
         return
     # The mirror is what the Audit tab reads. No free text at all: the reason
@@ -1213,11 +1445,20 @@ def _audit(
         cleaned = _secrets().mask_secrets(mirror)
     except Exception:
         cleaned = {"at": payload["at"], "outcome": outcome, "reason": detail}
-    allowlist().append_audit(Path(cfg.audit_mirror), cleaned if isinstance(cleaned, dict) else {"outcome": outcome})
+    if not isinstance(cleaned, dict):
+        cleaned = {"outcome": outcome}
+    # mask_secrets treats any 40-hex string as a secret. A git SHA that passed
+    # HEAD_RE is not one, and the Audit tab needs it (R1).
+    head = result.get("head") if isinstance(result, dict) else None
+    if isinstance(head, str) and allowlist().HEAD_RE.fullmatch(head) and isinstance(cleaned.get("detail"), dict):
+        cleaned["detail"]["head"] = head
+    if not allowlist().append_audit(Path(cfg.audit_mirror), cleaned):
+        _warn("audit mirror append failed")
 
 
 _AUDIT_RESULT_KEYS = ("account", "until", "duration_s", "replaced_until", "outcome", "revoked",
-                      "enabled", "was_enabled", "repo", "mode", "launched", "unit", "flag", "cleared_as")
+                      "enabled", "was_enabled", "repo", "mode", "launched", "unit", "flag", "cleared_as",
+                      "head")
 
 
 def _safe_token(value: Any, limit: int) -> str | None:
@@ -1245,6 +1486,115 @@ def _audit_result(result: dict[str, Any]) -> dict[str, Any]:
     return {k: result[k] for k in _AUDIT_RESULT_KEYS if k in result and isinstance(result[k], (str, int, bool, type(None)))}
 
 
+# R8: who wakes Alfred. A successful approval-type write, and any runner-level
+# refusal or unknown outcome of a C3 verb. Pause, revoke, clear-flag, C0/C1: no.
+WAKE_ON_SUCCESS = frozenset({"approve_overage", "shorten_overage", "pushdeploy_resume", "pushdeploy_run_now"})
+WAKE_ON_REFUSAL = frozenset({"pushdeploy_resume", "pushdeploy_run_now", "approve_overage"})
+
+
+def _word(value: Any) -> str | None:
+    """A plain refusal/outcome word: the part before ':' and nothing else."""
+    import re
+
+    if not isinstance(value, str):
+        return None
+    head = value.split(":", 1)[0]
+    return head if re.fullmatch(r"[a-z0-9_]{1,40}", head) else None
+
+
+def _wake_parts(record: dict[str, Any], ok: bool, outcome: str, detail: str | None,
+                result: dict[str, Any] | None) -> list[str]:
+    """Validated tokens only: verb, account, until, repo, user, outcome, reason."""
+    mod = allowlist()
+    verb = record.get("verb")
+    args = record.get("args") if isinstance(record.get("args"), dict) else {}
+    parts = [f"verb={verb}"]
+    account = args.get("account")
+    if isinstance(account, str) and mod.ACCOUNT_RE.fullmatch(account):
+        parts.append(f"account={account}")
+    until = args.get("until")
+    if isinstance(until, str) and mod.UNTIL_RE.fullmatch(until):
+        parts.append(f"until={until}")
+    repo = args.get("repo")
+    if isinstance(repo, str) and mod.REPO_RE.fullmatch(repo):
+        parts.append(f"repo={repo}")
+    user = record.get("user")
+    if isinstance(user, str) and mod.USER_RE.fullmatch(user):
+        parts.append(f"user={user}")
+    if ok:
+        word = _word(result.get("outcome")) if isinstance(result, dict) else None
+        parts.append(f"outcome={word or 'ok'}")
+    else:
+        parts.append(f"outcome={_word(outcome) or 'refused'}")
+        parts.append(f"reason={_word(detail) or 'refused'}")
+    return parts
+
+
+def _load_jobqueue(path: str):
+    """Load ~/.local/bin/jobqueue by path, as pushdeploy.post_wake does. Read-only."""
+    import importlib.machinery
+
+    loader = importlib.machinery.SourceFileLoader("_wb_jobqueue", path)
+    spec = importlib.util.spec_from_loader("_wb_jobqueue", loader)
+    if spec is None:
+        raise ImportError("jobqueue")
+    module = importlib.util.module_from_spec(spec)
+    saved = sys.dont_write_bytecode
+    sys.dont_write_bytecode = True
+    try:
+        loader.exec_module(module)
+    finally:
+        sys.dont_write_bytecode = saved
+    return module
+
+
+def _wake(cfg: Config, record: dict[str, Any], ok: bool, outcome: str, detail: str | None,
+          result: dict[str, Any] | None) -> None:
+    """One wake notice after the audit line. Best effort: never changes the outcome."""
+    verb = record.get("verb") if isinstance(record, dict) else None
+    if ok and verb in WAKE_ON_SUCCESS:
+        status, level = "approval", "ACT"
+    elif not ok and verb in WAKE_ON_REFUSAL:
+        status, level = "refused", "PROBLEM"
+    else:
+        return
+    try:
+        text = " ".join(_wake_parts(record, ok, outcome, detail, result))
+        notify = cfg.notify
+        if notify is None:
+            path = (cfg.jobqueue or "").strip()
+            if not path:
+                return
+            if not os.path.isfile(path):
+                _warn("wake notice unavailable")
+                return
+            notify = _load_jobqueue(path).notify_webhook
+        notify(
+            job="workboard",
+            status=status,
+            summary=f"workboard {status}: {text}",
+            # The canonical log holds the full masked record of this command.
+            notify_file=str(cfg.audit_log),
+            extra={"wake": True, "wake_lines": [f"WAKE {level} workboard {status} {text}"]},
+        )
+    except Exception:
+        _warn("wake notice failed")
+
+
+def _replay_fields(record: Any) -> dict[str, str]:
+    """idempotency_key and requested_at survive into done/ (R2), validated."""
+    mod = allowlist()
+    out: dict[str, str] = {}
+    if not isinstance(record, dict):
+        return out
+    key = record.get("idempotency_key")
+    stamp = record.get("requested_at")
+    if isinstance(key, str) and mod.IDEMPOTENCY_RE.fullmatch(key) and mod.parse_requested_at(stamp) is not None:
+        out["idempotency_key"] = key
+        out["requested_at"] = stamp
+    return out
+
+
 def _finish(
     cfg: Config,
     command_id: str,
@@ -1261,13 +1611,16 @@ def _finish(
         body = {"ok": True, "result": result or {}, "finished_at": finished}
     else:
         body = {"ok": False, "reason": detail or "refused", "finished_at": finished}
+    # R2: a retry with the same key inside the window finds this file.
+    body.update(_replay_fields(record))
     done = cfg.commands_dir / "done" / f"{command_id}.json"
-    _atomic_json(done, body)
+    _atomic_json(done, body, shared=True)
     if outcome is None:
         outcome = "ok" if ok else "refused"
         if ok and isinstance(result, dict) and result.get("outcome") == "adjusted":
             outcome = "adjusted"
     _audit(cfg, record, outcome, detail, command_id, result if ok else None)
+    _wake(cfg, record, ok, outcome, detail, result if ok else None)
     processing = cfg.commands_dir / "processing" / f"{command_id}.json"
     try:
         processing.unlink()
@@ -1303,7 +1656,7 @@ def _handle(cfg: Config, claimed: Path) -> dict[str, Any]:
         stale = mod.check_preview(record, board.get("data"), _now(cfg))
         if stale:
             raise Refuse(stale)
-        result = _dispatch(cfg, record, board)
+        result = _dispatch(cfg, record, board, command_id)
     except Refuse as exc:
         return _finish(cfg, command_id, False, exc.reason, None, record)
     except Exception:
@@ -1314,7 +1667,7 @@ def _handle(cfg: Config, claimed: Path) -> dict[str, Any]:
 
 def _claim(cfg: Config, path: Path) -> Path | None:
     processing = cfg.commands_dir / "processing"
-    processing.mkdir(parents=True, exist_ok=True)
+    allowlist().ensure_shared_dir(processing)
     dest = processing / path.name
     try:
         os.rename(path, dest)
@@ -1323,13 +1676,170 @@ def _claim(cfg: Config, path: Path) -> Path | None:
     return dest
 
 
+INGEST_CURSOR_NAME = ".audit-ingest.cursor"
+INGEST_MAX_BYTES = 8 * 1048576
+
+
+def _read_cursor(path: Path) -> tuple[int, int | None] | None:
+    """(offset, inode) or None when the cursor is corrupt. Missing: (0, None)."""
+    try:
+        fd = os.open(str(path), os.O_RDONLY | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        return 0, None
+    except OSError:
+        return None
+    try:
+        data = json.loads(os.read(fd, 4096))
+    except (OSError, ValueError):
+        return None
+    finally:
+        os.close(fd)
+    offset = data.get("offset") if isinstance(data, dict) else None
+    ino = data.get("ino") if isinstance(data, dict) else None
+    if not isinstance(offset, int) or isinstance(offset, bool) or offset < 0:
+        return None
+    return offset, ino if isinstance(ino, int) and not isinstance(ino, bool) else None
+
+
+def _write_cursor(path: Path, offset: int, ino: int) -> bool:
+    tmp = path.parent / f"{path.name}.{os.getpid()}.tmp"
+    try:
+        fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o660)
+        try:
+            os.fchmod(fd, 0o660)
+            os.write(fd, json.dumps({"offset": int(offset), "ino": int(ino)}).encode("utf-8"))
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        os.replace(tmp, path)
+    except OSError:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        return False
+    return True
+
+
+def _ingest_entry(raw: bytes) -> dict[str, Any] | None:
+    """A sidecar mirror line as a canonical line: known keys, tokens, masked."""
+    mod = allowlist()
+    try:
+        row = json.loads(raw.decode("utf-8"))
+    except (UnicodeError, ValueError):
+        return None
+    if not isinstance(row, dict) or row.get("source") != "sidecar":
+        return None
+    entry: dict[str, Any] = {"source": "sidecar"}
+    for key, limit in (("at", 40), ("uuid", 64), ("user", 64), ("verb", 40), ("outcome", 40),
+                       ("preview_hash", 64), ("detail", 40)):
+        value = _safe_token(row.get(key), limit)
+        if value is not None:
+            entry[key] = value
+    args = _safe_args(row.get("args"))
+    if args is not None:
+        entry["args"] = args
+    reason = mod.safe_reason(row.get("reason")) if isinstance(row.get("reason"), str) else None
+    if reason is not None:
+        entry["reason"] = reason
+    try:
+        masked = _secrets().mask_secrets(entry)
+    except Exception:
+        return None
+    if not isinstance(masked, dict):
+        return None
+    return {k: masked[k] for k in mod.AUDIT_KEYS if k in masked}
+
+
+def ingest_sidecar_audit(cfg: Config) -> int:
+    """Copy new sidecar lines from the mirror into the canonical log (R6c).
+
+    A byte-offset cursor next to the mirror (inode + offset, atomic write)
+    survives a restart. A shrunk or replaced mirror is read from the start.
+    The cursor moves before the append, so a line is never ingested twice; a
+    failed append moves it back to that line. Runner lines are skipped: the
+    runner already wrote them to the canonical log.
+    """
+    if cfg.audit_mirror is None:
+        return 0
+    mirror = Path(cfg.audit_mirror)
+    cursor_path = mirror.parent / INGEST_CURSOR_NAME
+    try:
+        fd = os.open(str(mirror), os.O_RDONLY | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        return 0
+    except OSError:
+        _warn("audit ingest unavailable")
+        return 0
+    try:
+        st = os.fstat(fd)
+        cursor = _read_cursor(cursor_path)
+        if cursor is None:
+            # Corrupt cursor: start at the end rather than ingest twice.
+            _warn("audit ingest cursor reset")
+            cursor = (st.st_size, st.st_ino)
+        offset, ino = cursor
+        if ino != st.st_ino or offset > st.st_size:
+            offset = 0
+        os.lseek(fd, offset, os.SEEK_SET)
+        raw = os.read(fd, min(INGEST_MAX_BYTES, max(0, st.st_size - offset)))
+    except OSError:
+        _warn("audit ingest unavailable")
+        return 0
+    finally:
+        os.close(fd)
+    end = raw.rfind(b"\n")
+    if end < 0:
+        if len(raw) >= INGEST_MAX_BYTES:  # one unterminated giant line: skip it
+            _write_cursor(cursor_path, offset + len(raw), st.st_ino)
+        elif ino != st.st_ino or cursor[0] != offset:
+            _write_cursor(cursor_path, offset, st.st_ino)
+        return 0
+    chunks = raw[: end + 1].split(b"\n")[:-1]
+    if not _write_cursor(cursor_path, offset + end + 1, st.st_ino):
+        _warn("audit ingest cursor unwritable")
+        return 0
+    written = 0
+    position = offset
+    for chunk in chunks:
+        entry = _ingest_entry(chunk)
+        if entry is not None:
+            try:
+                _append_line(cfg.audit_log, json.dumps(entry, sort_keys=True, separators=(",", ":")))
+            except OSError:
+                _warn("audit ingest append failed")
+                if not _write_cursor(cursor_path, position, st.st_ino):
+                    _warn("audit ingest cursor unwritable")
+                return written
+            written += 1
+        position += len(chunk) + 1
+    return written
+
+
+def _pending_order(path: Path) -> tuple[int, float, str]:
+    """requested_at ascending, then name; a file without a good stamp goes last (R10)."""
+    stamp = None
+    try:
+        fd = os.open(str(path), os.O_RDONLY | os.O_NOFOLLOW)
+        try:
+            data = json.loads(os.read(fd, 65536))
+        finally:
+            os.close(fd)
+        if isinstance(data, dict):
+            stamp = allowlist().parse_requested_at(data.get("requested_at"))
+    except (OSError, ValueError):
+        stamp = None
+    return (0, stamp, path.name) if stamp is not None else (1, 0.0, path.name)
+
+
 def process_pending(cfg: Config) -> list[dict[str, Any]]:
     """Claim each pending file once and finish it. Returns one outcome per file."""
+    ingest_sidecar_audit(cfg)
     pending = cfg.commands_dir / "pending"
     if not pending.is_dir():
         return []
     outcomes: list[dict[str, Any]] = []
-    for path in sorted(p for p in pending.glob("*.json") if p.is_file()):
+    for path in sorted((p for p in pending.glob("*.json") if p.is_file()), key=_pending_order):
         claimed = _claim(cfg, path)
         if claimed is None:
             continue

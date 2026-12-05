@@ -141,6 +141,14 @@
     "account": "account"
    },
    "optional": {}
+  },
+  "shorten_overage": {
+   "class": "C1",
+   "args": {
+    "account": "account",
+    "until": "until"
+   },
+   "optional": {}
   }
  },
  "forged": [
@@ -639,6 +647,77 @@
     "confirm_text": ""
    },
    "reason": "never_account"
+  },
+  {
+   "name": "shorten_overage account p1",
+   "body": {
+    "verb": "shorten_overage",
+    "args": {
+     "account": "p1",
+     "until": "@+2h"
+    },
+    "user": "sarge",
+    "idempotency_key": "forged-1",
+    "confirm_text": ""
+   },
+   "reason": "never_account"
+  },
+  {
+   "name": "shorten_overage account Profile 1",
+   "body": {
+    "verb": "shorten_overage",
+    "args": {
+     "account": "Profile 1",
+     "until": "@+2h"
+    },
+    "user": "sarge",
+    "idempotency_key": "forged-1",
+    "confirm_text": ""
+   },
+   "reason": "never_account"
+  },
+  {
+   "name": "shorten_overage account team",
+   "body": {
+    "verb": "shorten_overage",
+    "args": {
+     "account": "team",
+     "until": "@+2h"
+    },
+    "user": "sarge",
+    "idempotency_key": "forged-1",
+    "confirm_text": ""
+   },
+   "reason": "never_account"
+  },
+  {
+   "name": "shorten_overage until more than 12 h",
+   "body": {
+    "verb": "shorten_overage",
+    "args": {
+     "account": "p2",
+     "until": "@+13h"
+    },
+    "user": "sarge",
+    "idempotency_key": "forged-1",
+    "confirm_text": ""
+   },
+   "reason": "until_over_cap"
+  },
+  {
+   "name": "shorten_overage extra arg",
+   "body": {
+    "verb": "shorten_overage",
+    "args": {
+     "account": "p2",
+     "until": "@+2h",
+     "force": "1"
+    },
+    "user": "sarge",
+    "idempotency_key": "forged-1",
+    "confirm_text": ""
+   },
+   "reason": "extra_arg:force"
   },
   {
    "name": "approve_overage account not capable",

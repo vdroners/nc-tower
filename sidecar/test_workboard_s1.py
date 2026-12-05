@@ -59,7 +59,7 @@ def board(**changes):
         "pushdeploy": {
             "enabled": False,
             "last_result": "ok",
-            "repos": {"gcs": {"ahead": 3}, "tower": {"ahead": 0}},
+            "repos": {"gcs": {"ahead": 3, "head": "a" * 40}, "tower": {"ahead": 0, "head": "c" * 40}},
             "flags": {},
             "blocked_since": {},
         },

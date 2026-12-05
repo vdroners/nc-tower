@@ -51,6 +51,8 @@ OVERAGE_ACCOUNTS = ("p2", "codex", "cursor")
 ACCOUNT_RE = re.compile(r"^(p2|codex|cursor)$")
 UNTIL_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
 PREVIEW_HASH_RE = re.compile(r"^[0-9a-f]{64}$")
+# Full git SHA of main (collector repos[*].head, WP-S1 fix R1).
+HEAD_RE = re.compile(r"^[0-9a-f]{40}$")
 
 OVERAGE_MAX_S = 12 * 3600
 PREVIEW_TTL_S = 600
@@ -92,6 +94,9 @@ RETIRED_VERBS = frozenset({"fu_queue_pause", "fu_queue_resume", "reorder_queue",
 # "confirm": "phrase" means confirm_text must equal confirm_phrase().
 # "needs_board": False lets a safety-reducing verb (pause, revoke) run when the
 # board is unreadable.
+# "flight_check": the runner also refuses on an open (or unknown) flight
+# session. Every C2/C3 write that adds permission has it (plan 6.3 item 6);
+# pause, revoke and shorten only reduce permission and do not.
 VERBS: dict[str, dict[str, Any]] = {
     "ack_problem": {"class": "C0", "args": {"item": "id"}, "optional": {}},
     "mark_grade": {"class": "C1", "args": {"item": "id", "grade": "grade"}, "optional": {}},
@@ -117,6 +122,7 @@ VERBS: dict[str, dict[str, Any]] = {
         "optional": {},
         "preview": True,
         "confirm": "phrase",
+        "flight_check": True,
     },
     "pushdeploy_run_now": {
         "class": "C3",
@@ -132,6 +138,7 @@ VERBS: dict[str, dict[str, Any]] = {
         "optional": {},
         "preview": True,
         "touches_running": True,
+        "flight_check": True,
     },
     "approve_overage": {
         "class": "C3",
@@ -139,8 +146,17 @@ VERBS: dict[str, dict[str, Any]] = {
         "optional": {},
         "preview": True,
         "confirm": "phrase",
+        "flight_check": True,
     },
     "revoke_overage": {"class": "C1", "args": {"account": "account"}, "optional": {}, "needs_board": False},
+    # Plan 6.2: a sooner until is one confirm. Only ever reduces an active
+    # approval; an extension or a new approval is approve_overage (C3, typed).
+    "shorten_overage": {
+        "class": "C1",
+        "args": {"account": "account", "until": "until"},
+        "optional": {},
+        "preview": True,
+    },
 }
 
 if set(VERBS) & (HARD_LIMITS["never_verbs"] | RETIRED_VERBS):  # pragma: no cover - import guard
@@ -496,9 +512,14 @@ def preview_facts(verb: str, args: dict[str, Any], board: Any) -> tuple[dict[str
             if not isinstance(repo, dict):
                 raise PreviewError("repo_not_reported")
             flags = _num_map(pd.get("flags"))
+            head = repo.get("head")
+            if not isinstance(head, str) or HEAD_RE.fullmatch(head) is None:
+                # Fail closed: run-now is bound to the reviewed revision.
+                raise PreviewError("head_not_reported")
             facts.update(
                 {
                     "repo": args.get("repo"),
+                    "head": head,
                     "mode": args.get("mode") or "push-and-deploy",
                     "ahead": repo.get("ahead") if isinstance(repo.get("ahead"), int) else None,
                     "flags": flags,
@@ -521,7 +542,7 @@ def preview_facts(verb: str, args: dict[str, Any], board: Any) -> tuple[dict[str
             if isinstance(row, dict) and row.get("id") == args.get("flag"):
                 return {"flag": {k: row.get(k) for k in ("id", "kind", "since") if isinstance(row.get(k), str)}}, blockers
         raise PreviewError("flag_not_on_board")
-    if verb in {"approve_overage", "revoke_overage"}:
+    if verb in {"approve_overage", "revoke_overage", "shorten_overage"}:
         account = args.get("account")
         if never_account(account) or account not in OVERAGE_ACCOUNTS:
             raise PreviewError("never_account" if never_account(account) else "bad_arg:account")
@@ -542,8 +563,41 @@ def preview_facts(verb: str, args: dict[str, Any], board: Any) -> tuple[dict[str
         }
         if verb == "approve_overage":
             facts["requested_until"] = args.get("until")
+        if verb == "shorten_overage":
+            # Only a sooner until on an active approval. Board facts here; the
+            # runner repeats the test against the live file under its lock.
+            current = parse_stamp(facts["current_until"])
+            requested = parse_until(args.get("until"))
+            if facts["state"] not in ACTIVE_OVERAGE or current is None or requested is None:
+                raise PreviewError("not_a_shortening")
+            if int(requested) >= int(current):
+                raise PreviewError("not_a_shortening")
+            facts = {
+                "account": account,
+                "state": facts["state"],
+                "current_until": facts["current_until"],
+                "requested_until": args.get("until"),
+                "direction": "shorter",
+            }
         return facts, blockers
     raise PreviewError("no_preview")
+
+
+ACTIVE_OVERAGE = frozenset({"on", "expiring"})
+
+
+def parse_stamp(value: Any) -> float | None:
+    """An ISO stamp with an explicit offset (the collector's overage until and
+    flag since forms), to epoch seconds. None for anything without an offset."""
+    if not isinstance(value, str) or len(value) > 64:
+        return None
+    try:
+        dt = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        return None
+    return dt.timestamp()
 
 
 def preview_hash(verb: str, args: dict[str, Any], facts: dict[str, Any], preview_at: str) -> str:
@@ -635,20 +689,52 @@ def audit_mirror_path(commands_dir: str | Path | None = None) -> Path:
     return root.parent / AUDIT_MIRROR_NAME
 
 
-def append_audit(path: Path, entry: dict[str, Any]) -> None:
-    """One JSON line, O_APPEND, 0600, fsync. Best effort: never raises."""
+# Shared files: the sidecar runs as root and the runner as vdroners. The
+# commands tree is setgid group vdroners, so a new file inherits the group and
+# gets 0660 by explicit fchmod (the umask never decides; WP-S1 fix R6a).
+SHARED_FILE_MODE = 0o660
+SHARED_DIR_MODE = 0o2770
+
+
+def _share_fd(fd: int) -> None:
+    """0660 on a file we own. A file another identity created keeps its mode."""
+    st = os.fstat(fd)
+    if (st.st_mode & 0o7777) != SHARED_FILE_MODE and st.st_uid == os.geteuid():
+        os.fchmod(fd, SHARED_FILE_MODE)
+
+
+def ensure_shared_dir(path: Path) -> None:
+    """mkdir -p; a directory this call creates is 2770 (setgid, group rwx)."""
+    path = Path(path)
+    if path.is_dir():
+        return
+    ensure_shared_dir(path.parent)
+    try:
+        os.mkdir(str(path), SHARED_DIR_MODE)
+    except FileExistsError:
+        return
+    os.chmod(str(path), SHARED_DIR_MODE)
+
+
+def append_audit(path: Path, entry: dict[str, Any]) -> bool:
+    """One JSON line, O_APPEND|O_NOFOLLOW, 0660, fsync. Never raises.
+
+    Returns False when the line was not written, so the caller can say so.
+    """
     line = {k: entry[k] for k in AUDIT_KEYS if k in entry}
     data = (json.dumps(line, sort_keys=True, separators=(",", ":")) + "\n").encode("utf-8")
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600)
+        ensure_shared_dir(path.parent)
+        fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, SHARED_FILE_MODE)
         try:
+            _share_fd(fd)
             os.write(fd, data)
             os.fsync(fd)
         finally:
             os.close(fd)
     except OSError:
-        return
+        return False
+    return True
 
 
 _REASON_RE = re.compile(r"^[a-z0-9_]{1,40}(:[A-Za-z0-9._-]{1,40})?$")
@@ -666,21 +752,47 @@ def safe_reason(reason: Any) -> str | None:
     return head if re.fullmatch(r"[a-z0-9_]{1,40}", head) else "invalid"
 
 
-def _audit_refusal(root: Path, body: Any, reason: str, now: float) -> None:
-    """Sidecar-layer refusal. Ids and fixed words only: no free text, no args."""
+def _audit_refusal(root: Path, body: Any, reason: str, now: float, detail: str | None = None) -> bool:
+    """Sidecar-layer refusal. Ids and fixed words only: no free text, no args.
+
+    ``detail`` is a fixed word naming the layer ("php" for a PHP refusal).
+    """
     verb = body.get("verb") if isinstance(body, dict) else None
     user = body.get("user") if isinstance(body, dict) else None
-    append_audit(
-        audit_mirror_path(root),
-        {
-            "at": _iso(now),
-            "source": "sidecar",
-            "user": user if isinstance(user, str) and USER_RE.fullmatch(user) else None,
-            "verb": verb if isinstance(verb, str) and _SAFE_WORD.fullmatch(verb) else "invalid",
-            "outcome": "refused",
-            "reason": safe_reason(reason),
-        },
+    entry = {
+        "at": _iso(now),
+        "source": "sidecar",
+        "user": user if isinstance(user, str) and USER_RE.fullmatch(user) else None,
+        "verb": verb if isinstance(verb, str) and _SAFE_WORD.fullmatch(verb) else "invalid",
+        "outcome": "refused",
+        "reason": safe_reason(reason),
+    }
+    if detail is not None:
+        entry["detail"] = detail
+    return append_audit(audit_mirror_path(root), entry)
+
+
+def record_php_refusal(
+    body: Any, commands_dir: str | Path | None = None, now: NowFn | None = None
+) -> dict[str, Any]:
+    """POST /ops/workboard/refusal: a refusal the PHP layer already sent.
+
+    Three fields are read (verb, user, reason), each through the same token
+    patterns as a sidecar refusal; anything else in the body is ignored. A
+    forged verb is written as "invalid". Best effort for the caller.
+    """
+    root = Path(commands_dir) if commands_dir is not None else commands_dir_from_env()
+    clock = (now or time_now)()
+    fields = body if isinstance(body, dict) else {}
+    reason = fields.get("reason")
+    _audit_refusal(
+        root,
+        {"verb": fields.get("verb"), "user": fields.get("user")},
+        reason if isinstance(reason, str) else "invalid",
+        clock,
+        detail="php",
     )
+    return {"ok": True}
 
 
 def read_audit(limit: Any = 100, commands_dir: str | Path | None = None, mask: Callable[[Any], Any] | None = None) -> dict[str, Any]:
@@ -727,22 +839,25 @@ def read_audit(limit: Any = 100, commands_dir: str | Path | None = None, mask: C
 
 
 def _atomic_write(final: Path, payload: dict[str, Any]) -> None:
-    """Write JSON via a temp file in <commands>/tmp, then os.replace. Mode 0600."""
+    """Write JSON via a temp file in <commands>/tmp, then os.replace.
+
+    Mode 0660 by fchmod before the rename, group from the setgid directory,
+    O_NOFOLLOW on the temp name (R6a): the runner (vdroners) must read it.
+    """
     root = final.parent.parent
     tmp_dir = root / "tmp"
-    tmp_dir.mkdir(parents=True, exist_ok=True)
-    final.parent.mkdir(parents=True, exist_ok=True)
+    ensure_shared_dir(tmp_dir)
+    ensure_shared_dir(final.parent)
     tmp = tmp_dir / f".{final.name}.{os.getpid()}.{threading.get_ident()}.tmp"
     data = (json.dumps(payload, sort_keys=True, separators=(",", ":")) + "\n").encode("utf-8")
-    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, SHARED_FILE_MODE)
     try:
+        os.fchmod(fd, SHARED_FILE_MODE)
         os.write(fd, data)
         os.fsync(fd)
     finally:
         os.close(fd)
-    os.chmod(tmp, 0o600)
     os.replace(tmp, final)
-    os.chmod(final, 0o600)
 
 
 def _iter_command_files(root: Path) -> list[Path]:
@@ -785,8 +900,12 @@ def _matching_uuid(root: Path, key: str, now: float) -> str | None:
 
 
 def _lock_file(root: Path):
-    root.mkdir(parents=True, exist_ok=True)
-    fd = os.open(str(root / ".lock"), os.O_RDWR | os.O_CREAT, 0o600)
+    ensure_shared_dir(root)
+    fd = os.open(str(root / ".lock"), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, SHARED_FILE_MODE)
+    try:
+        _share_fd(fd)
+    except OSError:
+        pass
     import fcntl
 
     fcntl.flock(fd, fcntl.LOCK_EX)

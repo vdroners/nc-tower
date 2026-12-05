@@ -17,6 +17,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import pipeline  # noqa: E402
 import runner  # noqa: E402
 import test_runner  # noqa: E402
 
@@ -26,6 +27,14 @@ FIXTURE = json.loads(
     )
 )
 NOW = 1700000000.0  # RunnerTest's clock
+HEADS = {"gcs": "a" * 40, "tower": "c" * 40}  # collector repos[*].head (fix R1)
+FLAG_MTIME = NOW - 3600
+FLAG_SINCE = pipeline._when(FLAG_MTIME)[1]  # the collector's since for that mtime (fix R3)
+
+
+def iso_plus00(epoch):
+    """The collector's overage until form (accounts._iso)."""
+    return datetime.fromtimestamp(epoch, timezone.utc).isoformat()
 
 
 def resolve_until(value, now=NOW):
@@ -47,6 +56,12 @@ for _name in ("setUp", "tearDown", "_launch", "_argv", "_kill", "_alive", "_arme
 
 
 class RunnerS1Test(S1Base):
+    def setUp(self):
+        S1Base.setUp(self)
+        # Live head of main = the head the board reports, unless a test moves it.
+        self.cfg.head_reader = lambda name, _path: HEADS.get(name)
+        self.cfg.repo_paths = {"gcs": self.tmp / "repo-gcs", "tower": self.tmp / "repo-tower"}
+
     def write_s1_board(self, **changes):
         payload = {
             "schema": 1,
@@ -57,11 +72,11 @@ class RunnerS1Test(S1Base):
             "pushdeploy": {
                 "enabled": False,
                 "last_result": "ok",
-                "repos": {"gcs": {"ahead": 3}, "tower": {"ahead": 1}},
+                "repos": {"gcs": {"ahead": 3, "head": HEADS["gcs"]}, "tower": {"ahead": 1, "head": HEADS["tower"]}},
                 "flags": {},
                 "blocked_since": {},
             },
-            "triage": {"flags": [{"id": "pushdeploy-gcs-held", "kind": "pushdeploy", "since": "4:12 PM"}]},
+            "triage": {"flags": [{"id": "pushdeploy-gcs-held", "kind": "pushdeploy", "since": FLAG_SINCE}]},
             "accounts": [
                 {"id": "p1", "plan": "Team", "overage": {"capable": False, "state": "never"}},
                 {"id": "p2", "plan": "Pro", "overage": {"capable": True, "state": "off"}},
@@ -71,6 +86,14 @@ class RunnerS1Test(S1Base):
         payload.update(changes)
         self.board_path.write_text(json.dumps(payload), encoding="utf-8")
         return payload
+
+    def write_s1_board_overage(self, account, until_epoch):
+        """The board as the collector shows it once an approval is live."""
+        board = json.loads(self.board_path.read_text(encoding="utf-8"))
+        for row in board["accounts"]:
+            if row["id"] == account:
+                row["overage"] = {"capable": True, "state": "on", "until": iso_plus00(until_epoch)}
+        self.board_path.write_text(json.dumps(board), encoding="utf-8")
 
     def confirmed(self, verb, args, **extra):
         """A record exactly as the sidecar would store it after a real preview."""
@@ -355,6 +378,7 @@ class RunnerS1Test(S1Base):
         self.cfg.triage_dir.mkdir(parents=True)
         src = self.cfg.triage_dir / "PUSHDEPLOY-gcs-held.md"
         src.write_text("held\n", encoding="utf-8")
+        os.utime(src, (FLAG_MTIME, FLAG_MTIME))  # the file the board row describes
         name, outcome = self.run_one(self.confirmed("pushdeploy_clear_flag", {"flag": "pushdeploy-gcs-held"}))
         self.assertTrue(outcome["ok"], outcome)
         self.assertFalse(src.exists())
@@ -391,7 +415,8 @@ class RunnerS1Test(S1Base):
         self.assertEqual(set(data), {"account", "user", "at", "until", "duration_s", "reason"})
         self.assertEqual((data["account"], data["user"], data["until"], data["duration_s"]), ("p2", "sarge", until, 7200))
         self.assertNotIn("sk-FAKE", path.read_text(encoding="utf-8"))
-        self.assertEqual([p.name for p in self.cfg.approvals_dir.iterdir()], ["overage-p2.json"])
+        # .overage.lock is the fix-R4 flock file; no temp file is left behind.
+        self.assertEqual(sorted(p.name for p in self.cfg.approvals_dir.iterdir()), [".overage.lock", "overage-p2.json"])
         line = self.mirror()[-1]
         self.assertEqual((line["outcome"], line["verb"]), ("ok", "approve_overage"))
         self.assertEqual(line["detail"]["until"], until)
@@ -402,6 +427,7 @@ class RunnerS1Test(S1Base):
         self.write_s1_board()
         first = resolve_until("@+1h")
         self.run_one(self.confirmed("approve_overage", {"account": "codex", "until": first}, idempotency_key="a1"))
+        self.write_s1_board_overage("codex", NOW + 3600)  # the collector pass after the first write (fix R4)
         second = resolve_until("@+3h")
         name, outcome = self.run_one(self.confirmed("approve_overage", {"account": "codex", "until": second},
                                                     idempotency_key="a2"))
@@ -437,7 +463,7 @@ class RunnerS1Test(S1Base):
             runner.os.replace = original
         self.assertEqual(outcome["outcome"], "unknown")
         self.assertEqual(self.done(name)["state"], "unknown")
-        self.assertEqual(list(self.cfg.approvals_dir.iterdir()), [])
+        self.assertEqual([p.name for p in self.cfg.approvals_dir.iterdir()], [".overage.lock"])
         self.assertEqual(self.mirror()[-1]["outcome"], "unknown")
         self.assertEqual(self.audit()[-1]["outcome"], "unknown")
 
@@ -482,6 +508,7 @@ class RunnerS1Test(S1Base):
         ]
         for rec in recs:
             self.run_one(rec)
+        self.write_s1_board_overage("p2", NOW + 3600)
         self.run_one(self.confirmed("approve_overage", {"account": "p2", "until": resolve_until("@+2h")},
                                     idempotency_key="o4"))
         self.cfg.argv_runner = None
@@ -493,7 +520,9 @@ class RunnerS1Test(S1Base):
             runner._ACTIONS["revoke_overage"] = original
         outcomes = [line["outcome"] for line in self.mirror()]
         self.assertEqual(outcomes, ["ok", "refused", "ok", "adjusted", "unknown"])
-        self.assertEqual([line["outcome"] for line in self.audit()], outcomes)
+        # The canonical log also has the fix-R6e "started" line before each approval write.
+        self.assertEqual([line["outcome"] for line in self.audit()],
+                         ["ok", "refused", "started", "ok", "started", "adjusted", "unknown"])
 
 
 if __name__ == "__main__":

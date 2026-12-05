@@ -44,6 +44,7 @@ EXACT_VERBS = frozenset(
         "pushdeploy_clear_flag",
         "approve_overage",
         "revoke_overage",
+        "shorten_overage",
     }
 )
 
@@ -259,7 +260,8 @@ class SubmitTests(unittest.TestCase):
             )
             path = root / "pending" / f"{result['uuid']}.json"
             mode = stat.S_IMODE(path.stat().st_mode)
-            self.assertEqual(mode, 0o600)
+            # WP-S1 fix R6a: group read/write for the runner, nothing for others.
+            self.assertEqual(mode, 0o660)
             stored = json.loads(path.read_text(encoding="utf-8"))
             self.assertEqual(stored["verb"], "pushdeploy_pause")
             self.assertEqual(stored["requested_at"], wc._iso(stamp))
@@ -532,7 +534,7 @@ class HttpRouteTests(unittest.TestCase):
         self.assertTrue(payload.get("ok"))
         command_id = payload["uuid"]
         path = self.root / "pending" / f"{command_id}.json"
-        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o660)
         code, status = self._call("GET", f"/ops/workboard/command/{command_id}")
         self.assertEqual(code, 200)
         self.assertEqual(status["state"], "pending")

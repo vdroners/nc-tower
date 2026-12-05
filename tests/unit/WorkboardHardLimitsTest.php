@@ -102,6 +102,7 @@ namespace {
 		'pushdeploy_clear_flag' => ['flag' => 'pushdeploy-gcs-held'],
 		'approve_overage' => ['account' => 'cursor', 'until' => gmdate('Y-m-d\TH:i:s\Z', $now + 43200)],
 		'revoke_overage' => ['account' => 'p2'],
+		'shorten_overage' => ['account' => 'p2', 'until' => gmdate('Y-m-d\TH:i:s\Z', $now + 3600)],
 	];
 	check('valid table covers every verb', array_keys($valid) == array_keys(TowerController::WORKBOARD_VERBS));
 	foreach ($valid as $verb => $args) {
