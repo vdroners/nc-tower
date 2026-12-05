@@ -15,6 +15,7 @@ over board facts; sidecar and runner recompute it with preview_facts().
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import hmac
 import json
@@ -716,10 +717,24 @@ def ensure_shared_dir(path: Path) -> None:
     os.chmod(str(path), SHARED_DIR_MODE)
 
 
+def write_all(fd: int, data: bytes) -> None:
+    """Write every byte of ``data`` (os.write may write fewer; fix r2 S1).
+
+    A call that makes no progress, or any error, raises OSError. The runner
+    imports this one helper too.
+    """
+    view = memoryview(data)
+    while view:
+        written = os.write(fd, view)
+        if not isinstance(written, int) or written <= 0:
+            raise OSError(errno.EIO, "short write")
+        view = view[written:]
+
+
 def append_audit(path: Path, entry: dict[str, Any]) -> bool:
     """One JSON line, O_APPEND|O_NOFOLLOW, 0660, fsync. Never raises.
 
-    Returns False when the line was not written, so the caller can say so.
+    Returns False when the whole line was not written, so the caller can say so.
     """
     line = {k: entry[k] for k in AUDIT_KEYS if k in entry}
     data = (json.dumps(line, sort_keys=True, separators=(",", ":")) + "\n").encode("utf-8")
@@ -728,7 +743,7 @@ def append_audit(path: Path, entry: dict[str, Any]) -> bool:
         fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, SHARED_FILE_MODE)
         try:
             _share_fd(fd)
-            os.write(fd, data)
+            write_all(fd, data)
             os.fsync(fd)
         finally:
             os.close(fd)
@@ -853,7 +868,7 @@ def _atomic_write(final: Path, payload: dict[str, Any]) -> None:
     fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, SHARED_FILE_MODE)
     try:
         os.fchmod(fd, SHARED_FILE_MODE)
-        os.write(fd, data)
+        write_all(fd, data)
         os.fsync(fd)
     finally:
         os.close(fd)

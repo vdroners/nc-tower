@@ -229,7 +229,7 @@ def _atomic_json(final: Path, payload: dict[str, Any], shared: bool = False) -> 
     fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, mode)
     try:
         os.fchmod(fd, mode)
-        os.write(fd, data)
+        allowlist().write_all(fd, data)
         os.fsync(fd)
     finally:
         os.close(fd)
@@ -241,7 +241,7 @@ def _append_line(path: Path, line: str) -> None:
     data = (line if line.endswith("\n") else line + "\n").encode("utf-8")
     fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
     try:
-        os.write(fd, data)
+        allowlist().write_all(fd, data)
         os.fsync(fd)
     finally:
         os.close(fd)
@@ -1162,7 +1162,7 @@ def write_approval(path: Path, payload: dict[str, Any]) -> None:
     fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     try:
         try:
-            os.write(fd, data)
+            allowlist().write_all(fd, data)
             os.fsync(fd)
         finally:
             os.close(fd)
@@ -1707,7 +1707,7 @@ def _write_cursor(path: Path, offset: int, ino: int) -> bool:
         fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o660)
         try:
             os.fchmod(fd, 0o660)
-            os.write(fd, json.dumps({"offset": int(offset), "ino": int(ino)}).encode("utf-8"))
+            allowlist().write_all(fd, json.dumps({"offset": int(offset), "ino": int(ino)}).encode("utf-8"))
             os.fsync(fd)
         finally:
             os.close(fd)
