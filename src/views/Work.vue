@@ -7,6 +7,20 @@
 
 			<WorkUsagePanel :board="sourceBoard" :phone="phone" :stale="header.stale" />
 
+			<div class="nc-tower-work-viewtabs" role="tablist" aria-label="Work views">
+				<button type="button"
+					role="tab"
+					:aria-selected="workTab === 'queue' ? 'false' : 'true'"
+					@click="showBoard">Board</button>
+				<button type="button"
+					role="tab"
+					data-tab="queue"
+					:aria-selected="workTab === 'queue' ? 'true' : 'false'"
+					@click="openQueue">Queue</button>
+			</div>
+			<WorkNextUp v-if="workTab !== 'queue'" :model="nextModel" @open-queue="openQueue" />
+			<WorkQueueTab v-else :model="queueModel" />
+
 			<StatusBanner v-if="header.stale"
 				level="crit"
 				:count="1"
@@ -161,6 +175,8 @@ import StatusBanner from '../components/StatusBanner.vue'
 import FreeLanesPanel from '../components/work/FreeLanesPanel.vue'
 import WorkControlDialog from '../components/WorkControlDialog.vue'
 import WorkHeader from '../components/work/WorkHeader.vue'
+import WorkNextUp from '../components/work/WorkNextUp.vue'
+import WorkQueueTab from '../components/work/WorkQueueTab.vue'
 import WorkUsagePanel from '../components/WorkUsagePanel.vue'
 import Poller from '../services/poll.js'
 import { money } from '../services/workUsage.js'
@@ -186,6 +202,12 @@ import {
 	fetchBoard,
 	headerInfo,
 } from '../services/workboard.js'
+import {
+	initialWorkTab,
+	nextUp,
+	queueTab,
+	withoutRetiredFuChips,
+} from '../services/workNext.js'
 
 const FILTER_KEY = 'nc-tower-work-filters-v1'
 const DEFAULT_REPO = 'nc-tower'
@@ -590,6 +612,8 @@ export default {
 		StatusBanner,
 		WorkControlDialog,
 		WorkHeader,
+		WorkNextUp,
+		WorkQueueTab,
 		WorkUsagePanel,
 	},
 	data() {
@@ -597,6 +621,7 @@ export default {
 			loading: true,
 			error: '',
 			board: null,
+			workTab: initialWorkTab(typeof window !== 'undefined' ? window.location.search : ''),
 			phone: typeof window !== 'undefined' && window.innerWidth < 600,
 			showAllQueued: false,
 			openDetails: {},
@@ -608,7 +633,21 @@ export default {
 	},
 	computed: {
 		header() {
-			return headerInfo(this.board, Date.now())
+			const info = headerInfo(this.board, Date.now())
+			if (!info || !Array.isArray(info.queueChips)) {
+				return info
+			}
+			// r2 ruling: the Work page does not promote the retired FU queue.
+			return {
+				...info,
+				queueChips: withoutRetiredFuChips(info.queueChips),
+			}
+		},
+		nextModel() {
+			return nextUp(this.sourceBoard)
+		},
+		queueModel() {
+			return queueTab(this.sourceBoard)
 		},
 		freePanel() {
 			return buildFreePanel(this.sourceBoard, this.header, Date.now())
@@ -716,6 +755,35 @@ export default {
 		}
 	},
 	methods: {
+		showBoard() {
+			this.workTab = 'board'
+			this.writeTab('')
+		},
+		openQueue() {
+			this.workTab = 'queue'
+			this.writeTab('queue')
+		},
+		/**
+		 * @param {string} tab
+		 */
+		writeTab(tab) {
+			if (typeof window === 'undefined' || !window.history || !window.location) {
+				return
+			}
+			let url
+			try {
+				url = new URL(window.location.href)
+			} catch (err) {
+				return
+			}
+			if (tab) {
+				url.searchParams.set('view', 'detail')
+				url.searchParams.set('tab', tab)
+			} else {
+				url.searchParams.delete('tab')
+			}
+			window.history.replaceState(null, '', `${url.pathname}${url.search}${url.hash}`)
+		},
 		async load() {
 			try {
 				const body = await fetchBoard()
@@ -1488,6 +1556,29 @@ export default {
 .nc-tower-work-builder-line {
 	margin: 2px 0;
 	overflow-wrap: anywhere;
+}
+
+.nc-tower-work-viewtabs {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+	margin: 0 0 12px;
+}
+
+.nc-tower-work-viewtabs button {
+	min-height: 44px;
+	min-width: 44px;
+	padding: 8px 12px;
+	border: 1px solid var(--color-border);
+	border-radius: var(--border-radius, 4px);
+	background: var(--color-background-hover);
+	color: var(--color-main-text);
+	font: inherit;
+	cursor: pointer;
+}
+
+.nc-tower-work-viewtabs button[aria-selected='true'] {
+	border-color: var(--color-primary-element);
 }
 
 .nc-tower-work-actions {

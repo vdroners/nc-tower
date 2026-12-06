@@ -200,7 +200,10 @@ describe('Work view', () => {
 		])
 		expect(vm.$el.textContent).toContain('Slots 2/3')
 		expect(vm.$el.textContent).toContain('resets Thu 4:00 AM PT')
-		expect(vm.$el.textContent).toContain('FU queue: 12 left · running w5-fu-4-relabel-docs')
+		// r2 ruling: the Work page ignores the retired FU queues[] chip.
+		expect(vm.$el.textContent).not.toContain('FU queue: 12 left · running w5-fu-4-relabel-docs')
+		expect(vm.$el.textContent).toContain('Next up')
+		expect(vm.$el.textContent).toContain('Not reported yet')
 		expect(vm.$el.querySelector('.nc-tower-work-level--amber')).toBeTruthy()
 		expect(vm.$el.textContent).toContain('20%')
 		expect(vm.$el.textContent).toContain('92%')
