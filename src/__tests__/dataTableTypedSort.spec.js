@@ -85,7 +85,7 @@ describe('DataTable typed sorting', () => {
 		])
 	})
 
-	it('sorts IP columns octet by octet so 10.0.0.10 follows 10.0.0.9', () => {
+	it('sorts IP columns octet by octet so 10.0.0.10 follows 10.0.0.9', async () => {
 		const vm = mountTable(
 			[{ key: 'ip', label: 'IP', sortType: 'ip' }],
 			[
@@ -95,6 +95,7 @@ describe('DataTable typed sorting', () => {
 			],
 		)
 		vm.$children[0].setSort('ip')
+		await Vue.nextTick()
 		expect(columnText(vm, 'ip')).toEqual(['10.0.0.9', '10.0.0.10', '192.168.1.2'])
 	})
 
