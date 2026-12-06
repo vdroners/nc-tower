@@ -123,6 +123,34 @@ describe('Free route cascade ladder', () => {
 		expect(vm.$el.textContent).not.toContain('2026-12-03T')
 	})
 
+	it('marks a timeout rung with no clock as timeout and does not invent a time', () => {
+		const ladder = loadFixture()
+		const gemini = ladder.rungs.find((rung) => rung.lane === 'gemini')
+		delete gemini.until
+		delete gemini.timeout_until
+		const vm = mountLadder({ ladder })
+		const timeout = vm.$el.querySelector('.free-route-ladder__rung[data-lane="gemini"]')
+		expect(timeout.classList.contains('is-muted')).toBe(true)
+		expect(timeout.getAttribute('data-status')).toBe('timeout')
+		expect(timeout.textContent).toContain('timeout')
+		expect(timeout.textContent).not.toMatch(/until/i)
+		expect(timeout.textContent).not.toMatch(/\d{1,2}:\d{2}/)
+		expect(texts(vm, '[data-alt="rungs"] li')).toContain('2 · gemini · gemini-2.5 · timeout')
+	})
+
+	it('reads timeout_until when until is absent', () => {
+		const ladder = loadFixture()
+		const gemini = ladder.rungs.find((rung) => rung.lane === 'gemini')
+		delete gemini.until
+		gemini.timeout_until = '2026-12-03T20:50:00-08:00'
+		const vm = mountLadder({ ladder })
+		const timeout = vm.$el.querySelector('.free-route-ladder__rung[data-lane="gemini"]')
+		expect(timeout.classList.contains('is-muted')).toBe(true)
+		expect(timeout.textContent).toContain('timeout until 8:50 PM')
+		expect(timeout.textContent).not.toContain('2026-12-03T')
+		expect(texts(vm, '[data-alt="rungs"] li')).toContain('2 · gemini · gemini-2.5 · timeout until 8:50 PM')
+	})
+
 	it('lists the same rungs and handoffs in the text alternative', () => {
 		const vm = mountLadder({ ladder: loadFixture() })
 		expect(texts(vm, '[data-alt="rungs"] li')).toEqual([
