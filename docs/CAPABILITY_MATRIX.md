@@ -6,6 +6,12 @@ Disposition: **IN** · **EXPAND** · **DEEP_LINK** · **SKIP** · **Never** · *
 
 Program target (v1.16): standalone **day-ops** — Portainer/Webmin optional second opinion for Never/SKIP rows only.
 
+Last verified: 2026-12-05. Defaults and permission scope below are checked against
+the shipped fallbacks in [`sidecar/app.py`](../sidecar/app.py) (`CONTAINER_ALLOW`,
+`CONTAINER_DENY`, `CONTAINER_LOG_ALLOW`, `COMPOSE_FILES`, `SYSTEMD_ALLOW`). Values
+an administrator sets in the sidecar environment override every default; a stock
+install grants nothing until those variables are set.
+
 ## A. Nextcloud admin surfaces
 
 | Item | Status | Notes |
@@ -48,11 +54,31 @@ jobs (`stack-action`) and Compose-backed container recreates. Both require an
 exact pin to an existing, non-symlinked file. An empty pin list disables those actions. A missing or invalid
 pin returns HTTP 403 with `forbidden_or_missing_file`.
 
-### container allow (default)
+### Stock container allow / deny (default)
 
-Mutate: `gcs_*`, `mavlink_gateway`, `gcs_sitl`, `gcs_simcam`, `gcs_adsb*`  
-Deny (wins): `nc_tower_sidecar`, `cloud_*`, `portainer`, `wg-easy`, `talk_*`, `*openclaw*`  
-Optional `NC_TOWER_CONTAINER_LOG_ALLOW` for wider RO logs/inspect.
+Stock defaults, as shipped (source: `sidecar/app.py`):
+
+- `NC_TOWER_CONTAINER_ALLOW` — **empty**, so a stock install can mutate no container.
+- `NC_TOWER_CONTAINER_DENY` — `nc_tower_sidecar,cloud_*,portainer,wg-easy,talk_*` (deny wins).
+- `NC_TOWER_CONTAINER_LOG_ALLOW` — empty, and falls back to `NC_TOWER_CONTAINER_ALLOW`.
+- `NC_TOWER_COMPOSE_FILES` — **empty**, which disables the Compose-backed stack actions.
+- `NC_TOWER_SYSTEMD_ALLOW` — **empty**, so no unit can be restarted until it is set.
+
+Deny is always evaluated first, so widening the allow list can never re-enable a
+denied container. Keep the shipped default-deny behaviour: do not add entries to
+the deny list in source, and do not treat the lab example below as a default.
+
+### Lab example (installation-specific, not a default)
+
+This host's lab Compose env sets, for example:
+
+- Allow: `gcs_*`, `mavlink_gateway`, `gcs_sitl`, `gcs_simcam`, `gcs_adsb*`
+- Deny additions: `*openclaw*`
+
+Those patterns live in the lab compose env, not in shipped source. Any other
+installation must set its own `NC_TOWER_CONTAINER_ALLOW` / `NC_TOWER_CONTAINER_DENY`.
+
+Optional `NC_TOWER_CONTAINER_LOG_ALLOW` widens RO logs/inspect only.
 
 ## C. Ops scripts (`/media/4TB/ops`)
 
