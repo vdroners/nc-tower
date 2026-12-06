@@ -65,6 +65,14 @@
 
 		<section class="nc-tower-timeline-card">
 			<h3 class="nc-tower-timeline-card__title">Last 24 hours</h3>
+			<!-- Totals sit next to the bars: a colour hint alone leaves an operator
+			     reading legend swatches to learn how bad the window was. -->
+			<p class="nc-tower-timeline-card__totals">
+				<strong class="nc-tower-timeline-card__total--warn">{{ timelineTotals.warn }} warning</strong>
+				<span class="nc-tower-muted"> · </span>
+				<strong class="nc-tower-timeline-card__total--crit">{{ timelineTotals.crit }} critical</strong>
+				 in the last 24 hours
+			</p>
 			<TowerChart v-if="timelineDatasets[0].data.length"
 				type="bar"
 				:labels="timelineLabels"
@@ -229,6 +237,15 @@ export default {
 		},
 		timelineLabels() {
 			return this.timelineBuckets.map((b) => `${String(b.at.getHours()).padStart(2, '0')}:00`)
+		},
+		timelineTotals() {
+			// Textual twin of the two chart series, so the severity split is
+			// readable without matching legend swatches to bar heights.
+			const buckets = this.timelineBuckets
+			return {
+				warn: buckets.reduce((sum, b) => sum + b.warn, 0),
+				crit: buckets.reduce((sum, b) => sum + b.crit, 0),
+			}
 		},
 		timelineDatasets() {
 			const buckets = this.timelineBuckets
@@ -456,6 +473,21 @@ export default {
 		margin: 0 0 8px;
 		font-size: 1em;
 		color: var(--color-text-maxcontrast);
+	}
+
+	// Same tokens the chart bars resolve to, so a reader who matches the
+	// wording to the bars is not misled by a different palette.
+	&__total--warn {
+		color: var(--color-warning);
+	}
+
+	&__total--crit {
+		color: var(--color-error);
+	}
+
+	&__totals {
+		margin: 0 0 8px;
+		font-size: 0.9em;
 	}
 }
 
