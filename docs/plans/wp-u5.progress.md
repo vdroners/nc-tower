@@ -1,32 +1,17 @@
 # WP-U5 progress — Free route tab (no ladder)
 
-Builder: free-lane glm53 (OpenClaw ftq cascade), attempt 6, 2026-12-04.
-Branch: `claw/ft-wp-u5-glm53-a6` (imported to `feat/wp-u5`; push allowed: NO).
+Builder: Grok (grok-4.7), free-lane continuation of the glm-5.3 tab on this branch.
+Branch: `feat/wp-u5`. Push allowed: NO.
 Plan: `docs/plans/work-page-redesign.md` r3, section 7.2 WP-U5.
+Worktree: `/media/4TB/nc-tower-wt/wp-u5` (this directory is the nc-tower app; there is no `apps/nc_tower`).
 
-## Scope shipped
+## Commits
 
-- `src/services/workFreeRoute.js` — view-model: `freeRoutePanel(board)` plus
-  `tierRows`, `testingRows`, `cascadeRows`, `automergeRows`, `resetRows`,
-  `catalogSummary`, `orQuotaText`, `countdownText`, `spanText`.
-  Absent sub-blocks (old collector / partial write) hide their own panel or
-  show "Not reported yet"; nothing throws, no fake zeros (WT-2).
-- `src/components/work/FreeRouteTab.vue` — the tab: empty `data-ladder`
-  mount point for WP-U5b, tier ranking table (disabled lanes collapsed
-  behind an expandable "N disabled" row), status chips
-  (`timeout until Thu 8:50 PM PT`, `probe pending`), per-model testing
-  progress, reset countdowns on a 1 s local ticker (cleaned in
-  `beforeDestroy`, WT-6), cascade event log as a readable text list (the
-  drawing is U5b), auto-merge feed, catalog line, OR quota chip.
-- `src/components/work/TestingProgress.vue` — compact row per
-  `freetier.testing[]` entry: `8 / 10`, `7 pass · 1 fail`, the three
-  distance phrases, probe-pending chip (probe rows list first).
-- `src/__tests__/freeRouteFixtures.js` — shared 79-lane fixture
-  (20 enabled + 59 disabled) + testing/timeouts/resets/cascade/automerge
-  blocks (WT-12; ids are lowercase tokens that survive the mask, WT-10).
-- `src/__tests__/freeRouteTab.spec.js` — `mount()` specs per the brief.
+- `3f428e8` work: WP-U5 Free route tab (no ladder)
+- `e9edf2f` docs: wp-u5 progress file with size note and test proof
+- `b707e12` fix(work): seed the Free route countdown before first paint
 
-## Checklist (all required items implemented this round)
+## Checklist
 
 - [x] 79-lane fixture renders under 200 DOM rows with the collapsed group.
 - [x] Tiers sorted by rank (rank 1 first).
@@ -37,104 +22,78 @@ Plan: `docs/plans/work-page-redesign.md` r3, section 7.2 WP-U5.
 - [x] Absent `tiers` hides the table and shows "Not reported yet".
 - [x] Absent `testing` hides the progress panel, not the tab.
 - [x] The ladder slot (`[data-ladder]`) is present and empty; U5 renders cleanly with it empty (U5b fills it).
-- [x] Cascade event list as readable log; auto-merge feed; catalog line; OR quota chip.
-- [x] No classic fallback, no controls removed or hidden (read-only tab; nothing existed to remove).
+- [x] Cascade event list as a readable log; auto-merge feed; catalog line; OR quota chip.
+
+## What changed in b707e12
+
+The reset countdown's `nowMs` started at 0, so the first paint was the server `until` minus the epoch (`498988h 50m 0s` in the mount test) until a later tick. `data()` now seeds `nowMs` and `mountedAtMs` from `Date.now()` before the first render. The 1 s interval is still created in `mounted` and cleared in `beforeDestroy`.
+
+Testing-progress row styles moved into `TestingProgress.vue`. Parent scoped CSS does not reach nodes inside that child. The tier-table probe chip keeps its rule on `FreeRouteTab.vue`.
 
 ## Size note
 
-Brief guidance is "about 6 files / about 500 lines excluding tests". This
-slice is 5 files; non-test source is 988 raw lines (~786 excluding comments
-and blank lines), over the guidance. The fix-round mandate requires every
-acceptance item in this single round, so scope was not cut; the overage is
-mostly the defensive optionality layer (each of six optional sub-blocks has
-its own skip/absence path) and JSDoc. If Alfred prefers, the cascade log,
-auto-merge feed, and resets strip can split into a WP-U5c before merge
-without touching the U5b ladder slot contract.
+Brief guidance is about 6 files and about 500 lines excluding tests. This slice is 5 source/test files plus this progress file. Non-test source after `b707e12`:
 
-## Commit
+- `src/components/work/FreeRouteTab.vue` 298
+- `src/components/work/TestingProgress.vue` 102
+- `src/services/workFreeRoute.js` 594
+- total 994
 
-- `git add src/services/workFreeRoute.js src/components/work/FreeRouteTab.vue src/components/work/TestingProgress.vue src/__tests__/freeRouteFixtures.js src/__tests__/freeRouteTab.spec.js docs/plans/wp-u5.progress.md` then one commit on `claw/ft-wp-u5-glm53-a6` with the trailer
-  `Co-authored-by: OpenClaw (model: nvidia-trial/z-ai/glm-5.3-flash, context: n/a)`.
+Over the soft cap. Every acceptance item in the brief is in this round, and the cascade ladder is WP-U5b (not started). The overage is the view-model for six optional sub-blocks. Alfred can split the cascade log, auto-merge feed, and reset strip into a later slice without changing the empty `[data-ladder]` contract.
 
 ## Tests and proof
 
-Sandbox note (honest constraint, not a skipped item): this free-lane job
-sandbox has **no `node_modules` and no network**, and npm install is
-forbidden by the slice rules (trap 25), so `npx vitest run` cannot execute
-here — `vitest.config.cjs` itself is written to tolerate exactly this
-checkout. What ran instead, all green:
+`fasttest --full /media/4TB/nc-tower-wt/wp-u5` refuses: `fasttest: /media/4TB/nc-tower-wt/wp-u5 is not an nc-gcs checkout`. The earlier harness command `cd apps/nc_tower && npx --no-install vitest run` fails for the same reason: this repo's root is the app. Run vitest from the worktree root. `node_modules` is a symlink to `/media/4TB/nc-tower/node_modules` (gitignored). No `npm install`.
 
-- `node --check` (as ESM) on the service, both fixtures/spec helpers, the
-  spec, and the extracted `<script>` blocks of both SFCs — parse-clean.
-- A Node smoke harness (throwaway, not committed) executing the real
-  `workFreeRoute.js` + real fixture builders against 30 assertions covering
-  every view-model contract above (79/20/59 rows, rank order, PT label
-  `timeout until Thu 8:50 PM PT`, `8 / 10`, pass/fail, the three distance
-  phrases, probe-pending, cascade wait/handoff, automerge feed + cascade
-  derivation, resets, catalog, `OR 750/1000`, absent-block behaviour,
-  `{ok,data}` wrapper, countdown/span formatting): **ALL OK**.
-- `python3 -m unittest tools.workboard.tests.test_freetier
-  tools.workboard.tests.test_collect_freetier tools.workboard.tests.test_collect`
-  → **58 tests OK** (regression guard; slice is UI-only).
+```
+cd /media/4TB/nc-tower-wt/wp-u5
+TMPDIR=/media/4TB/tmp npx --no-install vitest run src/__tests__/freeRouteTab.spec.js
+```
 
-The `mount()` specs in `src/__tests__/freeRouteTab.spec.js` are the ones the
-gate/mergetest environment (with `node_modules` present) executes; they
-follow the repo's existing mount convention (`workSplit.spec.js`), use fake
-timers for the countdown, and assert the rendered DOM, not source text
-(trap 19). Required mount assertions and their targets:
+`freeRouteTab.spec.js`: 13 passed (13). Test file 1 passed.
 
-| Brief assertion | Spec |
-|---|---|
-| <200 DOM rows, 59 disabled collapsed | renders-a-79-lane-fixture… |
-| tiers sorted by rank | sorts-tiers-by-rank |
-| timeout lane end time in PT | shows-a-timeout-lane… |
-| testing row `8 / 10` + pass/fail + 3 phrases | shows-a-testing-row… |
-| probe_pending marked | marks-a-probe_pending-row… |
-| countdown ticks / stops on destroy | ticks-the-reset-countdown… |
-| absent `tiers` → "Not reported yet" | hides-the-tier-table… |
-| absent `testing` → panel hidden, tab alive | hides-the-progress-panel… |
-| ladder slot present and empty | keeps-the-ladder-slot… |
+```
+TMPDIR=/media/4TB/tmp npx --no-install vitest run
+```
+
+Full suite: Test Files 16 passed (16). Tests 249 passed (249). Vitest 3.2.7. Duration 9.35s. Pre-existing focus-trap warnings in `towerChrome.spec.js` and `workControls.spec.js` did not fail those tests.
+
+```
+python3 -m unittest tools.workboard.tests.test_freetier tools.workboard.tests.test_collect_freetier tools.workboard.tests.test_collect
+```
+
+Ran 58 tests in 0.889s. OK. This slice did not change the collector.
+
+`cmp docs/plans/wp-u5.progress.md /home/vdroners/claude-jobs/wp-u5.progress.md` prints nothing.
 
 ## Known traps
 
-- **WT-2 optional blocks**: every freetier sub-block (`tiers`, `testing`,
-  `timeouts`, `resets`, `cascade`, `automerge`) is individually optional;
-  each absence hides its panel or shows "Not reported yet"; the tab itself
-  only disappears when there is no usable `freetier` at all. No throws, no
-  invented zeros.
-- **WT-6 poller/timer hygiene**: exactly one interval (the 1 s countdown
-  ticker), created in `mounted`, cleared in `beforeDestroy`; the component
-  never polls the board.
-- **WT-7 time**: one formatter (`formatReset` from `workboard.js`) renders
-  every timestamp in PT; countdowns count from the server `until`
-  (`resets[].until`), never from click time; legacy `cooldowns[].remaining_s`
-  rows (board-time relative) render as static spans and are labelled by kind.
-- **WT-13 busy-count honesty**: this tab does not recompute "Free n/m busy";
-  it renders the collector's tier/testing/cascade blocks as given and merges
-  `timeouts[]` onto tier rows by lane id only.
-- **15 (raw HTML / honest strings)**: text interpolation only, no `v-html`;
-  every string is either board text through the sidecar mask or built here
-  from numbers; a parse-failing timestamp falls back to the raw text, never
-  a fabricated time.
-- **19 (no source-grep tests)**: specs mount the real component and assert
-  DOM/behaviour.
-- **20 (hidden-by-default UI)**: the tab is always visible when mounted;
-  assertions target rendered rows, and the collapsed-group test expands it
-  before asserting the 59 rows.
-- **25 (npm through linked node_modules)**: no npm command was run; no
-  dependency was added; the tab uses existing `@nextcloud`-free patterns
-  (plain elements, global `nc-tower-chip` classes from App.vue).
-- **27 (ruling items left open)**: none of this slice's items were ruled
-  open; every brief checklist item above is implemented.
-- **28/32 (shared fixtures, neighbour merge)**: the fixture file is the one
-  shared table for this slice's specs; WP-U5b mounts into the reserved
-  `[data-ladder]` region without touching these files' DOM contracts except
-  by filling that empty region.
+- **WT-2 optional blocks**: every freetier sub-block (`tiers`, `testing`, `timeouts`, `resets`, `cascade`, `automerge`) is individually optional. Absence hides that panel or shows "Not reported yet". The tab itself shows "Not reported yet" only when there is no usable `freetier`. No throws, no invented zeros.
+- **WT-6 poller/timer hygiene**: one interval (the 1 s countdown), created in `mounted`, cleared in `beforeDestroy`. The component does not poll the board.
+- **WT-7 time**: timestamps go through `formatReset` in `workboard.js` (America/Los_Angeles). Countdowns use the server `until`, and the clock is seeded before first paint so the label is not the epoch delta.
+- **WT-13 busy-count honesty**: this tab does not recompute "Free n/m busy". It renders the collector's tier, testing, and cascade blocks and merges `timeouts[]` onto tier rows by lane id.
+- **15 (honest strings)**: text interpolation only, no `v-html`. A timestamp that will not parse falls back to the raw text.
+- **19**: specs `mount()` the real component and assert the DOM.
+- **20**: the tab is visible when mounted. The collapsed-group test expands it before asserting the 59 disabled rows.
+- **25**: no npm command. No new dependency.
+- **27**: every brief checklist item above is implemented.
+- **30**: suite counts are pasted above. The jobs copy matches this file.
 
 ## Not done here (by design)
 
-- The cascade ladder drawing (`FreeRouteLadder.vue`) is WP-U5b; the slot is
-  reserved and empty.
-- `Work.vue` does not yet route to this tab: the tab shell
-  (`WorkShell.vue`, Simple/Detail switch) is WP-U0; this slice ships the tab
-  component + view-model + specs only, per the brief's file list.
+- The cascade ladder drawing (`FreeRouteLadder.vue`) is WP-U5b. The `[data-ladder]` slot is empty.
+- `Work.vue` does not route to this tab. The shell and `?view=&tab=` switch are WP-U0.
+
+## UI test notes (Alfred, SITL not required)
+
+This tab is not on the live Work page until WP-U0 mounts it. To see it, mount `FreeRouteTab` with a board that has `freetier` (the `board79()` fixture in `src/__tests__/freeRouteFixtures.js` is the example).
+
+Expected when mounted:
+
+- An empty ladder region (`data-ladder`) with no children.
+- Tier table, rank 1 first, one row reading "59 disabled" until expanded.
+- Lane `lane-04` chip text contains `timeout until` and `8:50 PM PT`, plus `probe pending`.
+- Testing row `lane-21` shows `8 / 10`, `7 pass · 1 fail`, `2 more jobs to rank`, `1 more fail to timeout`, `1 more timeout in 7 d to disable`.
+- Testing row `lane-22` is first and marked probe pending.
+- Google reset countdown reads `1h 1m 30s` at 2026-12-03 19:48:30 PT and drops by one second each tick.
+- A board with no `freetier.tiers` shows "Not reported yet" and no tier table. A board with no `freetier.testing` hides the testing panel and keeps the tab.
