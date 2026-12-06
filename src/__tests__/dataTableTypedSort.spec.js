@@ -99,7 +99,7 @@ describe('DataTable typed sorting', () => {
 		expect(columnText(vm, 'ip')).toEqual(['10.0.0.9', '10.0.0.10', '192.168.1.2'])
 	})
 
-	it('sorts byte columns by real size, not the decimal prefix', () => {
+	it('sorts byte columns by real size, not the decimal prefix', async () => {
 		const vm = mountTable(
 			[{ key: 'bytes_h', label: 'Size', sortType: 'bytes' }],
 			[
@@ -109,7 +109,22 @@ describe('DataTable typed sorting', () => {
 			],
 		)
 		vm.$children[0].setSort('bytes_h')
+		await Vue.nextTick()
 		expect(columnText(vm, 'bytes_h')).toEqual(['66.59 MB', '521.91 GB', '1.5 TB'])
+	})
+
+	it('keeps sorting a human size on its raw byte key', async () => {
+		const vm = mountTable(
+			[{ key: 'used', label: 'Used', align: 'end', sortBy: 'used_bytes' }],
+			[
+				{ used: '1.5 TB', used_bytes: 1.5 * (1024 ** 4) },
+				{ used: '900 GB', used_bytes: 900 * (1024 ** 3) },
+				{ used: '66.59 MB', used_bytes: 66.59 * (1024 ** 2) },
+			],
+		)
+		vm.$children[0].setSort('used')
+		await Vue.nextTick()
+		expect(columnText(vm, 'used')).toEqual(['66.59 MB', '900 GB', '1.5 TB'])
 	})
 
 	it('sorts from the desktop header on click and reverses on Enter', async () => {
