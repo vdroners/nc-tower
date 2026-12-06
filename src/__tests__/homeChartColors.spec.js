@@ -114,7 +114,7 @@ function homeDatasets() {
  * @param {object} [props]
  * @return {object}
  */
-function mountChart(datasets, props = {}) {
+function mount(datasets, props = {}) {
 	const el = document.createElement('div')
 	document.body.appendChild(el)
 	const vm = new Vue({
@@ -153,7 +153,7 @@ describe('TowerChart alert colours', () => {
 	for (const theme of THEMES) {
 		it(`resolves the warning and critical fills from the ${theme.name} theme`, () => {
 			applyTheme(theme.name, theme.vars)
-			mountChart(homeDatasets())
+			mount(homeDatasets())
 
 			const [warning, critical] = lastDatasets()
 			const warn = token('--color-warning')
@@ -166,7 +166,7 @@ describe('TowerChart alert colours', () => {
 
 		it(`keeps a series border matching its own fill in the ${theme.name} theme`, () => {
 			applyTheme(theme.name, theme.vars)
-			mountChart(homeDatasets())
+			mount(homeDatasets())
 
 			const [warning, critical] = lastDatasets()
 			// The old behaviour painted both border and fill from the second
@@ -179,7 +179,7 @@ describe('TowerChart alert colours', () => {
 
 	it('keeps an explicitly supplied border colour', () => {
 		applyTheme(THEMES[0].name, THEMES[0].vars)
-		mountChart([
+		mount([
 			{ label: 'Custom', data: [1, 2], borderColor: '#123456', backgroundColor: 'var(--color-error)' },
 		])
 		expect(lastDatasets()[0].borderColor).toBe('#123456')
@@ -187,7 +187,7 @@ describe('TowerChart alert colours', () => {
 
 	it('still nudges a colourless second series off the primary', () => {
 		applyTheme(THEMES[0].name, THEMES[0].vars)
-		mountChart([
+		mount([
 			{ label: 'First', data: [1, 1] },
 			{ label: 'Second', data: [2, 2] },
 		])
@@ -198,7 +198,7 @@ describe('TowerChart alert colours', () => {
 
 	it('re-renders with the new palette when the theme attribute changes', async () => {
 		applyTheme(THEMES[0].name, THEMES[0].vars)
-		mountChart(homeDatasets())
+		mount(homeDatasets())
 		const before = instances.length
 
 		applyTheme(THEMES[1].name, THEMES[1].vars)
@@ -215,7 +215,7 @@ describe('TowerChart alert colours', () => {
 
 	it('leaves no token expression in the canvas configuration', () => {
 		applyTheme(THEMES[0].name, THEMES[0].vars)
-		mountChart(homeDatasets())
+		mount(homeDatasets())
 		const serialised = JSON.stringify(charts[charts.length - 1])
 		expect(serialised).not.toContain('var(')
 	})

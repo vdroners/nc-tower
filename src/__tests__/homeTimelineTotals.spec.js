@@ -54,7 +54,7 @@ const mounted = []
  * @param {Array<object>} events ops-timeline events
  * @return {Promise<object>}
  */
-async function mountHome(events) {
+async function mount(events) {
 	fetchBoard.mockResolvedValue({ schema: 1, generated_at: new Date().toISOString(), items: [], providers: [] })
 	const el = document.createElement('div')
 	document.body.appendChild(el)
@@ -113,7 +113,7 @@ describe('Home 24-hour totals', () => {
 	it('prints warning and critical totals beside the bars', async () => {
 		const hour = 3600
 		const now = Math.floor(Date.now() / 1000)
-		const vm = await mountHome([
+		const vm = await mount([
 			{ ts: now - 2 * hour, status: 'warn' },
 			{ ts: now - 3 * hour, status: 'warning' },
 			{ ts: now - 4 * hour, status: 'critical' },
@@ -130,7 +130,7 @@ describe('Home 24-hour totals', () => {
 		// used to accept only the short form and undercounted the window.
 		const hour = 3600
 		const now = Math.floor(Date.now() / 1000)
-		const vm = await mountHome([
+		const vm = await mount([
 			{ ts: now - hour, status: 'warn' },
 			{ ts: now - 2 * hour, status: 'warning' },
 		])
@@ -143,7 +143,7 @@ describe('Home 24-hour totals', () => {
 		const now = Math.floor(Date.now() / 1000)
 		document.documentElement.style.setProperty('--color-warning', 'rgb(166, 102, 0)')
 		document.documentElement.style.setProperty('--color-error', 'rgb(180, 39, 31)')
-		const vm = await mountHome([{ ts: now - hour, status: 'warn' }, { ts: now - 2 * hour, status: 'crit' }])
+		const vm = await mount([{ ts: now - hour, status: 'warn' }, { ts: now - 2 * hour, status: 'crit' }])
 
 		const warn = vm.$el.querySelector('.nc-tower-timeline-card__total--warn')
 		const crit = vm.$el.querySelector('.nc-tower-timeline-card__total--crit')
@@ -152,7 +152,7 @@ describe('Home 24-hour totals', () => {
 	})
 
 	it('hides the totals when the window is empty, matching the chart', async () => {
-		const vm = await mountHome([])
+		const vm = await mount([])
 		expect(totals(vm.$el)).toBeNull()
 		expect(vm.$el.querySelector('.nc-tower-chart-stub')).toBeNull()
 		expect(vm.$el.textContent).toContain('No ops alerts recorded in the last 24 hours.')
