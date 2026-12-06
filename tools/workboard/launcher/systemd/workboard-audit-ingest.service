@@ -1,0 +1,12 @@
+# Template - install.sh substitutes the @…@ placeholders when it renders
+# this unit into ~/.config/workboard/systemd/ (see ../README.md).
+# Started by workboard-audit-ingest.timer; not enabled by this repo.
+# Estate example: ExecStart=/usr/bin/python3 /media/4TB/nc-tower/tools/workboard/runner.py --ingest-only
+[Unit]
+Description=Copy new workboard sidecar audit lines into the canonical audit log
+
+[Service]
+Type=oneshot
+# No User=/Group=: this runs in the per-user service manager, where User= fails with 216/GROUP.
+ExecStart=/usr/bin/python3 @INSTALL_REPO@/tools/workboard/runner.py --ingest-only
+WorkingDirectory=@INSTALL_HOME@

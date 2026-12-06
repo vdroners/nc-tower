@@ -219,6 +219,8 @@ describe('Work next up and queue tab', () => {
 		expect(next.textContent).not.toContain('SHOULD-NOT-SHOW')
 		expect(next.querySelector('.nc-tower-work-more')).toBeNull()
 		expect(vm.$el.textContent).not.toContain('FU queue:')
+		vm.$el.querySelector('[data-view="detail"]').click()
+		await Vue.nextTick()
 		vm.$el.querySelector('[data-tab="queue"]').click()
 		await Vue.nextTick()
 		const panel = vm.$el.querySelector('[data-tab-panel="queue"]')

@@ -60,6 +60,20 @@ function overThreshold(value, warn, crit) {
 }
 
 /**
+ * @param {object} [raid] mdstat inventory
+ * @return {string} RAID status shown to the operator
+ */
+export function raidStatus(raid) {
+	if (raid?.raw_present === false || typeof raid?.degraded !== 'boolean') {
+		return 'unknown'
+	}
+	if (raid.degraded) {
+		return 'degraded'
+	}
+	return raid.arrays?.length ? 'ok' : 'none'
+}
+
+/**
  * @param {object} data collected section payloads
  * @param {object} [data.host] /tower/host
  * @param {object} [data.containers] /tower/containers
@@ -268,10 +282,15 @@ export function assess(data) {
 	}
 
 	// 1.15.0 — host inventory + NC admin depth
-	if (data.storage?.raid?.degraded) {
+	const raid = data.storage?.raid
+	const storageRaidStatus = raidStatus(raid)
+	if (storageRaidStatus === 'degraded') {
+		const affected = (raid.arrays || []).filter((array) => array.degraded === true)
 		add(CRIT, 'RAID array degraded',
-			(data.storage.raid.arrays || []).map((a) => a.name || a.md).filter(Boolean).join(', ') || 'mdstat reports degraded',
+			affected.map((array) => array.name || array.md).filter(Boolean).join(', ') || 'mdstat reports degraded',
 			'host')
+	} else if (storageRaidStatus === 'unknown' && (raid || data.storage?.ok)) {
+		add(WARN, 'RAID status unknown', 'Could not read /proc/mdstat', 'host')
 	}
 	if (data.hardware?.os?.taint?.hardware_tainted) {
 		add(WARN, 'Kernel hardware-tainted',

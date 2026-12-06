@@ -9,7 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest import mock
 
@@ -74,7 +74,7 @@ class CollectorTest(unittest.TestCase):
         self.assertEqual(board["schema"], 1)
         self.assertEqual(set(board), {"schema", "generated_at", "collector", "claude", "slots",
                                       "queues", "pools", "items", "providers", "needs_sarge", "ledger",
-                                      "freetier"})
+                                      "freetier", "accounts", "pushdeploy"})
         self.assertEqual(board["freetier"]["lanes"], [])
         demo = next(item for item in board["items"] if item["id"] == "demo")
         self.assertEqual(demo["stage"], "failed")
@@ -189,6 +189,37 @@ class CollectorTest(unittest.TestCase):
         self.assertTrue(stale["stale"])
         self.assertIsNone(stale["pct"])
 
+    def test_accounts_block_wired_with_overage_and_null_sources(self):
+        approvals = self.jobs / "approvals"
+        approvals.mkdir(mode=0o700)
+        until = collect._iso(self.now + 3600)
+        (approvals / "overage-p1.json").write_text(json.dumps({"account": "p1", "until": until}))
+        # The exact runner payload: the board asks the guards' reader (WP-S2 fix r1).
+        stamp = lambda t: datetime.fromtimestamp(t, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        (approvals / "overage-p2.json").write_text(json.dumps(
+            {"account": "p2", "user": "admin", "at": stamp(self.now), "until": stamp(self.now + 3600),
+             "duration_s": 3600, "reason": ""}))
+        os.chmod(approvals / "overage-p2.json", 0o600)
+        board = collect.collect_board(self.config(), now=self.now)
+        rows = {row["id"]: row for row in board["accounts"]}
+        self.assertEqual(list(rows), ["p1", "p2", "codex", "cursor", "supergrok", "free"])
+        self.assertEqual(rows["p1"]["overage"]["state"], "never")
+        self.assertEqual(rows["p2"]["overage"]["state"], "on")
+        self.assertIsNone(rows["codex"]["windows"][0]["pct"])
+        self.assertTrue(rows["codex"]["windows"][0]["stale"])
+        self.assertIsNone(rows["codex"]["cost"]["estimate_usd"])
+
+    def test_running_accounts_counts_live_locks_per_account(self):
+        slots = [{"alive": True, "builder": "claude", "profile": "p1", "job": "a"},
+                 {"alive": True, "builder": "cc", "profile": "2", "job": "b"},
+                 {"alive": True, "builder": "cursor", "job": "c"},
+                 {"alive": True, "builder": "cursor", "job": "d"},
+                 {"alive": True, "builder": "codex", "job": "e"},
+                 {"alive": True, "builder": "claw", "job": "f"},
+                 {"alive": False, "builder": "cursor", "job": "g"}]
+        self.assertEqual(collect._running_accounts(slots, ["f", "h"]),
+                         {"p1": 1, "p2": 1, "cursor": 2, "codex": 1, "free": 2})
+
     def test_ledger_reconciles_csv_and_run_costs_in_pacific_time(self):
         now = datetime.fromisoformat("2026-12-01T02:30:00+00:00").timestamp()
         (self.jobs / "usage.csv").write_text(
@@ -265,7 +296,9 @@ class CollectorTest(unittest.TestCase):
         rows = {row["id"]: row for row in board["needs_sarge"]}
         self.assertEqual(set(rows), {"grok-paid-wait", "claude-p1-hold", "claude-p1-weekly",
                                      "claude-p1-five-hour", "orphaned-slot-2", "ftq-daemon-dead",
-                                     "fu-queue-stopped", "operator-ask"})
+                                     "operator-ask"})
+        # Sarge r2 ruling (WP-D2): the retired FU queue raises no item, even with .fu-queue.stop present.
+        self.assertNotIn("fu-queue-stopped", rows)
         self.assertEqual(rows["ftq-daemon-dead"]["since"], collect._iso(self.now - 100))
         self.assertEqual(rows["claude-p1-five-hour"]["since"], collect._iso(self.now - 10))
         self.assertEqual(rows["ftq-daemon-dead"]["severity"], "error")
@@ -347,6 +380,25 @@ class CollectorTest(unittest.TestCase):
             self.assertEqual(collect.main(["--once", "--stdout"]), 0)
             self.assertEqual(json.loads(stdout.getvalue())["schema"], 1)
         self.assertFalse(bad_ops.exists())
+
+    def test_nonfinite_pushdeploy_state_cannot_block_snapshot(self):
+        state = self.home / ".local" / "state" / "pushdeploy" / "state.json"
+        state.parent.mkdir(parents=True)
+        state.write_text('{"last_run": -1e999, "flags": {"finite": 12.5, "too_large": 1e999},'
+                         ' "blocked_since": {"tower": NaN}}')
+        target = self.ops / "state" / "workboard.json"
+
+        with mock.patch("pushdeploy_state.DEFAULT_REPOS", {}):
+            board = collect.collect_board(self.config(), now=self.now)
+        collect.write_board(board, target)
+
+        snapshot = json.loads(target.read_text())
+        self.assertEqual(snapshot["schema"], 1)
+        pushdeploy = snapshot["pushdeploy"]
+        self.assertIsNone(pushdeploy["last_run"])
+        self.assertIsNone(pushdeploy["last_run_age_s"])
+        self.assertEqual(pushdeploy["flags"], {"finite": 12.5})
+        self.assertEqual(pushdeploy["blocked_since"], {})
 
     def test_run_record_and_cache_reuse(self):
         self.fixture(status="ok")

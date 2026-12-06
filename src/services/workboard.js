@@ -111,7 +111,7 @@ function finiteNow(nowMs) {
  * @param {string|number|null|undefined} value ISO time, epoch ms, or epoch seconds
  * @return {number|null}
  */
-function parseTime(value) {
+export function parseTime(value) {
 	if (value == null || value === '') {
 		return null
 	}
@@ -729,6 +729,7 @@ function toAskRow(event, isAlert) {
 			since: formatReset(event.since),
 			alert: text(event.text),
 			severity: event.severity === 'error' ? 'crit' : 'warn',
+			sinceRaw: event.since == null ? null : event.since,
 		} : {}),
 	}
 }

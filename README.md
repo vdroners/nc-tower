@@ -120,7 +120,7 @@ Both sides must match. With no token the sidecar fails closed: reads return 401 
 ### Tuning
 
 `NC_TOWER_CONTAINER_ALLOW`, `NC_TOWER_CONTAINER_LOG_ALLOW`, `NC_TOWER_CONTAINER_DENY`,
-`NC_TOWER_COMPOSE_DIRS`, `NC_TOWER_SYSTEMD_ALLOW`, `NC_TOWER_IMAGE_PULL_ALLOW`.
+`NC_TOWER_COMPOSE_FILES`, `NC_TOWER_SYSTEMD_ALLOW`, `NC_TOWER_IMAGE_PULL_ALLOW`.
 
 `NC_TOWER_CONTAINER_LOG_ALLOW` is worth setting deliberately: left empty it falls back to
 the *mutate* allowlist, so containers outside that list show as `locked` with no logs at
