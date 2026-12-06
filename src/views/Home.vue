@@ -66,8 +66,10 @@
 		<section class="nc-tower-timeline-card">
 			<h3 class="nc-tower-timeline-card__title">Last 24 hours</h3>
 			<!-- Totals sit next to the bars: a colour hint alone leaves an operator
-			     reading legend swatches to learn how bad the window was. -->
-			<p class="nc-tower-timeline-card__totals">
+			     reading legend swatches to learn how bad the window was. Hide them
+			     with the bars, so an empty window reads as one sentence rather
+			     than that sentence plus "0 warning · 0 critical". -->
+			<p v-if="timelineTotals.total" class="nc-tower-timeline-card__totals">
 				<strong class="nc-tower-timeline-card__total--warn">{{ timelineTotals.warn }} warning</strong>
 				<span class="nc-tower-muted"> · </span>
 				<strong class="nc-tower-timeline-card__total--crit">{{ timelineTotals.crit }} critical</strong>
@@ -229,7 +231,9 @@ export default {
 				const status = String(event.status || '').toLowerCase()
 				if (status === 'crit' || status === 'critical') {
 					bucket.crit++
-				} else if (status === 'warn') {
+				} else if (status === 'warn' || status === 'warning') {
+					// Ops.vue reads this field the same way: the sidecar emits
+					// both spellings, and dropping one undercounts the window.
 					bucket.warn++
 				}
 			}
@@ -242,10 +246,9 @@ export default {
 			// Textual twin of the two chart series, so the severity split is
 			// readable without matching legend swatches to bar heights.
 			const buckets = this.timelineBuckets
-			return {
-				warn: buckets.reduce((sum, b) => sum + b.warn, 0),
-				crit: buckets.reduce((sum, b) => sum + b.crit, 0),
-			}
+			const warn = buckets.reduce((sum, b) => sum + b.warn, 0)
+			const crit = buckets.reduce((sum, b) => sum + b.crit, 0)
+			return { warn, crit, total: warn + crit }
 		},
 		timelineDatasets() {
 			const buckets = this.timelineBuckets

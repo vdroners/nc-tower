@@ -8,7 +8,8 @@ import TowerChart from '../components/TowerChart.vue'
 const charts = []
 const instances = []
 
-function recorder(config) {
+function recorder(canvas, config) {
+	// The real Chart takes (canvas, config); only the config concerns us here.
 	const instance = {
 		config,
 		destroyed: false,
@@ -20,13 +21,10 @@ function recorder(config) {
 	instances.push(instance)
 	return instance
 }
+recorder.register = () => {}
 
 vi.mock('chart.js', () => ({
-	Chart: Object.assign(recorder, {
-		register: Object.assign(recorder, {
-			register: () => {},
-		}),
-	}),
+	Chart: recorder,
 	LineController: {},
 	BarController: {},
 	LineElement: {},
