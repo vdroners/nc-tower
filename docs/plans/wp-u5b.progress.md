@@ -14,7 +14,7 @@ Push: no
 | 6. Empty jobs and missing ladder | done | 53e57fb |
 | 7. Phone scroll pane, Nextcloud colours, no chart library | done | 53e57fb |
 | 7b. SVG label stays inside the drawing | done | 2143cf0 |
-| 8. Suite proof and identical progress copies | done | this file |
+| 8. Suite proof and identical progress copies | done | 4aa3fb9 |
 
 The ladder is one presentational component. Items 1–7 share `FreeRouteLadder.vue` and landed in one commit; each acceptance check is its own `mount()` test.
 
