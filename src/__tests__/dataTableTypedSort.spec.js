@@ -40,7 +40,7 @@ afterEach(() => {
 })
 
 describe('DataTable typed sorting', () => {
-	it('sorts version columns component-wise so 1.10 follows 1.9', () => {
+	it('sorts version columns component-wise so 1.10 follows 1.9', async () => {
 		const vm = mountTable(
 			[{ key: 'appid', label: 'App' }, { key: 'version', label: 'Version', sortType: 'version' }],
 			[
@@ -49,7 +49,10 @@ describe('DataTable typed sorting', () => {
 				{ appid: 'c', version: '1.2' },
 			],
 		)
+		// setSort updates the computed rows immediately, but the table paints
+		// on the next tick. Reading the cells before that still shows input order.
 		vm.$children[0].setSort('version')
+		await Vue.nextTick()
 		expect(columnText(vm, 'version')).toEqual(['1.2', '1.9', '1.10'])
 	})
 
