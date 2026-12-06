@@ -31,6 +31,18 @@ function findTools(root) {
 }
 
 /**
+ * Mount the real component tree (no shallow mocks) into the document.
+ *
+ * @param {Function} render render function for the root
+ * @return {object} mounted Vue root instance
+ */
+function mount(render) {
+	const el = document.createElement('div')
+	document.body.appendChild(el)
+	return new Vue({ render }).$mount(el)
+}
+
+/**
  * @param {object} [payload] tools and services payloads; an Error rejects that fetch
  * @return {Promise<object>} the mounted Tools instance
  */
@@ -42,11 +54,7 @@ async function mountTools(payload = { tools: { groups: [] }, services: { service
 		}
 		return value
 	})
-	const el = document.createElement('div')
-	document.body.appendChild(el)
-	const vm = new Vue({
-		render: (h) => h(Tools),
-	}).$mount(el)
+	const vm = mount((h) => h(Tools))
 	mounted.push(vm)
 	await vi.waitFor(() => {
 		const tools = findTools(vm)
