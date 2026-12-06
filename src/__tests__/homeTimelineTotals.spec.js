@@ -106,8 +106,8 @@ describe('Home 24-hour totals', () => {
 		}
 		mounted.length = 0
 		document.body.replaceChildren()
-		document.documentElement.removeProperty('--color-warning')
-		document.documentElement.removeProperty('--color-error')
+		document.documentElement.style.removeProperty('--color-warning')
+		document.documentElement.style.removeProperty('--color-error')
 	})
 
 	it('prints warning and critical totals beside the bars', async () => {
@@ -119,8 +119,8 @@ describe('Home 24-hour totals', () => {
 			{ ts: now - 4 * hour, status: 'critical' },
 		])
 		expect(totalsText(vm.$el)).toBe('2 warning · 1 critical in the last 24 hours')
-		expect(totals(vm).querySelector('.nc-tower-timeline-card__total--warn')).toBeTruthy()
-		expect(totals(vm).querySelector('.nc-tower-timeline-card__total--crit')).toBeTruthy()
+		expect(totals(vm.$el).querySelector('.nc-tower-timeline-card__total--warn')).toBeTruthy()
+		expect(totals(vm.$el).querySelector('.nc-tower-timeline-card__total--crit')).toBeTruthy()
 		// The chart still paints: the totals are an addition, not a swap.
 		expect(vm.$el.querySelector('.nc-tower-chart-stub')).toBeTruthy()
 	})

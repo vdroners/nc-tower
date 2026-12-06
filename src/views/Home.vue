@@ -75,7 +75,7 @@
 				<strong class="nc-tower-timeline-card__total--crit">{{ timelineTotals.crit }} critical</strong>
 				 in the last 24 hours
 			</p>
-			<TowerChart v-if="timelineDatasets[0].data.length"
+			<TowerChart v-if="timelineTotals.total"
 				type="bar"
 				:labels="timelineLabels"
 				:datasets="timelineDatasets"
