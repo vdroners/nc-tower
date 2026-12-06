@@ -56,7 +56,7 @@ describe('DataTable typed sorting', () => {
 		expect(columnText(vm, 'version')).toEqual(['1.2', '1.9', '1.10'])
 	})
 
-	it('sorts epoch columns on raw seconds, not the leading digits', () => {
+	it('sorts epoch columns on raw seconds, not the leading digits', async () => {
 		const vm = mountTable(
 			[{ key: 'time', label: 'Time', sortType: 'epoch' }],
 			[
@@ -65,7 +65,24 @@ describe('DataTable typed sorting', () => {
 			],
 		)
 		vm.$children[0].setSort('time')
+		await Vue.nextTick()
 		expect(columnText(vm, 'time')).toEqual(['1735689600', '1767000000'])
+	})
+
+	it('sorts same-year ISO timestamps by the instant, not the year prefix', async () => {
+		const vm = mountTable(
+			[{ key: 'time', label: 'Time', sortType: 'epoch' }],
+			[
+				{ time: '2026-11-02T15:04:05Z' },
+				{ time: '2026-01-15T08:00:00+00:00' },
+			],
+		)
+		vm.$children[0].setSort('time')
+		await Vue.nextTick()
+		expect(columnText(vm, 'time')).toEqual([
+			'2026-01-15T08:00:00+00:00',
+			'2026-11-02T15:04:05Z',
+		])
 	})
 
 	it('sorts IP columns octet by octet so 10.0.0.10 follows 10.0.0.9', () => {

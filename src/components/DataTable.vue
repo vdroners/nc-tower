@@ -67,7 +67,8 @@ import NcTowerIcon from './NcTowerIcon.vue'
  * merely start with digits.
  *
  * - version: 1.9 < 1.10 (component-wise, numeric where both parts are numbers)
- * - epoch:   raw seconds, so ISO-looking strings or 0 sort as timestamps
+ * - epoch:   raw seconds, millis, or an ISO timestamp. Two dates in one year
+ *            still order by the instant, not by the shared year prefix.
  * - ip:      dotted-quad octet by octet, so 10.0.0.9 < 10.0.0.10
  * - bytes:   "521.91 GB" sorts by the real byte count, not the leading digits
  */
@@ -104,6 +105,29 @@ function versionParts(value) {
 	return String(value ?? '').split('.').map((part) => (/^\d+$/.test(part) ? Number(part) : part))
 }
 
+/**
+ * Log lines store ISO timestamps ("2026-01-15T08:00:00+00:00"). Session
+ * rows store epoch seconds. Both have to compare as instants. A bare
+ * Number() of an ISO string is NaN, and parseFloat of one is only the year.
+ *
+ * @param {unknown} value epoch seconds, epoch millis, or an ISO timestamp
+ * @return {number|null} a number on that value's own scale, or null
+ */
+function epochValue(value) {
+	if (typeof value === 'number') {
+		return Number.isFinite(value) ? value : null
+	}
+	if (value == null || value === '') {
+		return null
+	}
+	const text = String(value).trim()
+	if (/^-?\d+(?:\.\d+)?$/.test(text)) {
+		return Number(text)
+	}
+	const parsed = Date.parse(text)
+	return Number.isNaN(parsed) ? null : parsed
+}
+
 const comparators = {
 	auto(left, right) {
 		const bothNumeric = !Number.isNaN(parseFloat(left)) && !Number.isNaN(parseFloat(right))
@@ -128,7 +152,12 @@ const comparators = {
 		return 0
 	},
 	epoch(left, right) {
-		return (Number(left) || 0) - (Number(right) || 0)
+		const a = epochValue(left)
+		const b = epochValue(right)
+		if (a != null && b != null) {
+			return a - b
+		}
+		return String(left ?? '').localeCompare(String(right ?? ''))
 	},
 	ip(left, right) {
 		const a = ipOctets(left)
