@@ -19,6 +19,15 @@
 					<span v-else class="nc-tower-muted">{{ w.pctText }}{{ w.stale && w.percent != null ? ' (old)' : '' }}</span>
 					<span v-if="w.resetText" class="nc-tower-muted">resets {{ w.resetText }}</span>
 				</div>
+				<p class="nc-tower-account-tile__figures" data-fact="usage">
+					Used {{ tile.figures.percentText }} · Jobs {{ tile.figures.jobsText }} · Tokens {{ tile.figures.tokensText }}
+				</p>
+				<p class="nc-tower-account-tile__figures" data-fact="cost">
+					Today {{ tile.figures.todayText }} · Week {{ tile.figures.weekText }}{{ tile.figures.overageUsdText ? " · Overage " + tile.figures.overageUsdText : "" }}
+				</p>
+				<p v-if="tile.figures.estimateText" class="nc-tower-muted nc-tower-account-tile__figures" data-fact="estimate">
+					API-equivalent estimate: {{ tile.figures.estimateText }} (estimate)
+				</p>
 				<p v-if="tile.overage" class="nc-tower-account-tile__overage" :data-overage="tile.overage.state || 'unknown'">
 					<span class="nc-tower-chip">{{ tile.overage.text }}</span>
 					<span v-if="tile.overage.untilText" class="nc-tower-muted">until {{ tile.overage.untilText }}</span>
@@ -83,6 +92,7 @@ export default {
 	}
 
 	&__running,
+	&__figures,
 	&__overage {
 		margin: 0;
 	}

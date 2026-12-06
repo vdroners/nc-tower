@@ -51,6 +51,8 @@ function windowRow(raw, boardStale) {
 	}
 }
 
+const oldMark = (t, old) => (t && old ? `${t} (old)` : t)
+
 function countdown(seconds) {
 	const s = num(seconds)
 	if (s == null || s <= 0) {
@@ -60,7 +62,33 @@ function countdown(seconds) {
 	return m >= 60 ? `${Math.floor(m / 60)} h ${m % 60} min left` : `${m} min left`
 }
 
-function overageRow(id, raw, free) {
+function usd(v) {
+	const n = num(v)
+	return n == null ? NOT_REPORTED : `$${n.toFixed(2)}`
+}
+
+function countText(v) {
+	const n = num(v)
+	return n == null ? NOT_REPORTED : String(Math.round(n))
+}
+
+/** Real figures only; the labelled estimate is a separate line, label fixed. */
+function figures(a, free) {
+	const u = obj(a.usage) || {}
+	const c = obj(a.cost) || {}
+	const est = num(c.estimate_usd)
+	return {
+		percentText: pctText(u.pct),
+		jobsText: countText(u.jobs != null ? u.jobs : (obj(a.jobs) || {}).today),
+		tokensText: countText(u.tokens),
+		todayText: usd(c.today_usd),
+		weekText: usd(c.week_usd),
+		overageUsdText: free ? null : usd(c.overage_usd != null ? c.overage_usd : u.overage_usd),
+		estimateText: free || est == null ? null : `$${est.toFixed(2)}`,
+	}
+}
+
+function overageRow(id, raw, free, boardStale) {
 	if (id === 'p1') {
 		return { state: 'never', text: 'Overage: never', untilText: null, countdownText: null }
 	}
@@ -75,8 +103,8 @@ function overageRow(id, raw, free) {
 	return {
 		state,
 		text,
-		untilText: live ? formatReset(o.until) : null,
-		countdownText: live ? countdown(o.remaining_s) : null,
+		untilText: live ? oldMark(formatReset(o.until), boardStale) : null,
+		countdownText: live ? oldMark(countdown(o.remaining_s), boardStale) : null,
 	}
 }
 
@@ -98,7 +126,8 @@ function tile(raw, boardStale) {
 		stateText: STATE_TEXT[level],
 		concurrencyText: concurrencyText(conc ? num(conc.used) : null, conc ? num(conc.max) : null),
 		windows: (Array.isArray(a.windows) ? a.windows : []).map((w) => windowRow(w, boardStale)).filter(Boolean),
-		overage: overageRow(id, a.overage, id === 'free'),
+		overage: overageRow(id, a.overage, id === 'free', boardStale),
+		figures: figures(a, id === 'free'),
 	}
 }
 

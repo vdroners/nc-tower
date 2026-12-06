@@ -123,6 +123,52 @@ describe('AccountTiles', () => {
 	})
 })
 
+describe('AccountTiles figures and stale overage', () => {
+	const real = {
+		usage: { pct: 42, jobs: 7, tokens: 12345, overage_usd: 1.5 },
+		cost: { today_usd: 2.25, week_usd: 9.5, overage_usd: 1.5, estimate_usd: 3.1, estimate_label: 'actual' },
+	}
+	it('shows real percent, jobs, tokens and dollars on the tile', () => {
+		const list = accounts().map((a) => (a.id === 'p2' ? { ...a, ...real } : a))
+		const el = mountTiles({ board: { accounts: list } }).$el
+		const t = el.querySelector('[data-account="p2"]')
+		expect(t.querySelector('[data-fact="usage"]').textContent).toContain('42%')
+		expect(t.querySelector('[data-fact="usage"]').textContent).toContain('Jobs 7')
+		expect(t.querySelector('[data-fact="usage"]').textContent).toContain('Tokens 12345')
+		expect(t.querySelector('[data-fact="cost"]').textContent).toContain('Today $2.25')
+		expect(t.querySelector('[data-fact="cost"]').textContent).toContain('Week $9.50')
+		expect(t.querySelector('[data-fact="cost"]').textContent).toContain('Overage $1.50')
+	})
+	it('null real dollars stay "not reported" while the estimate line says estimate', () => {
+		const list = accounts().map((a) => (a.id === 'p2'
+			? { ...a, usage: { pct: null, jobs: 0, tokens: null }, cost: { today_usd: null, week_usd: null, overage_usd: null, estimate_usd: 4.2, estimate_label: 'actual' } }
+			: a))
+		const el = mountTiles({ board: { accounts: list } }).$el
+		const t = el.querySelector('[data-account="p2"]')
+		expect(t.querySelector('[data-fact="cost"]').textContent).toContain('Today not reported')
+		expect(t.querySelector('[data-fact="cost"]').textContent).toContain('Week not reported')
+		expect(t.querySelector('[data-fact="usage"]').textContent).toContain('Tokens not reported')
+		const est = t.querySelector('[data-fact="estimate"]')
+		expect(est.textContent).toContain('estimate')
+		expect(est.textContent).toContain('$4.20')
+		expect(est.textContent).not.toContain('actual')
+		expect(el.querySelector('[data-account="free"] [data-fact="estimate"]')).toBeNull()
+	})
+	it('stale board marks the overage countdown and until time (old)', () => {
+		const list = accounts().map((a) => (a.id === 'p2' ? { ...a, overage: { state: 'on', capable: true, until: '2026-12-05T10:00:00-08:00', remaining_s: 7200 } } : a))
+		const live = mountTiles({ board: { accounts: list } }).$el.querySelector('[data-account="p2"] [data-overage]')
+		expect(live.textContent).toContain('2 h 0 min left')
+		expect(live.textContent).not.toContain('(old)')
+		const old = mountTiles({ board: { accounts: list }, stale: true }).$el
+		const row = old.querySelector('[data-account="p2"] [data-overage]')
+		expect(row.textContent).toContain('2 h 0 min left (old)')
+		expect(row.textContent).toMatch(/until .*\(old\)/)
+		const p1 = old.querySelector('[data-account="p1"] [data-overage]')
+		expect(p1.textContent).toContain('Overage: never')
+		expect(p1.textContent).not.toContain('left')
+	})
+})
+
 describe('Work view placement', () => {
 	async function mountWork(width) {
 		Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: width })
