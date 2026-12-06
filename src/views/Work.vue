@@ -52,6 +52,8 @@
 
 				<FreeLanesPanel :free-panel="freePanel" @refresh="load" />
 
+				<HeldMergeBatches :model="heldMergeModel" @refresh="load" />
+
 				<div class="nc-tower-work-filters">
 					<label class="nc-tower-work-filter">
 						<input type="checkbox" v-model="filters.problemsOnly" />
@@ -224,6 +226,7 @@ import Section from '../components/Section.vue'
 import SeverityDot from '../components/SeverityDot.vue'
 import StatusBanner from '../components/StatusBanner.vue'
 import FreeLanesPanel from '../components/work/FreeLanesPanel.vue'
+import HeldMergeBatches from '../components/work/HeldMergeBatches.vue'
 import WorkControlDialog from '../components/WorkControlDialog.vue'
 import FreeRouteStrip from '../components/work/FreeRouteStrip.vue'
 import NeedsYou from '../components/work/NeedsYou.vue'
@@ -235,6 +238,7 @@ import WorkUsagePanel from '../components/WorkUsagePanel.vue'
 import Poller from '../services/poll.js'
 import { needsYouRows, verdictFor } from '../services/workNeeds.js'
 import { buildFreePanel } from '../services/workFree.js'
+import { heldBatchesModel } from '../services/workHolds.js'
 import { money } from '../services/workUsage.js'
 import {
 	BUILDER_OPTIONS,
@@ -320,6 +324,7 @@ export default {
 	name: 'Work',
 	components: {
 		FreeLanesPanel,
+		HeldMergeBatches,
 		NcLoadingIcon,
 		NcNoteCard,
 		NcTowerIcon,
@@ -369,6 +374,9 @@ export default {
 		},
 		freePanel() {
 			return buildFreePanel(this.sourceBoard, this.header, Date.now())
+		},
+		heldMergeModel() {
+			return heldBatchesModel(this.sourceBoard)
 		},
 		sections() {
 			return buildSections(this.board, Date.now())
