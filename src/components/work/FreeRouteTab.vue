@@ -116,9 +116,13 @@ export default {
 		},
 	},
 	data() {
+		// Seed the clock before the first render. A 0 start paints the reset
+		// as "until minus the epoch" until mounted() flushes (WT-7).
+		const now = Date.now()
 		return {
 			showDisabled: false,
-			nowMs: 0,
+			nowMs: now,
+			mountedAtMs: now,
 			ticker: null,
 		}
 	},
@@ -180,17 +184,14 @@ export default {
 			return countdownText(row.remainingS == null ? null : row.remainingS - this.elapsedS())
 		},
 		/**
-		 * Seconds since the tab mounted, for cooldown rows that carry only a
-		 * board-time remaining.
+		 * Seconds since the tab was created, for cooldown rows that carry
+		 * only a board-time remaining.
 		 *
 		 * @return {number}
 		 */
 		elapsedS() {
-			return this.nowMs ? Math.max(0, Math.floor((this.nowMs - this.mountedAtMs) / 1000)) : 0
+			return Math.max(0, Math.floor((this.nowMs - this.mountedAtMs) / 1000))
 		},
-	},
-	created() {
-		this.mountedAtMs = Date.now()
 	},
 }
 </script>
@@ -252,48 +253,9 @@ export default {
 	cursor: pointer;
 }
 
-.nc-tower-freeroute-testing {
-	&__list {
-		list-style: none;
-		margin: 0;
-		padding: 0;
-		display: flex;
-		flex-direction: column;
-		gap: 4px;
-	}
-
-	&__row {
-		display: flex;
-		flex-wrap: wrap;
-		align-items: baseline;
-		gap: 4px 10px;
-		font-size: 0.85em;
-		padding: 4px 0;
-		border-top: 1px solid var(--color-border);
-	}
-
-	&__model {
-		font-weight: 600;
-		overflow-wrap: anywhere;
-	}
-
-	&__progress,
-	&__passfail {
-		font-variant-numeric: tabular-nums;
-	}
-
-	&__distance {
-		color: var(--color-text-maxcontrast);
-	}
-
-	&__timeout {
-		color: var(--color-warning);
-	}
-
-	&__probe {
-		background: var(--color-warning);
-		color: var(--color-primary-element-text);
-	}
+.nc-tower-freeroute-testing__probe {
+	background: var(--color-warning);
+	color: var(--color-primary-element-text);
 }
 
 .nc-tower-freeroute__reset-list {

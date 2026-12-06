@@ -56,3 +56,47 @@ export default {
 	},
 }
 </script>
+
+<style lang="scss" scoped>
+.nc-tower-freeroute-testing__list {
+	list-style: none;
+	margin: 0;
+	padding: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+}
+
+.nc-tower-freeroute-testing__row {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: baseline;
+	gap: 4px 10px;
+	font-size: 0.85em;
+	padding: 4px 0;
+	border-top: 1px solid var(--color-border);
+}
+
+.nc-tower-freeroute-testing__model {
+	font-weight: 600;
+	overflow-wrap: anywhere;
+}
+
+.nc-tower-freeroute-testing__progress,
+.nc-tower-freeroute-testing__passfail {
+	font-variant-numeric: tabular-nums;
+}
+
+.nc-tower-freeroute-testing__distance {
+	color: var(--color-text-maxcontrast);
+}
+
+.nc-tower-freeroute-testing__timeout {
+	color: var(--color-warning);
+}
+
+.nc-tower-freeroute-testing__probe {
+	background: var(--color-warning);
+	color: var(--color-primary-element-text);
+}
+</style>
