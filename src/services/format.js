@@ -24,6 +24,17 @@ const PACIFIC_ZONE = 'America/Los_Angeles'
 // Fixed zone and locale so a browser in another timezone cannot move the
 // civil time. Work's formatReset is a separate contract (legacy source
 // stamps, "PT") and must stay on that helper.
+const PACIFIC_HOUR = new Intl.DateTimeFormat('en-US', {
+	timeZone: PACIFIC_ZONE,
+	year: 'numeric',
+	month: '2-digit',
+	day: '2-digit',
+	hour: '2-digit',
+	minute: '2-digit',
+	hourCycle: 'h23',
+	timeZoneName: 'short',
+})
+
 const PACIFIC_STAMP = new Intl.DateTimeFormat('en-US', {
 	timeZone: PACIFIC_ZONE,
 	year: 'numeric',
@@ -113,6 +124,46 @@ export function timeUtc(seconds) {
 		return new Date(ms).toISOString()
 	} catch (error) {
 		return String(seconds)
+	}
+}
+
+const HOUR_MS = 3600000
+
+/**
+ * Start of the epoch hour that contains ms. Pacific hour boundaries fall on
+ * epoch hours, so this keeps both repeated autumn hours as separate instants.
+ *
+ * @param {number} ms epoch milliseconds
+ * @return {number|null}
+ */
+export function epochHour(ms) {
+	const n = Number(ms)
+	if (!Number.isFinite(n)) {
+		return null
+	}
+	return Math.floor(n / HOUR_MS) * HOUR_MS
+}
+
+/**
+ * Label for an epoch-hour instant. The month and day keep Pacific midnight
+ * on the right civil day, and PST/PDT keeps the repeated autumn hour distinct.
+ *
+ * @param {number} ms epoch milliseconds
+ * @return {string}
+ */
+export function hourLabel(ms) {
+	const start = epochHour(ms)
+	if (start == null) {
+		return '—'
+	}
+	try {
+		const parts = pacificParts(PACIFIC_HOUR, start)
+		if (!parts) {
+			return '—'
+		}
+		return `${parts.month}-${parts.day} ${parts.hour}:${parts.minute} ${parts.timeZoneName}`
+	} catch (error) {
+		return '—'
 	}
 }
 
@@ -209,4 +260,4 @@ export function meminfo(value) {
 	return match ? bytes(Number(match[1]) * 1024) : String(value)
 }
 
-export default { bytes, time, timeUtc, duration, years, ports, addresses, meminfo }
+export default { bytes, time, timeUtc, epochHour, hourLabel, duration, years, ports, addresses, meminfo }

@@ -97,6 +97,16 @@ describe('time', () => {
 		expect(fmt.time('')).toBe('—')
 		expect(fmt.timeUtc(undefined)).toBe('—')
 	})
+
+	it('labels an epoch hour in Pacific time, including the repeated autumn hour', () => {
+		expect(fmt.hourLabel(Date.parse('2026-11-01T06:20:00Z'))).toBe('10-31 23:00 PDT')
+		expect(fmt.hourLabel(Date.parse('2026-11-01T07:10:00Z'))).toBe('11-01 00:00 PDT')
+		expect(fmt.hourLabel(Date.parse('2026-11-01T08:10:00Z'))).toBe('11-01 01:00 PDT')
+		expect(fmt.hourLabel(Date.parse('2026-11-01T08:50:00Z'))).toBe('11-01 01:00 PDT')
+		expect(fmt.hourLabel(Date.parse('2026-11-01T09:10:00Z'))).toBe('11-01 01:00 PST')
+		expect(fmt.epochHour(Date.parse('2026-11-01T08:50:00Z')))
+			.toBe(Date.parse('2026-11-01T08:00:00Z'))
+	})
 })
 
 describe('duration and years', () => {

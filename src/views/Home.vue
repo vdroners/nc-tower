@@ -203,18 +203,25 @@ export default {
 			return 'warn + critical'
 		},
 		timelineBuckets() {
-			// One bucket per hour for the last 24, so a quiet night reads as a
-			// flat line rather than as missing data.
-			const now = new Date()
-			now.setMinutes(0, 0, 0)
+			// One bucket per epoch hour for the last 24, so a quiet night reads
+			// as a flat line. Pacific hours fall on epoch hours, including both
+			// repeated autumn hours. Labels are applied to those instants later,
+			// so the browser zone cannot move midnight or collapse the overlap.
+			const end = fmt.epochHour(Date.now())
+			if (end == null) {
+				return []
+			}
 			const buckets = []
 			for (let i = 23; i >= 0; i--) {
-				buckets.push({ at: new Date(now.getTime() - i * 3600000), warn: 0, crit: 0 })
+				buckets.push({ at: end - i * 3600000, warn: 0, crit: 0 })
 			}
+			const byAt = new Map(buckets.map((bucket) => [bucket.at, bucket]))
 			for (const event of this.timeline.events || []) {
-				const at = new Date(event.ts * 1000)
-				at.setMinutes(0, 0, 0)
-				const bucket = buckets.find((b) => b.at.getTime() === at.getTime())
+				const ts = Number(event.ts)
+				if (!Number.isFinite(ts)) {
+					continue
+				}
+				const bucket = byAt.get(fmt.epochHour(ts * 1000))
 				if (!bucket) {
 					continue
 				}
@@ -228,7 +235,7 @@ export default {
 			return buckets
 		},
 		timelineLabels() {
-			return this.timelineBuckets.map((b) => `${String(b.at.getHours()).padStart(2, '0')}:00`)
+			return this.timelineBuckets.map((bucket) => fmt.hourLabel(bucket.at))
 		},
 		timelineDatasets() {
 			const buckets = this.timelineBuckets

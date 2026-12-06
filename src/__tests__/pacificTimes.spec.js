@@ -2,6 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import Vue from 'vue'
 
 import { get } from '../services/api.js'
+import { formatReset } from '../services/workboard.js'
+import Home from '../views/Home.vue'
 import Ops from '../views/Ops.vue'
 import System from '../views/System.vue'
 
@@ -15,6 +17,10 @@ vi.mock('../services/appstoreOcs.js', () => ({
 	listAppUpdates: vi.fn(async () => ({ available: false, appscount: 0 })),
 }))
 vi.mock('@nextcloud/dialogs', () => ({ showError: vi.fn(), showSuccess: vi.fn() }))
+vi.mock('@nextcloud/router', () => ({
+	generateUrl: (url) => url,
+	generateOcsUrl: (url) => url,
+}))
 
 const MIDNIGHT = Date.parse('2026-11-01T07:00:00Z') / 1000
 const FIRST_ONE = Date.parse('2026-11-01T08:30:00Z') / 1000
@@ -148,5 +154,92 @@ describe('System and Ops incident times', () => {
 			expect(systemClocks.find((row) => row.utc === item.utc).text)
 				.toBe(opsClocks.find((row) => row.utc === item.utc).text)
 		}
+	})
+})
+
+/**
+ * @param {object} root
+ * @param {string} name
+ * @return {object|null}
+ */
+function findNamed(root, name) {
+	if (root.$options && root.$options.name === name) {
+		return root
+	}
+	for (const child of root.$children || []) {
+		const found = findNamed(child, name)
+		if (found) {
+			return found
+		}
+	}
+	return null
+}
+
+describe('Home alert hours', () => {
+	it('buckets Pacific midnight and both autumn hours while the browser is in India', async () => {
+		const early = new Date('2026-11-01T08:10:00Z')
+		const late = new Date('2026-11-01T08:50:00Z')
+		// Same Pacific hour, two different India hours. A local floor would split them.
+		expect(early.getHours()).not.toBe(late.getHours())
+
+		const now = vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-11-01T12:00:00Z'))
+		get.mockImplementation(async (path) => {
+			if (String(path).startsWith('/tower/ops-timeline')) {
+				return {
+					events: [
+						{ ts: Date.parse('2026-10-31T12:30:00Z') / 1000, status: 'warn' },
+						{ ts: Date.parse('2026-11-01T06:20:00Z') / 1000, status: 'warn' },
+						{ ts: Date.parse('2026-11-01T07:10:00Z') / 1000, status: 'critical' },
+						{ ts: early.getTime() / 1000, status: 'warn' },
+						{ ts: late.getTime() / 1000, status: 'warn' },
+						{ ts: Date.parse('2026-11-01T09:10:00Z') / 1000, status: 'crit' },
+					],
+				}
+			}
+			if (path === '/tower/workboard') {
+				return { schema: 1, generated_at: '2026-11-01T12:00:00.000Z', items: [], slots: { used: 0, max: 1 } }
+			}
+			return {}
+		})
+
+		const root = mount(Home)
+		await vi.waitFor(() => {
+			const home = findNamed(root, 'Home')
+			const warnings = home.timelineDatasets[0].data.reduce((sum, count) => sum + count, 0)
+			expect(warnings).toBe(3)
+		})
+
+		const home = findNamed(root, 'Home')
+		const labels = home.timelineLabels
+		const warnings = home.timelineDatasets[0].data
+		const critical = home.timelineDatasets[1].data
+		const evening = labels.indexOf('10-31 23:00 PDT')
+		const midnight = labels.indexOf('11-01 00:00 PDT')
+		const firstOne = labels.indexOf('11-01 01:00 PDT')
+		const secondOne = labels.indexOf('11-01 01:00 PST')
+
+		expect(labels).toHaveLength(24)
+		expect(labels[0]).toBe('10-31 06:00 PDT')
+		expect(labels[23]).toBe('11-01 04:00 PST')
+		expect(midnight).toBe(evening + 1)
+		expect(firstOne).toBe(midnight + 1)
+		expect(secondOne).toBe(firstOne + 1)
+		expect(warnings[evening]).toBe(1)
+		expect(critical[midnight]).toBe(1)
+		expect(warnings[firstOne]).toBe(2)
+		expect(critical[secondOne]).toBe(1)
+		expect(critical.reduce((sum, count) => sum + count, 0)).toBe(2)
+
+		const chart = findNamed(root, 'TowerChart')
+		expect(chart).not.toBeNull()
+		expect(chart.labels).toEqual(labels)
+		expect(root.$el.querySelector('canvas').getAttribute('aria-label')).toBe('Ops alerts by hour')
+		expect(labels.filter((label) => label.endsWith('PDT') || label.endsWith('PST')).length).toBe(24)
+		now.mockRestore()
+	})
+
+	it('keeps ALF-28 Work source timestamps on their own helper', () => {
+		expect(formatReset('2026-12-03T04:00:00-08:00')).toBe('Thu 4:00 AM PT')
+		expect(formatReset('2026-11-29 18:05')).toBe('2026-11-29 18:05')
 	})
 })
