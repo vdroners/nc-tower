@@ -22,7 +22,9 @@
 			@refresh="refresh('opsJobs')">
 			<DataTable :columns="opsJobColumns" :rows="opsJobs" row-key="id" empty-text="No recent Ops jobs">
 				<template #cell-target="{ row }">{{ row.target || row.kind }}</template>
-				<template #cell-started="{ row }">{{ fmt.time(row.started) }}</template>
+				<template #cell-started="{ row }">
+					<span :title="fmt.timeUtc(row.started)">{{ fmt.time(row.started) }}</span>
+				</template>
 				<template #cell-status="{ row }">{{ opsJobStatus(row) }}</template>
 				<template #cell-actions="{ row }">
 					<NcButton type="tertiary" @click="openOpsJobOutput(row)">Output</NcButton>
@@ -501,7 +503,11 @@
 					Include healthcheck probes
 				</NcCheckboxRadioSwitch>
 			</div>
-			<DataTable :columns="eventColumns" :rows="eventRows" empty-text="No recent events" />
+			<DataTable :columns="eventColumns" :rows="eventRows" empty-text="No recent events">
+				<template #cell-when="{ row }">
+					<span :title="row.whenUtc">{{ row.when }}</span>
+				</template>
+			</DataTable>
 			<p v-if="events.probes_hidden" class="nc-tower-muted">
 				{{ events.probes_hidden }} healthcheck probe event(s) hidden.
 			</p>
@@ -518,7 +524,7 @@
 			<p :class="backup.ok ? 'nc-tower-good' : 'nc-tower-warn-text'">
 				<strong>{{ backup.status || '—' }}</strong> — {{ backup.summary || '' }}
 			</p>
-			<p class="nc-tower-muted">{{ backup.name || 'no backup file' }} · {{ fmt.time(backup.mtime) }}{{ backup.stale ? ' · stale' : '' }}</p>
+			<p class="nc-tower-muted">{{ backup.name || 'no backup file' }} · <span :title="fmt.timeUtc(backup.mtime)">{{ fmt.time(backup.mtime) }}</span>{{ backup.stale ? ' · stale' : '' }}</p>
 			<p class="nc-tower-muted">
 				Inventory: {{ backupInv.count || 0 }} file(s)
 				<span v-if="backupInv.retention_days"> · retention {{ backupInv.retention_days }} d</span>
@@ -526,7 +532,9 @@
 			</p>
 			<DataTable :columns="backupColumns" :rows="backupInv.items || []" row-key="name" empty-text="No backup files">
 				<template #cell-size="{ row }">{{ fmt.bytes(row.size) }}</template>
-				<template #cell-mtime="{ row }">{{ fmt.time(row.mtime) }}</template>
+				<template #cell-mtime="{ row }">
+					<span :title="fmt.timeUtc(row.mtime)">{{ fmt.time(row.mtime) }}</span>
+				</template>
 				<template #cell-age_hours="{ row }">{{ row.age_hours != null ? `${row.age_hours} h` : '—' }}</template>
 				<template #cell-actions="{ row }">
 					<div class="nc-tower-actions-cell">
@@ -706,7 +714,9 @@
 				<DataTable :columns="inboxColumns"
 					:rows="inbox.critical_recent || []"
 					empty-text="None">
-					<template #cell-mtime="{ row }">{{ fmt.time(row.mtime) }}</template>
+					<template #cell-mtime="{ row }">
+						<span :title="fmt.timeUtc(row.mtime)">{{ fmt.time(row.mtime) }}</span>
+					</template>
 				</DataTable>
 			</template>
 			<h4 class="nc-tower-subhead">Recent (by monitor)</h4>
@@ -717,7 +727,7 @@
 					</span>
 					<strong>{{ group.monitor }}</strong>
 					<span class="nc-tower-muted">{{ group.count }} file(s)</span>
-					<span class="nc-tower-muted">{{ fmt.time(group.newest?.mtime) }}</span>
+					<span class="nc-tower-muted" :title="fmt.timeUtc(group.newest?.mtime)">{{ fmt.time(group.newest?.mtime) }}</span>
 				</header>
 				<p v-if="group.newest?.detail" class="nc-tower-muted nc-tower-inbox-group__detail">
 					{{ group.newest.detail }}
@@ -1409,6 +1419,7 @@ export default {
 				}
 				return {
 					when: fmt.time(stamp),
+					whenUtc: fmt.timeUtc(stamp),
 					type: event.Type || event.type || '',
 					action: event.Action || event.action || '',
 					target: event.Actor?.Attributes?.name || event.name || '',

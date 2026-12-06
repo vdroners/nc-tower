@@ -65,7 +65,17 @@
 
 		<section class="nc-tower-timeline-card">
 			<h3 class="nc-tower-timeline-card__title">Last 24 hours</h3>
-			<TowerChart v-if="timelineDatasets[0].data.length"
+			<!-- Totals sit next to the bars: a colour hint alone leaves an operator
+			     reading legend swatches to learn how bad the window was. Hide them
+			     with the bars, so an empty window reads as one sentence rather
+			     than that sentence plus "0 warning · 0 critical". -->
+			<p v-if="timelineTotals.total" class="nc-tower-timeline-card__totals">
+				<strong class="nc-tower-timeline-card__total--warn">{{ timelineTotals.warn }} warning</strong>
+				<span class="nc-tower-muted"> · </span>
+				<strong class="nc-tower-timeline-card__total--crit">{{ timelineTotals.crit }} critical</strong>
+				 in the last 24 hours
+			</p>
+			<TowerChart v-if="timelineTotals.total"
 				type="bar"
 				:labels="timelineLabels"
 				:datasets="timelineDatasets"
@@ -203,32 +213,49 @@ export default {
 			return 'warn + critical'
 		},
 		timelineBuckets() {
-			// One bucket per hour for the last 24, so a quiet night reads as a
-			// flat line rather than as missing data.
-			const now = new Date()
-			now.setMinutes(0, 0, 0)
+			// One bucket per epoch hour for the last 24, so a quiet night reads
+			// as a flat line. Pacific hours fall on epoch hours, including both
+			// repeated autumn hours. Labels are applied to those instants later,
+			// so the browser zone cannot move midnight or collapse the overlap.
+			const end = fmt.epochHour(Date.now())
+			if (end == null) {
+				return []
+			}
 			const buckets = []
 			for (let i = 23; i >= 0; i--) {
-				buckets.push({ at: new Date(now.getTime() - i * 3600000), warn: 0, crit: 0 })
+				buckets.push({ at: end - i * 3600000, warn: 0, crit: 0 })
 			}
+			const byAt = new Map(buckets.map((bucket) => [bucket.at, bucket]))
 			for (const event of this.timeline.events || []) {
-				const at = new Date(event.ts * 1000)
-				at.setMinutes(0, 0, 0)
-				const bucket = buckets.find((b) => b.at.getTime() === at.getTime())
+				const ts = Number(event.ts)
+				if (!Number.isFinite(ts)) {
+					continue
+				}
+				const bucket = byAt.get(fmt.epochHour(ts * 1000))
 				if (!bucket) {
 					continue
 				}
 				const status = String(event.status || '').toLowerCase()
 				if (status === 'crit' || status === 'critical') {
 					bucket.crit++
-				} else if (status === 'warn') {
+				} else if (status === 'warn' || status === 'warning') {
+					// Ops.vue reads this field the same way: the sidecar emits
+					// both spellings, and dropping one undercounts the window.
 					bucket.warn++
 				}
 			}
 			return buckets
 		},
 		timelineLabels() {
-			return this.timelineBuckets.map((b) => `${String(b.at.getHours()).padStart(2, '0')}:00`)
+			return this.timelineBuckets.map((bucket) => fmt.hourLabel(bucket.at))
+		},
+		timelineTotals() {
+			// Textual twin of the two chart series, so the severity split is
+			// readable without matching legend swatches to bar heights.
+			const buckets = this.timelineBuckets
+			const warn = buckets.reduce((sum, b) => sum + b.warn, 0)
+			const crit = buckets.reduce((sum, b) => sum + b.crit, 0)
+			return { warn, crit, total: warn + crit }
 		},
 		timelineDatasets() {
 			const buckets = this.timelineBuckets
@@ -456,6 +483,21 @@ export default {
 		margin: 0 0 8px;
 		font-size: 1em;
 		color: var(--color-text-maxcontrast);
+	}
+
+	// Same tokens the chart bars resolve to, so a reader who matches the
+	// wording to the bars is not misled by a different palette.
+	&__total--warn {
+		color: var(--color-warning);
+	}
+
+	&__total--crit {
+		color: var(--color-error);
+	}
+
+	&__totals {
+		margin: 0 0 8px;
+		font-size: 0.9em;
 	}
 }
 
