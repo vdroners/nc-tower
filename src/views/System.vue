@@ -164,7 +164,7 @@
 			<h4 class="nc-tower-subhead">Sessions / devices</h4>
 			<DataTable :columns="sessionColumns" :rows="sessions.rows || []" empty-text="None">
 				<template #cell-last_activity="{ row }">
-					{{ row.last_activity ? new Date(row.last_activity * 1000).toISOString() : '—' }}
+					<span :title="fmt.timeUtc(row.last_activity)">{{ fmt.time(row.last_activity) }}</span>
 				</template>
 			</DataTable>
 		</Section>

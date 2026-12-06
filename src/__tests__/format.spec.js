@@ -77,6 +77,28 @@ describe('meminfo', () => {
 	})
 })
 
+describe('time', () => {
+	// 2026-11-01 07:00Z is Pacific midnight (PDT). 08:30Z and 09:30Z are the
+	// two 01:30 hours on the autumn fallback day.
+	it('labels America/Los_Angeles with PST or PDT and keeps the UTC ISO', () => {
+		const midnight = Date.parse('2026-11-01T07:00:00Z') / 1000
+		const firstHour = Date.parse('2026-11-01T08:30:00Z') / 1000
+		const secondHour = Date.parse('2026-11-01T09:30:00Z') / 1000
+		expect(fmt.time(midnight)).toBe('2026-11-01 00:00:00 PDT')
+		expect(fmt.timeUtc(midnight)).toBe('2026-11-01T07:00:00.000Z')
+		expect(fmt.time(firstHour)).toBe('2026-11-01 01:30:00 PDT')
+		expect(fmt.time(secondHour)).toBe('2026-11-01 01:30:00 PST')
+		expect(fmt.timeUtc(secondHour)).toBe('2026-11-01T09:30:00.000Z')
+	})
+
+	it('renders an em dash when the epoch is missing', () => {
+		expect(fmt.time(0)).toBe('—')
+		expect(fmt.time(null)).toBe('—')
+		expect(fmt.time('')).toBe('—')
+		expect(fmt.timeUtc(undefined)).toBe('—')
+	})
+})
+
 describe('duration and years', () => {
 	it('formats uptime compactly', () => {
 		expect(fmt.duration(90)).toBe('1m')

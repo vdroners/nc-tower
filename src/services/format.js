@@ -19,16 +19,98 @@ export function bytes(value) {
 	return `${n.toFixed(i ? 1 : 0)} ${units[i]}`
 }
 
+const PACIFIC_ZONE = 'America/Los_Angeles'
+
+// Fixed zone and locale so a browser in another timezone cannot move the
+// civil time. Work's formatReset is a separate contract (legacy source
+// stamps, "PT") and must stay on that helper.
+const PACIFIC_STAMP = new Intl.DateTimeFormat('en-US', {
+	timeZone: PACIFIC_ZONE,
+	year: 'numeric',
+	month: '2-digit',
+	day: '2-digit',
+	hour: '2-digit',
+	minute: '2-digit',
+	second: '2-digit',
+	hourCycle: 'h23',
+	timeZoneName: 'short',
+})
+
 /**
- * @param {number} seconds epoch seconds
- * @return {string} localised timestamp
+ * @param {Intl.DateTimeFormat} formatter
+ * @param {number} ms
+ * @return {object|null}
+ */
+function pacificParts(formatter, ms) {
+	const parts = {}
+	for (const part of formatter.formatToParts(ms)) {
+		if (part.type !== 'literal') {
+			parts[part.type] = part.value
+		}
+	}
+	if (parts.hour === '24') {
+		parts.hour = '00'
+	}
+	if (!parts.year || !parts.month || !parts.day || !parts.hour || !parts.timeZoneName) {
+		return null
+	}
+	return parts
+}
+
+/**
+ * @param {number|string} seconds epoch seconds
+ * @return {number|null}
+ */
+function epochMs(seconds) {
+	const n = Number(seconds)
+	if (!Number.isFinite(n)) {
+		return null
+	}
+	return n * 1000
+}
+
+/**
+ * Operator-facing instant in America/Los_Angeles with an explicit PST/PDT label.
+ *
+ * @param {number|string} seconds epoch seconds
+ * @return {string}
  */
 export function time(seconds) {
 	if (!seconds) {
 		return '—'
 	}
+	const ms = epochMs(seconds)
+	if (ms == null) {
+		return String(seconds)
+	}
 	try {
-		return new Date(Number(seconds) * 1000).toLocaleString()
+		const parts = pacificParts(PACIFIC_STAMP, ms)
+		if (!parts) {
+			return String(seconds)
+		}
+		return `${parts.year}-${parts.month}-${parts.day} ${parts.hour}:${parts.minute}:${parts.second} ${parts.timeZoneName}`
+	} catch (error) {
+		return String(seconds)
+	}
+}
+
+/**
+ * Raw UTC ISO for the same epoch. Views put this on the cell title so the
+ * operator can still read the original instant.
+ *
+ * @param {number|string} seconds epoch seconds
+ * @return {string}
+ */
+export function timeUtc(seconds) {
+	if (!seconds) {
+		return '—'
+	}
+	const ms = epochMs(seconds)
+	if (ms == null) {
+		return String(seconds)
+	}
+	try {
+		return new Date(ms).toISOString()
 	} catch (error) {
 		return String(seconds)
 	}
@@ -127,4 +209,4 @@ export function meminfo(value) {
 	return match ? bytes(Number(match[1]) * 1024) : String(value)
 }
 
-export default { bytes, time, duration, years, ports, addresses, meminfo }
+export default { bytes, time, timeUtc, duration, years, ports, addresses, meminfo }
