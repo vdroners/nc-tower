@@ -120,20 +120,21 @@ describe('Tools view probe counting', () => {
 			services: { services: [reachableProbe('webmin')] },
 		})
 
-		// Three tiles share one webmin probe row; the count is per probe, not per tile.
+		// Three configured links share one webmin probe; the count is per probe, not per tile.
 		expect(vm.counts.up).toBe(1)
 		expect(vm.counts.down).toBe(0)
-		expect(vm.groups[0].rows.filter((row) => row.probe)).toHaveLength(3)
+		expect(vm.groups[0].rows.filter((row) => row.url && row.probe)).toHaveLength(3)
 
-		const rows = [...vm.$el.querySelectorAll('.nc-tower-service')]
+		// Unconfigured legacy tiles and WireGuard remain visible as informational rows.
+		const rows = [...vm.$el.querySelectorAll('a.nc-tower-service')]
 		expect(rows.length).toBe(3)
 		for (const row of rows) {
 			expect(row.textContent).toContain('up · HTTP 200')
 		}
-		// Superseded rows keep their idle dot; the Webmin tile itself is ok.
-		expect(vm.$el.querySelectorAll('.nc-tower-dot--ok').length).toBe(1)
-		expect(vm.$el.querySelectorAll('.nc-tower-dot--idle').length).toBe(2)
-		expect(vm.$el.querySelectorAll('.nc-tower-dot--crit').length).toBe(0)
+		// Superseded links keep their idle dot; the Webmin link itself is ok.
+		expect(vm.$el.querySelectorAll('a.nc-tower-service .nc-tower-dot--ok').length).toBe(1)
+		expect(vm.$el.querySelectorAll('a.nc-tower-service .nc-tower-dot--idle').length).toBe(2)
+		expect(vm.$el.querySelectorAll('a.nc-tower-service .nc-tower-dot--crit').length).toBe(0)
 	})
 
 	it('keeps probe failures instead of erasing them', async () => {
@@ -152,7 +153,7 @@ describe('Tools view probe counting', () => {
 
 		expect(vm.counts.up).toBe(0)
 		expect(vm.counts.down).toBe(1)
-		for (const row of [...vm.$el.querySelectorAll('.nc-tower-service')]) {
+		for (const row of [...vm.$el.querySelectorAll('a.nc-tower-service')]) {
 			expect(row.classList.contains('nc-tower-service--down')).toBe(true)
 			expect(row.querySelector('.nc-tower-dot--crit')).toBeTruthy()
 			expect(row.textContent).toContain('down · connection refused')
