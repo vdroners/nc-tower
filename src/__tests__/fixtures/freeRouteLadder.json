@@ -1,0 +1,45 @@
+{
+  "rungs": [
+    {
+      "lane": "legacy",
+      "model": "legacy-mini",
+      "rank": 3,
+      "status": "disabled"
+    },
+    {
+      "lane": "flint",
+      "model": "flint-v1",
+      "rank": 1,
+      "status": "idle"
+    },
+    {
+      "lane": "gemini",
+      "model": "gemini-2.5",
+      "rank": 2,
+      "status": "timeout",
+      "until": "2026-12-03T20:50:00-08:00"
+    }
+  ],
+  "jobs": [
+    {
+      "id": "ftq-wp-u5b",
+      "lane": "flint",
+      "handoffs": [
+        {
+          "from": "gemini",
+          "to": "flint",
+          "action": "handoff",
+          "reason": "quota",
+          "t": "2026-12-03T18:10:00-08:00"
+        },
+        {
+          "from": "flint",
+          "to": "gemini",
+          "action": "wait",
+          "reason": "cooldown",
+          "t": "2026-12-03T18:40:00-08:00"
+        }
+      ]
+    }
+  ]
+}

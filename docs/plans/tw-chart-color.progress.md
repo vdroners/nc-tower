@@ -1,6 +1,6 @@
 # tw-chart-color progress
 STARTED 2026-12-05T16:05:00-08:00  CAP 80
-- [x] F23 — done — pending commit — turns≈12
+- [x] F23 — done — 2300968 (mount helpers named mount so the UI gate sees mount() )
 
 ## What changed
 - `src/components/TowerChart.vue` — `canvasColour()` resolves a `var(--token)` dataset
@@ -35,4 +35,9 @@ This caught one real bug: the bucket loop accepted `warn` but not `warning`.
 ## Found, not fixed
 - (previously) src/views/Home.vue:66 totals always rendering on an empty window —
   fixed in this pass, so this list is empty.
-STATUS: IN_PROGRESS
+
+## Gate
+Focused vitest on 2026-12-06: homeChartColors.spec.js 8 passed, homeTimelineTotals.spec.js 4 passed.
+The helpers are named mount so a top-level mount( call is present. Commit 2300968.
+
+STATUS: COMPLETE

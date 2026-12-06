@@ -6,6 +6,13 @@ Disposition: **IN** · **EXPAND** · **DEEP_LINK** · **SKIP** · **Never** · *
 
 Program target (v1.16): standalone **day-ops** — Portainer/Webmin optional second opinion for Never/SKIP rows only.
 
+Last verified: 2026-12-06. Container permissions and pinned Compose files below
+are checked against the shipped fallbacks in [`sidecar/app.py`](../sidecar/app.py)
+(`CONTAINER_ALLOW`, `CONTAINER_DENY`, `CONTAINER_LOG_ALLOW`, `COMPOSE_FILES`,
+`SYSTEMD_ALLOW`) and the unset-variable defaults in
+[`sidecar/docker-compose.yml`](../sidecar/docker-compose.yml). An administrator
+environment variable overrides both. No live host configuration was read.
+
 ## A. Nextcloud admin surfaces
 
 | Item | Status | Notes |
@@ -35,6 +42,11 @@ Program target (v1.16): standalone **day-ops** — Portainer/Webmin optional sec
 
 ### Pinned Compose files
 
+Stock default: **empty**. `COMPOSE_FILES` in `sidecar/app.py` is `""`, and both
+`sidecar/docker-compose.yml` and `sidecar/docker-compose.lab.yml` default
+`NC_TOWER_COMPOSE_FILES` to empty. An empty list disables stack actions. There
+is no shipped Compose-directory list.
+
 Set `NC_TOWER_COMPOSE_FILES` in the sidecar environment to a comma-separated list
 of exact, canonical absolute paths to administrator-managed Compose files. The
 sidecar must be able to see those paths, and detached jobs use the same paths on
@@ -48,11 +60,45 @@ jobs (`stack-action`) and Compose-backed container recreates. Both require an
 exact pin to an existing, non-symlinked file. An empty pin list disables those actions. A missing or invalid
 pin returns HTTP 403 with `forbidden_or_missing_file`.
 
-### container allow (default)
+### Stock container allow / deny (default)
 
-Mutate: `gcs_*`, `mavlink_gateway`, `gcs_sitl`, `gcs_simcam`, `gcs_adsb*`  
-Deny (wins): `nc_tower_sidecar`, `cloud_*`, `portainer`, `wg-easy`, `talk_*`, `*openclaw*`  
-Optional `NC_TOWER_CONTAINER_LOG_ALLOW` for wider RO logs/inspect.
+Deny is always evaluated first (`_name_denied` before `_name_allowed` in
+`sidecar/app.py`). A name on the deny list stays denied if it is also allowed.
+An empty allow list mutates no container. That default-deny behaviour is the
+shipped policy. The lab overlay further down is an installation-specific example.
+
+**Python fallbacks** (variable unset in the process environment; source:
+`sidecar/app.py`):
+
+- `NC_TOWER_CONTAINER_ALLOW` — **empty**, so a stock process can mutate no container.
+- `NC_TOWER_CONTAINER_DENY` — `nc_tower_sidecar,cloud_*,portainer,wg-easy,talk_*` (deny wins).
+- `NC_TOWER_CONTAINER_LOG_ALLOW` — empty, and falls back to `NC_TOWER_CONTAINER_ALLOW`.
+- `NC_TOWER_COMPOSE_FILES` — **empty**, which disables the Compose-backed stack actions.
+- `NC_TOWER_SYSTEMD_ALLOW` — **empty** in Python. The generic Compose file below sets its own default.
+
+**Generic Compose file** (`sidecar/docker-compose.yml`, no lab paths). These
+values apply when the matching host variable is unset:
+
+- `NC_TOWER_CONTAINER_ALLOW` — empty.
+- `NC_TOWER_CONTAINER_LOG_ALLOW` — empty.
+- `NC_TOWER_CONTAINER_DENY` — `nc_tower_sidecar` only. This is narrower than the Python fallback above.
+- `NC_TOWER_COMPOSE_FILES` — empty.
+- `NC_TOWER_SYSTEMD_ALLOW` — `docker.service,ssh.service`.
+
+### Lab example (installation-specific, not a default)
+
+[`sidecar/docker-compose.lab.yml`](../sidecar/docker-compose.lab.yml) is the GCS
+lab overlay. When its variables are unset, that file sets:
+
+- Allow: `gcs_*`, `mavlink_gateway`, `gcs_sitl`, `gcs_simcam`, `gcs_adsb*`
+- Deny: `nc_tower_sidecar,cloud_*,portainer,wg-easy,talk_*,*openclaw*` (`*openclaw*` is on this lab overlay only)
+- `NC_TOWER_SYSTEMD_ALLOW`: `docker.service,openclaw-gateway.service,fancontrol.service,cron.service,ssh.service`
+
+Those patterns live in the lab compose file. Any other installation sets its
+own `NC_TOWER_CONTAINER_ALLOW` / `NC_TOWER_CONTAINER_DENY`.
+
+Optional `NC_TOWER_CONTAINER_LOG_ALLOW` widens RO logs/inspect only. Both
+Compose files leave it empty, so logs follow the allow list and deny still wins.
 
 ## C. Ops scripts (`/media/4TB/ops`)
 
