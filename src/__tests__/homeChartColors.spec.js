@@ -3,25 +3,29 @@ import Vue from 'vue'
 import TowerChart from '../components/TowerChart.vue'
 
 // A chart.js stand-in that records what the component asked it to draw. The
-// wrapper registers the real controllers at import time, so without this the
-// mount would drag the whole library (and its canvas code) along.
-const charts = []
-const instances = []
+// wrapper calls Chart.register while its module is still being imported, which
+// is before this file's body runs. vi.hoisted is the only block that runs
+// early enough for that register call to find a function.
+const { charts, instances, recorder } = vi.hoisted(() => {
+	const charts = []
+	const instances = []
 
-function recorder(canvas, config) {
-	// The real Chart takes (canvas, config); only the config concerns us here.
-	const instance = {
-		config,
-		destroyed: false,
-		destroy() {
-			this.destroyed = true
-		},
+	function recorder(canvas, config) {
+		// The real Chart takes (canvas, config); only the config concerns us here.
+		const instance = {
+			config,
+			destroyed: false,
+			destroy() {
+				this.destroyed = true
+			},
+		}
+		charts.push(instance.config)
+		instances.push(instance)
+		return instance
 	}
-	charts.push(instance.config)
-	instances.push(instance)
-	return instance
-}
-recorder.register = () => {}
+	recorder.register = () => {}
+	return { charts, instances, recorder }
+})
 
 vi.mock('chart.js', () => ({
 	Chart: recorder,
@@ -198,9 +202,13 @@ describe('TowerChart alert colours', () => {
 		const before = instances.length
 
 		applyTheme(THEMES[1].name, THEMES[1].vars)
-		await Vue.nextTick()
-
-		expect(instances.length).toBeGreaterThan(before)
+		// The browser delivers MutationObserver records as a microtask. happy-dom
+		// delivers them on a timer, so nextTick alone returns before the redraw.
+		await vi.waitFor(() => {
+			if (instances.length <= before) {
+				throw new Error('chart has not redrawn for the new theme')
+			}
+		})
 		expect(lastDatasets()[0].backgroundColor).toBe(token('--color-warning'))
 		expect(lastDatasets()[0].borderColor).toBe(token('--color-warning'))
 	})
