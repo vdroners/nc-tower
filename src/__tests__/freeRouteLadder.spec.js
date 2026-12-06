@@ -187,8 +187,13 @@ describe('Free route cascade ladder', () => {
 		expect(source).not.toMatch(/\bv-html\b/)
 		expect(source).not.toMatch(/#[0-9a-fA-F]{3,8}\b/)
 		const vm = mountLadder({ ladder: loadFixture() })
-		expect(vm.$el.querySelector('svg')).not.toBeNull()
+		const svg = vm.$el.querySelector('svg')
+		expect(svg).not.toBeNull()
 		expect(vm.$el.querySelector('canvas')).toBeNull()
+		expect(document.title).not.toMatch(/Cascade ladder/)
+		const label = document.getElementById(svg.getAttribute('aria-labelledby'))
+		expect(label).not.toBeNull()
+		expect(svg.contains(label)).toBe(true)
 	})
 
 	it('shows a hostile reason as text and skips arrows whose lanes are absent', () => {
