@@ -165,7 +165,7 @@ describe('th-payload — Home mounted with malformed payloads (F1/F2)', () => {
 		['{}', { inbox_recent: {} }],
 		['[null]', { inbox_recent: [null] }],
 	])('renders and settles with inbox_recent as %s', async (_label, inbox) => {
-		const vm = await mountWith(Home, { ops-inbox: inbox })
+		const vm = await mountWith(Home, { 'ops-inbox': inbox })
 		expect(bannerText(vm)).not.toBe('')
 		// The banner must not be stuck waiting once the fetches settled.
 		expect(findNamed(vm, 'Home').updatedAt).not.toBe('')
