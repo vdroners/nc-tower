@@ -9,8 +9,8 @@ This file does not claim later items are done.
 
 Traps: 14, 15, 16, 17, 19, 23, 75, T-a, T-b, T-c, T-d
 
-- [x] HK-1 collect.py hooks — this commit (collector, sidecar allowlist, collector tests)
-- [ ] HK-2 JS parser passthrough — not started
+- [x] HK-1 collect.py hooks — commit 782530c9f7c4df3ceb206babc5ffa23a2dac1249
+- [x] HK-2 JS parser passthrough — this commit
 - [ ] HK-3 full test proof — not started
 
 ## Found, not fixed

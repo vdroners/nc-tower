@@ -99,6 +99,46 @@ function asBoard(board) {
 }
 
 /**
+ * @param {unknown} value
+ * @return {boolean}
+ */
+function plainObject(value) {
+	return value != null && typeof value === 'object' && !Array.isArray(value)
+}
+
+/**
+ * TU blocks the collector adds. Copy a key only when it is present and the
+ * right type. Absent keys and wrong types are left out. This never invents
+ * an empty list for a block the board did not carry.
+ *
+ * @param {object|null|undefined} board raw body, or the {ok, data} wrapper
+ * @return {object}
+ */
+export function boardBlocks(board) {
+	const src = asBoard(board)
+	if (!src) {
+		return {}
+	}
+	const out = {}
+	if (Array.isArray(src.routes)) {
+		out.routes = src.routes
+	}
+	if (Array.isArray(src.grades)) {
+		out.grades = src.grades
+	}
+	if (plainObject(src.held_batches)) {
+		out.held_batches = src.held_batches
+	}
+	if (Array.isArray(src.reason_groups)) {
+		out.reason_groups = src.reason_groups
+	}
+	if (plainObject(src.cli_cost)) {
+		out.cli_cost = src.cli_cost
+	}
+	return out
+}
+
+/**
  * @param {number} [nowMs]
  * @return {number}
  */
@@ -1079,6 +1119,8 @@ export function headerInfo(board, nowMs) {
 		queueChips: queueChips(src.queues),
 		problemCount: problemCount(src),
 		...free,
+		// After the header fields so a block cannot replace slotsText.
+		...boardBlocks(src),
 	}
 }
 
@@ -1137,6 +1179,7 @@ export default {
 	toRow,
 	buildSections,
 	headerInfo,
+	boardBlocks,
 	freetierInfo,
 	checklistRowState,
 	commitUrl,
