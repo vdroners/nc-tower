@@ -24,12 +24,15 @@ vi.mock('../services/api.js', () => ({
 	post: vi.fn(),
 }))
 
-vi.mock('../services/workboard.js', () => ({
-	fetchBoard: vi.fn().mockResolvedValue({ ok: true, data: { schema: 1, items: [], providers: [] } }),
-	freetierInfo: () => ({ freeLine: '' }),
-	problemSummary: () => ({ total: 0, reasons: [] }),
-	providerDots: () => [],
-}))
+vi.mock('../services/workboard.js', async () => {
+	// Home's tile calls the real providerDots, which needs headerInfo.
+	// A partial mock throws on re-render and Vue keeps the first "All clear".
+	const actual = await vi.importActual('../services/workboard.js')
+	return {
+		...actual,
+		fetchBoard: vi.fn().mockResolvedValue({ ok: true, data: { schema: 1, items: [], providers: [] } }),
+	}
+})
 
 vi.mock('../components/TowerChart.vue', () => ({
 	default: {
@@ -172,10 +175,24 @@ describe('th-payload — Home mounted with malformed payloads (F1/F2)', () => {
 		['[null]', { inbox_recent: [null] }],
 	])('renders and settles with inbox_recent as %s', async (_label, inbox) => {
 		const vm = await mountWith(Home, { 'ops-inbox': inbox })
-		expect(bannerText(vm)).not.toBe('')
-		// The banner must not be stuck waiting once the fetches settled.
+		// Settled verdict, not a banner left on the first empty paint.
+		expect(bannerText(vm)).toBe('All clear')
 		expect(findNamed(vm, 'Home').updatedAt).not.toBe('')
-		expect(vm.$el.textContent).toContain('Ops alerts')
+		const text = vm.$el.textContent
+		expect(text).toContain('Ops alerts')
+		expect(text).toContain('warn + critical')
+	})
+
+	it('still shows findings from other checks when inbox_recent is [null]', async () => {
+		const vm = await mountWith(Home, {
+			'ops-inbox': { inbox_recent: [null] },
+			containers: { containers: [{ name: 'web', status: 'running', status_raw: 'Up (unhealthy)' }] },
+		})
+		expect(bannerText(vm)).toBe('Critical')
+		const text = vm.$el.textContent
+		expect(text).toContain('unhealthy')
+		expect(text).toContain('Ops alerts')
+		expect(text).toContain('warn + critical')
 	})
 
 	it('does not show All clear for containers: [{}]', async () => {
