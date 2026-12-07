@@ -195,7 +195,11 @@ export default {
 			return out
 		},
 		opsAlertCount() {
-			const recent = this.inbox.inbox_recent || []
+			// inbox_recent can arrive as {} or [null]; keep only usable rows so the
+			// card renders instead of throwing and stalling the verdict banner.
+			const recent = Array.isArray(this.inbox.inbox_recent)
+				? this.inbox.inbox_recent.filter((row) => row && typeof row === 'object')
+				: []
 			const counted = recent.filter((row) => {
 				const status = String(row.status || '').toLowerCase()
 				return status === 'warn' || status === 'crit' || status === 'critical'
@@ -275,7 +279,11 @@ export default {
 			if (apt) parts.push(`${apt} apt`)
 			if (apps) parts.push(`${apps} app${apps > 1 ? 's' : ''}`)
 			if (core) parts.push('core')
-			return { total: apt + apps + core, note: parts.length ? parts.join(' · ') : 'up to date' }
+			let note = parts.length ? parts.join(' · ') : 'up to date'
+			if (this.updates.malformed) {
+				note = parts.length ? `${parts.join(' · ')} · listing incomplete` : 'listing incomplete'
+			}
+			return { total: apt + apps + core, note }
 		},
 		work() {
 			// The whole tile reads through this one object: a board that is absent
