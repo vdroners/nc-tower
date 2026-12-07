@@ -164,7 +164,7 @@
 			<h4 class="nc-tower-subhead">Sessions / devices</h4>
 			<DataTable :columns="sessionColumns" :rows="sessions.rows || []" empty-text="None">
 				<template #cell-last_activity="{ row }">
-					{{ row.last_activity ? new Date(row.last_activity * 1000).toISOString() : '—' }}
+					<span :title="fmt.timeUtc(row.last_activity)">{{ fmt.time(row.last_activity) }}</span>
 				</template>
 			</DataTable>
 		</Section>
@@ -239,7 +239,7 @@ export default {
 				{ key: 'MAC', label: 'MAC', mono: true },
 			],
 			logColumns: [
-				{ key: 'time', label: 'Time' },
+				{ key: 'time', label: 'Time', sortType: 'epoch' },
 				{ key: 'level', label: 'Level' },
 				{ key: 'app', label: 'App' },
 				{ key: 'reqId', label: 'ReqId', mono: true },
@@ -252,7 +252,7 @@ export default {
 				{ key: 'description', label: 'Detail' },
 			],
 			bfColumns: [
-				{ key: 'ip', label: 'IP' },
+				{ key: 'ip', label: 'IP', sortType: 'ip' },
 				{ key: 'action', label: 'Action' },
 				{ key: 'attempts', label: 'Attempts', align: 'end' },
 			],
@@ -260,7 +260,7 @@ export default {
 				{ key: 'uid', label: 'User' },
 				{ key: 'name', label: 'Device' },
 				{ key: 'type', label: 'Type' },
-				{ key: 'last_activity', label: 'Last activity' },
+				{ key: 'last_activity', label: 'Last activity', sortType: 'epoch' },
 			],
 			shareColumns: [
 				{ key: 'owner', label: 'Owner' },
@@ -271,7 +271,7 @@ export default {
 			],
 			bloatColumns: [
 				{ key: 'bucket', label: 'Bucket' },
-				{ key: 'bytes_h', label: 'Size' },
+				{ key: 'bytes_h', label: 'Size', sortType: 'bytes' },
 				{ key: 'files', label: 'Files', align: 'end' },
 				{ key: 'pct', label: '% of data dir', align: 'end' },
 			],
