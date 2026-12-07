@@ -10,8 +10,8 @@ This file does not claim later items are done.
 Traps: 14, 15, 16, 17, 19, 23, 75, T-a, T-b, T-c, T-d
 
 - [x] HK-1 collect.py hooks — commit 782530c9f7c4df3ceb206babc5ffa23a2dac1249
-- [x] HK-2 JS parser passthrough — this commit
-- [ ] HK-3 full test proof — not started
+- [x] HK-2 JS parser passthrough — commit 074f9e4e2258b20f5af67991c874a31d3da0de21
+- [x] HK-3 full test proof — this commit. `python3 -m unittest discover -s tools/workboard/tests -p "test_*.py"` 823 OK. `npx vitest run src/__tests__/workboard.spec.js` 75 OK. Hook tests are in the two commits above.
 
 ## Found, not fixed
 
