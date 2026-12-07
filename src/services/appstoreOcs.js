@@ -59,14 +59,27 @@ export async function listApps() {
 }
 
 /**
+ * An app row is usable only with a string id: a row like {} carries no
+ * identity, so it can never be a genuine update (or a genuine no-update).
+ *
+ * @param {*} app raw store row
+ * @return {boolean}
+ */
+function usableAppRow(app) {
+	return !!app && typeof app === 'object' && typeof app.id === 'string' && app.id !== ''
+}
+
+/**
  * Apps that have a non-empty `update` version string from the store.
+ * Rows without a usable id are rejected so a malformed listing cannot be
+ * read as "zero pending updates".
  *
  * @return {Promise<{available: boolean, apps: object[], appscount: number, message?: string}>}
  */
 export async function listAppUpdates() {
-	const apps = await listApps()
+	const apps = (await listApps()).filter(usableAppRow)
 	const pending = apps
-		.filter((app) => app && app.update)
+		.filter((app) => app.update)
 		.map((app) => ({
 			id: app.id,
 			appid: app.id,
