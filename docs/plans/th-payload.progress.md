@@ -1,11 +1,14 @@
 # th-payload progress
 STARTED 2026-12-06T15:27:00-08:00  CAP 80
-- [x] F1 — done — af65300 — turns≈12 — Home.vue opsAlertCount sanitizes inbox_recent ({}, [null]); mounted Home tests for both payloads
-- [x] F2 — done — af65300 — turns≈12 — health.js rows()/usableContainer/usableNasMount: containers:[{}] and nas_mounts:[{}] warn instead of All clear; valid empty lists stay complete; mounted Home + Widget tests
-- [x] F3 — done — af65300 — turns≈12 — appstoreOcs.js usableAppRow rejects rows without a string id; valid no-update listing preserved; OCS envelope tests
-- [x] FIXROUND — done — bc81b78 — turns≈20 — mountWith now awaits Home.refresh() so nas_mounts:[{}] is judged after smart settles (was All clear); OCS cases use vi.importActual so the file-level mock no longer stubs listAppUpdates (valid no-update listing was 0)
+
+Known traps that apply: 15, 16, 19, 25, 67.
+
+- [x] F1 — done — 9ed5c36 — inbox_recent {} and [null] still settle Home. Ops alerts keep "warn + critical". An unhealthy container finding still renders. Sanitize was already in af65300. The mount had been frozen on the first All clear because the workboard mock omitted headerInfo.
+- [x] F2 — done — 9ed5c36 — containers: [{}] and nas_mounts: [{}] render Needs attention on Home and the widget. Empty lists stay All clear. Usable status / nas.ok checks were already in af65300. Same re-render fix.
+- [x] F3 — done — follows 9ed5c36 — listAppUpdates marks a listing malformed when any row has no usable id, or the envelope is not a list. assess warns "App update check incomplete". Home shows Needs attention and "listing incomplete", not All clear / up to date. A usable list with no update field stays zero updates and All clear. A usable row's pending update is still reported when a sibling row is rejected.
+- [x] FIXROUND — done — bc81b78 — earlier mount settle; superseded for the banner freeze by 9ed5c36 and for the zero-update reading by the F3 commit.
+
 ## Found, not fixed
-- src/views/Home.vue:188 — banner "Waiting for health checks" string not present on current main (banner is StatusBanner busy/Refreshing…); F1 addressed via updatedAt/stall-free render instead
-- KNOWN-TRAPS.md at /home/vdroners/claude-jobs/plans/ unreadable from sandbox (outside workspace); no trap numbers could be listed
-- src/services/workboardCommands.js:19 — WORKBOARD_VERBS drifts from sidecar/workboard_command.py VERBS (retired fu_queue_*/reorder_queue/approve_deploy still listed, pushdeploy_pause/revoke_overage missing); pre-existing, fails src/__tests__/workboardCommands.spec.js:63. Fix needs the Work-tab retired-verb slice (src/views/Work.vue:34,40,119,782 + src/__tests__/workControls.spec.js) — out of this slice's scope.
+- Home has no "Waiting for health checks" string. The banner is StatusBanner ("All clear" / "Needs attention" / "Critical"). F1 is proved by a settled verdict plus the Ops alerts reason.
+- src/services/workboardCommands.js WORKBOARD_VERBS drifts from sidecar/workboard_command.py VERBS. Pre-existing on this branch (not in the th-payload diff). Fails src/__tests__/workboardCommands.spec.js. Out of scope: Work-tab verb allowlist.
 STATUS: DONE

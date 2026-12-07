@@ -252,7 +252,11 @@ export default {
 			if (apt) parts.push(`${apt} apt`)
 			if (apps) parts.push(`${apps} app${apps > 1 ? 's' : ''}`)
 			if (core) parts.push('core')
-			return { total: apt + apps + core, note: parts.length ? parts.join(' · ') : 'up to date' }
+			let note = parts.length ? parts.join(' · ') : 'up to date'
+			if (this.updates.malformed) {
+				note = parts.length ? `${parts.join(' · ')} · listing incomplete` : 'listing incomplete'
+			}
+			return { total: apt + apps + core, note }
 		},
 		work() {
 			// The whole tile reads through this one object: a board that is absent

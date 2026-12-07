@@ -54,9 +54,10 @@ const mounted = []
  *
  * @param {object} component Vue component
  * @param {object} payloads key -> body the mocked get() resolves
+ * @param {Function} [loadUpdates] replacement for listAppUpdates; default is a clean zero
  * @return {Promise<object>} the mounted root vm
  */
-async function mountWith(component, payloads) {
+async function mountWith(component, payloads, loadUpdates) {
 	get.mockImplementation((path) => {
 		for (const [key, value] of Object.entries(payloads)) {
 			if (path.includes(key)) {
@@ -65,7 +66,12 @@ async function mountWith(component, payloads) {
 		}
 		return Promise.resolve({})
 	})
-	listAppUpdates.mockResolvedValue({ available: true, apps: [], appscount: 0 })
+	if (loadUpdates) {
+		listAppUpdates.mockReset()
+		listAppUpdates.mockImplementation(loadUpdates)
+	} else {
+		listAppUpdates.mockResolvedValue({ available: true, apps: [], appscount: 0 })
+	}
 	const el = document.createElement('div')
 	document.body.appendChild(el)
 	const vm = new Vue({ render: (h) => h(component) }).$mount(el)
@@ -262,6 +268,19 @@ describe('th-payload — Widget mounted with malformed payloads (F1/F2)', () => 
 describe('th-payload — OCS app rows (F3)', () => {
 	beforeEach(() => {
 		axios.get.mockReset()
+		get.mockReset()
+		listAppUpdates.mockReset()
+	})
+
+	afterEach(() => {
+		for (const vm of mounted) {
+			vm.$destroy()
+			if (vm.$el && vm.$el.remove) {
+				vm.$el.remove()
+			}
+		}
+		mounted.length = 0
+		document.body.replaceChildren()
 	})
 
 	/**
@@ -278,13 +297,41 @@ describe('th-payload — OCS app rows (F3)', () => {
 		return mod.listAppUpdates()
 	}
 
+	/**
+	 * Mount Home so its updates fetch calls the real listAppUpdates.
+	 *
+	 * @param {*} ocsData value of data.ocs.data
+	 * @param {object} [payloads] sidecar bodies
+	 * @return {Promise<object>} mounted root
+	 */
+	async function mountHomeWithApps(ocsData, payloads = {}) {
+		axios.get.mockResolvedValue({ data: { ocs: { meta: { statuscode: 200 }, data: ocsData } } })
+		const mod = await vi.importActual('../services/appstoreOcs.js')
+		return mountWith(Home, payloads, () => mod.listAppUpdates())
+	}
+
 	it('rejects data: [{}] instead of reporting zero genuine updates', async () => {
 		const result = await withEnvelope([{}])
 		expect(result.appscount).toBe(0)
-		// A row without an id is unusable: it must not be counted as a genuine
-		// no-update listing either — the caller treats this as unavailable.
-		expect(result.available).toBe(true)
 		expect(result.apps).toEqual([])
+		expect(result.available).toBe(false)
+		expect(result.malformed).toBe(true)
+
+		const notAList = await withEnvelope({})
+		expect(notAList.malformed).toBe(true)
+		expect(notAList.available).toBe(false)
+		expect(notAList.appscount).toBe(0)
+	})
+
+	it('keeps pending updates from usable rows and still marks the listing malformed', async () => {
+		const result = await withEnvelope([
+			{},
+			{ id: 'deck', name: 'Deck', version: '1.2.0', update: '1.3.0' },
+		])
+		expect(result.malformed).toBe(true)
+		expect(result.available).toBe(true)
+		expect(result.appscount).toBe(1)
+		expect(result.apps[0].id).toBe('deck')
 	})
 
 	it('keeps a valid listing with no pending updates as zero updates', async () => {
@@ -292,12 +339,36 @@ describe('th-payload — OCS app rows (F3)', () => {
 			{ id: 'files', name: 'Files', version: '1.0.0' },
 			{ id: 'deck', name: 'Deck', version: '1.2.0', update: '1.3.0' },
 		])
+		expect(result.malformed).toBeFalsy()
 		expect(result.appscount).toBe(1)
 		expect(result.apps[0].id).toBe('deck')
 
 		const noneResult = await withEnvelope([{ id: 'files', name: 'Files', version: '1.0.0' }])
 		expect(noneResult.available).toBe(true)
+		expect(noneResult.malformed).toBeFalsy()
 		expect(noneResult.appscount).toBe(0)
 		expect(noneResult.apps).toEqual([])
+	})
+
+	it('does not treat a malformed listing as All clear, and leaves a failed fetch quiet', () => {
+		const malformed = assess({ updates: { available: false, apps: [], appscount: 0, malformed: true } })
+		expect(malformed.level).not.toBe(OK)
+		expect(malformed.items.some((item) => /incomplete/i.test(item.title))).toBe(true)
+		expect(assess({ updates: { appscount: 0, available: false } }).items).toHaveLength(0)
+	})
+
+	it('does not show All clear for OCS data: [{}]', async () => {
+		const vm = await mountHomeWithApps([{}])
+		expect(bannerText(vm)).toBe('Needs attention')
+		expect(vm.$el.textContent).toContain('listing incomplete')
+		expect(vm.$el.textContent).not.toContain('up to date')
+	})
+
+	it('still shows no updates for a valid app list with nothing pending', async () => {
+		const vm = await mountHomeWithApps([{ id: 'files', name: 'Files', version: '1.0.0' }])
+		expect(bannerText(vm)).toBe('All clear')
+		const text = vm.$el.textContent
+		expect(text).toContain('up to date')
+		expect(text).not.toContain('listing incomplete')
 	})
 })

@@ -318,6 +318,12 @@ export function assess(data) {
 			`loglevel=${loglevel} — nextcloud.log will grow unbounded`, 'system')
 	}
 
+	// available:false alone is "could not check" and stays quiet. malformed means
+	// the envelope parsed but a row was unusable, so zero apps is not All clear.
+	if (data.updates?.malformed) {
+		add(WARN, 'App update check incomplete',
+			data.updates.message || 'the store listing had unusable rows', 'apps')
+	}
 	const appUpdates = data.updates?.available === false ? 0 : (data.updates?.appscount || 0)
 	if (appUpdates) {
 		add(WARN, `${appUpdates} app update${appUpdates > 1 ? 's' : ''} available`,

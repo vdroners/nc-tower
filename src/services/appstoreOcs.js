@@ -44,14 +44,21 @@ function normalise(error) {
 }
 
 /**
+ * @return {Promise<*>} raw OCS data payload, which may not be a list
+ */
+async function readAppRows() {
+	const { data } = await axios.get(generateOcsUrl('/apps/appstore/api/v1/apps'), {
+		headers: OCS_HEADERS,
+	})
+	return data?.ocs?.data
+}
+
+/**
  * @return {Promise<object[]>} installed apps from appstore OCS
  */
 export async function listApps() {
 	try {
-		const { data } = await axios.get(generateOcsUrl('/apps/appstore/api/v1/apps'), {
-			headers: OCS_HEADERS,
-		})
-		const rows = data?.ocs?.data
+		const rows = await readAppRows()
 		return Array.isArray(rows) ? rows : []
 	} catch (error) {
 		throw normalise(error)
@@ -70,15 +77,13 @@ function usableAppRow(app) {
 }
 
 /**
- * Apps that have a non-empty `update` version string from the store.
- * Rows without a usable id are rejected so a malformed listing cannot be
- * read as "zero pending updates".
+ * Map usable store rows to the pending-update shape Home and Apps render.
  *
- * @return {Promise<{available: boolean, apps: object[], appscount: number, message?: string}>}
+ * @param {object[]} apps rows that passed usableAppRow
+ * @return {object[]}
  */
-export async function listAppUpdates() {
-	const apps = (await listApps()).filter(usableAppRow)
-	const pending = apps
+function pendingFrom(apps) {
+	return apps
 		.filter((app) => app.update)
 		.map((app) => ({
 			id: app.id,
@@ -89,6 +94,44 @@ export async function listAppUpdates() {
 			icon: app.preview || app.icon || '',
 			update: app.update,
 		}))
+}
+
+/**
+ * Apps that have a non-empty `update` version string from the store.
+ * A row without a usable id is rejected. If any row is unusable, the result
+ * is malformed: it is not a genuine "zero updates" even when no usable row
+ * has a pending update. A listing whose every row is usable and none of
+ * those rows have an update stays a real zero.
+ *
+ * @return {Promise<{available: boolean, apps: object[], appscount: number, malformed?: boolean, message?: string}>}
+ */
+export async function listAppUpdates() {
+	let rows
+	try {
+		rows = await readAppRows()
+	} catch (error) {
+		throw normalise(error)
+	}
+	if (!Array.isArray(rows)) {
+		return {
+			available: false,
+			apps: [],
+			appscount: 0,
+			malformed: true,
+			message: 'app listing was not a list',
+		}
+	}
+	const usable = rows.filter(usableAppRow)
+	const pending = pendingFrom(usable)
+	if (usable.length !== rows.length) {
+		return {
+			available: usable.length > 0,
+			apps: pending,
+			appscount: pending.length,
+			malformed: true,
+			message: 'app listing has unusable rows',
+		}
+	}
 	return {
 		available: true,
 		apps: pending,
