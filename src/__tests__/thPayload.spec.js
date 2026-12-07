@@ -5,6 +5,7 @@ import Widget from '../views/Widget.vue'
 import { assess, OK, WARN } from '../services/health.js'
 import { listAppUpdates } from '../services/appstoreOcs.js'
 import { get } from '../services/api.js'
+import axios from '@nextcloud/axios'
 
 vi.mock('@nextcloud/axios', () => ({
 	default: {
@@ -81,6 +82,11 @@ async function mountWith(component, payloads) {
 			}
 		}
 	})
+	if (component === Home) {
+		// Settle every section once so the banner is written against the whole
+		// payload set, not whichever card happened to land first.
+		await findNamed(vm, 'Home').refresh()
+	}
 	await Vue.nextTick()
 	return vm
 }
@@ -238,28 +244,25 @@ describe('th-payload — Widget mounted with malformed payloads (F1/F2)', () => 
 
 describe('th-payload — OCS app rows (F3)', () => {
 	beforeEach(() => {
-		vi.resetModules()
+		axios.get.mockReset()
 	})
 
 	/**
-	 * Re-import appstoreOcs with axios serving the given OCS envelope.
+	 * Run listAppUpdates with axios serving the given OCS envelope. Uses
+	 * importActual to bypass the file-level mock of appstoreOcs.js while still
+	 * resolving its '@nextcloud/axios' import to the mocked axios above.
 	 *
 	 * @param {*} ocsData value of data.ocs.data
-	 * @return {Promise<object>} the module
+	 * @return {Promise<object>} listAppUpdates result
 	 */
-	async function moduleWith(ocsData) {
-		vi.doMock('@nextcloud/axios', () => ({
-			default: {
-				get: vi.fn().mockResolvedValue({ data: { ocs: { meta: { statuscode: 200 }, data: ocsData } } }),
-				post: vi.fn(),
-			},
-		}))
-		return import('../services/appstoreOcs.js')
+	async function withEnvelope(ocsData) {
+		axios.get.mockResolvedValue({ data: { ocs: { meta: { statuscode: 200 }, data: ocsData } } })
+		const mod = await vi.importActual('../services/appstoreOcs.js')
+		return mod.listAppUpdates()
 	}
 
 	it('rejects data: [{}] instead of reporting zero genuine updates', async () => {
-		const mod = await moduleWith([{}])
-		const result = await mod.listAppUpdates()
+		const result = await withEnvelope([{}])
 		expect(result.appscount).toBe(0)
 		// A row without an id is unusable: it must not be counted as a genuine
 		// no-update listing either — the caller treats this as unavailable.
@@ -268,16 +271,14 @@ describe('th-payload — OCS app rows (F3)', () => {
 	})
 
 	it('keeps a valid listing with no pending updates as zero updates', async () => {
-		const mod = await moduleWith([
+		const result = await withEnvelope([
 			{ id: 'files', name: 'Files', version: '1.0.0' },
 			{ id: 'deck', name: 'Deck', version: '1.2.0', update: '1.3.0' },
 		])
-		const result = await mod.listAppUpdates()
 		expect(result.appscount).toBe(1)
 		expect(result.apps[0].id).toBe('deck')
 
-		const none = await moduleWith([{ id: 'files', name: 'Files', version: '1.0.0' }])
-		const noneResult = await none.listAppUpdates()
+		const noneResult = await withEnvelope([{ id: 'files', name: 'Files', version: '1.0.0' }])
 		expect(noneResult.available).toBe(true)
 		expect(noneResult.appscount).toBe(0)
 		expect(noneResult.apps).toEqual([])
