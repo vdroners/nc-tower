@@ -72,9 +72,13 @@ class CollectorTest(unittest.TestCase):
              mock.patch.object(collect.percent, "percent_for", wraps=collect.percent.percent_for) as percent_for:
             board = collect.collect_board(self.config(), now=self.now)
         self.assertEqual(board["schema"], 1)
+        # ALF-28 TU-hook (trap 23): routes always attach; reason_groups attaches
+        # because the failed demo item is a real problem row. grades, held_batches,
+        # and cli_cost stay off this fixture (no lanes file, no notify dir, and the
+        # queue state "held" is not hold_ready).
         self.assertEqual(set(board), {"schema", "generated_at", "collector", "claude", "slots",
                                       "queues", "pools", "items", "providers", "needs_sarge", "ledger",
-                                      "freetier", "accounts", "pushdeploy"})
+                                      "freetier", "accounts", "pushdeploy", "routes", "reason_groups"})
         self.assertEqual(board["freetier"]["lanes"], [])
         demo = next(item for item in board["items"] if item["id"] == "demo")
         self.assertEqual(demo["stage"], "failed")
@@ -1105,6 +1109,206 @@ class CollectorTest(unittest.TestCase):
         self.assertEqual(board["freetier"]["lanes"], [])
         self.assertEqual(board["freetier"]["escalations"], [])
         self.assertEqual(board["freetier"]["cooldowns"], [])
+        self.assertNotIn("grades", board)
+
+
+def _pt_when(now, offset_s=60):
+    return datetime.fromtimestamp(now - offset_s, collect.PT).strftime("%Y-%m-%d %H:%M:%S PT")
+
+
+class TuHookTest(unittest.TestCase):
+    """ALF-28 collector hooks. These call collect_board; they do not grep source.
+
+    The fixture harness is reused without subclassing CollectorTest, so the
+    existing collector tests are not collected twice.
+    """
+
+    setUp = CollectorTest.setUp
+    tearDown = CollectorTest.tearDown
+    config = CollectorTest.config
+    fixture = CollectorTest.fixture
+    _freetier_tree = CollectorTest._freetier_tree
+
+    def test_hooks_read_routes_grades_holds_reasons_and_cost(self):
+        self.fixture()
+        claw, _state, _digests = self._freetier_tree()
+        (claw / "lanes.json").write_text(json.dumps({
+            "lanes": [{
+                "lane": "glm53", "model": "example/glm", "provider": "nvidia", "enabled": True,
+            }],
+        }))
+        grade_ts = datetime.fromtimestamp(self.now - 60, collect.PT).strftime("%Y-%m-%d %H:%M:%S")
+        (self.jobs / "freetier-grades.csv").write_text(
+            "ts,job,step,lane,model,provider,family,attempt,outcome,reason\n"
+            "%s,demo,build,glm53,example/glm,nvidia,glm,1,built,\n" % grade_ts
+        )
+        (claw / "queue.json").write_text(json.dumps({"jobs": [{
+            "id": "alf28-merge-1", "state": "hold_ready", "title": "Ready one",
+            "gate_verdict": "pass", "repo": "nc-tower",
+        }]}))
+        launcher = self.jobs / "queue"
+        launcher.mkdir(exist_ok=True)
+        (launcher / "queue.json").write_text(json.dumps({"jobs": [
+            {"id": "alf28-merge-2", "state": "held", "title": "Still held"},
+        ]}))
+        notify = self.jobs / "notify"
+        notify.mkdir()
+        name = "rev-demo-cc"
+        when = _pt_when(self.now)
+        (notify / (name + ".md")).write_text(
+            "# %s finished (cc)\n- When: %s\n- Status: ok\n- CLI cost: $5.28\n"
+            "- Note: sk-SECRETKEY12345678\n" % (name, when)
+        )
+        board = collect.collect_board(self.config(), now=self.now)
+        ids = [row["id"] for row in board["routes"]]
+        self.assertEqual(ids[:3], ["supergrok", "cursor", "claude"])
+        self.assertIn("nvidia", ids)
+        grades = {row["id"]: row for row in board["grades"]}
+        self.assertIn("glm53", grades)
+        self.assertTrue(grades["glm53"]["grade"])
+        self.assertIs(grades["glm53"]["disabled"], False)
+        batches = board["held_batches"]["batches"]
+        held_ids = [job["id"] for batch in batches for job in batch["jobs"]]
+        self.assertIn("alf28-merge-1", held_ids)
+        self.assertNotIn("alf28-merge-2", held_ids)
+        self.assertIn("PT", board["held_batches"]["as_of"])
+        causes = [group["cause"] for group in board["reason_groups"]]
+        self.assertIn("rate_limit", causes)
+        self.assertEqual(board["cli_cost"]["label"], "CLI-reported, not cash")
+        self.assertAlmostEqual(board["cli_cost"]["routes"]["claude"]["today"]["cost"], 5.28)
+        blob = json.dumps(board)
+        self.assertNotIn("SECRETKEY12345678", blob)
+        self.assertNotIn("sk-", blob)
+        claude = next(row for row in board["routes"] if row["id"] == "claude")
+        self.assertIn("5.28", claude["cost_text"])
+        self.assertIn("CLI-reported", claude["cost_text"])
+        from sidecar.workboard import sanitize_workboard
+        again = sanitize_workboard(board)
+        self.assertEqual([row["id"] for row in again["routes"]], ids)
+        self.assertEqual(again["cli_cost"]["label"], "CLI-reported, not cash")
+        self.assertAlmostEqual(again["cli_cost"]["routes"]["claude"]["today"]["cost"], 5.28)
+        self.assertIn("glm53", [row["id"] for row in again["grades"]])
+        self.assertIn("alf28-merge-1", [job["id"] for batch in again["held_batches"]["batches"] for job in batch["jobs"]])
+        self.assertIn("rate_limit", [group["cause"] for group in again["reason_groups"]])
+
+    def test_missing_routes_module_omits_that_key_only(self):
+        self.fixture()
+        notify = self.jobs / "notify"
+        notify.mkdir()
+        name = "rev-demo-cc"
+        (notify / (name + ".md")).write_text(
+            "# %s finished (cc)\n- When: %s\n- Status: ok\n- CLI cost: $1.00\n" % (name, _pt_when(self.now))
+        )
+        with mock.patch.dict(sys.modules, {"tools.workboard.routes": None}), \
+             mock.patch("sys.stderr", new=io.StringIO()) as stderr:
+            board = collect.collect_board(self.config(), now=self.now)
+        self.assertNotIn("routes", board)
+        self.assertEqual(board["schema"], 1)
+        self.assertIn("reason_groups", board)
+        self.assertEqual(board["cli_cost"]["label"], "CLI-reported, not cash")
+        self.assertTrue(any(item["id"] == "demo" for item in board["items"]))
+        self.assertIn("routes skipped", stderr.getvalue())
+        self.assertIn("ImportError", stderr.getvalue())
+
+    def test_routes_error_omits_the_key_and_not_the_message(self):
+        self.fixture()
+        claw, _state, _digests = self._freetier_tree()
+        (claw / "lanes.json").write_text(json.dumps({
+            "lanes": [{"lane": "glm53", "model": "m", "provider": "nvidia", "enabled": True}],
+        }))
+        with mock.patch("tools.workboard.routes.build_routes", side_effect=RuntimeError("boom-secret")), \
+             mock.patch("sys.stderr", new=io.StringIO()) as stderr:
+            board = collect.collect_board(self.config(), now=self.now)
+        text = stderr.getvalue()
+        self.assertIn("routes skipped", text)
+        self.assertIn("RuntimeError", text)
+        self.assertNotIn("boom-secret", text)
+        blob = json.dumps(board)
+        self.assertNotIn("boom-secret", blob)
+        self.assertNotIn("routes", board)
+        self.assertEqual(board["schema"], 1)
+        self.assertIn("grades", board)
+        self.assertIn("reason_groups", board)
+
+    def test_secret_cost_line_is_unknown_not_zero(self):
+        notify = self.jobs / "notify"
+        notify.mkdir()
+        name = "job-cc"
+        (notify / (name + ".md")).write_text(
+            "# %s finished (cc)\n- When: %s\n- Status: ok\n"
+            "- CLI cost: $5.28 token sk-SECRETKEY12345678\n" % (name, _pt_when(self.now))
+        )
+        board = collect.collect_board(self.config(), now=self.now)
+        blob = json.dumps(board)
+        self.assertNotIn("SECRETKEY12345678", blob)
+        self.assertNotIn("sk-", blob)
+        claude = next(row for row in board["routes"] if row["id"] == "claude")
+        self.assertNotIn("0.00", claude["cost_text"])
+        self.assertNotIn("$", claude["cost_text"])
+        rolled = board["cli_cost"]["routes"].get("claude")
+        if rolled is not None:
+            self.assertEqual(rolled["today"]["costed_runs"], 0)
+
+    def test_unread_sources_are_omitted(self):
+        self.fixture()
+        board = collect.collect_board(self.config(), now=self.now)
+        self.assertNotIn("grades", board)
+        self.assertNotIn("cli_cost", board)
+        self.assertNotIn("held_batches", board)
+        free = next(row for row in board["routes"] if row["id"] == "openrouter")
+        self.assertEqual(free["state"], "unknown")
+        self.assertEqual(free["used_text"], "unknown")
+        self.assertEqual(free["limit_text"], "unknown")
+        paid = next(row for row in board["routes"] if row["id"] == "supergrok")
+        self.assertEqual(paid["used_text"], "0")
+        self.assertEqual(paid["limit_text"], "unknown")
+        self.assertNotEqual(paid["limit_text"], "3")
+
+    def test_held_state_is_not_hold_ready(self):
+        queue = self.jobs / "queue"
+        queue.mkdir()
+        (queue / "queue.json").write_text(json.dumps({"jobs": [
+            {"id": "alf28-merge-2", "state": "held", "title": "Not a hold_ready row"},
+        ]}))
+        board = collect.collect_board(self.config(), now=self.now)
+        self.assertNotIn("held_batches", board)
+        held = next(item for item in board["items"] if item["id"] == "alf28-merge-2")
+        self.assertEqual(held["stage"], "held")
+        self.assertNotIn("hold_ready", json.dumps(board["routes"]))
+
+    def test_old_lane_day_is_not_counted_as_today(self):
+        claw, state, _digests = self._freetier_tree()
+        (claw / "lanes.json").write_text(json.dumps({
+            "lanes": [{
+                "lane": "glm53", "provider": "nvidia", "enabled": True, "max_jobs_per_day": 4,
+            }],
+        }))
+        (state / "lane-day.json").write_text(json.dumps({"2020-01-01": {"glm53": 4}}))
+        board = collect.collect_board(self.config(), now=self.now)
+        nvidia = next(row for row in board["routes"] if row["id"] == "nvidia")
+        self.assertEqual(nvidia["used_text"], "unknown")
+        self.assertNotIn("day cap reached", nvidia["reason"])
+
+    def test_cursor_pool_stamp_is_kept(self):
+        queue = self.jobs / "queue"
+        queue.mkdir()
+        (queue / "cursor-pool.json").write_text(json.dumps({
+            "pct": 76.5, "as_of_epoch": self.now - 60,
+        }))
+        board = collect.collect_board(self.config(), now=self.now)
+        cursor = next(row for row in board["routes"] if row["id"] == "cursor")
+        self.assertFalse(cursor["stale"])
+        self.assertNotIn("unknown age", cursor["as_of_text"])
+        self.assertIn("PT", cursor["as_of_text"])
+
+    def test_hook_specs_drop_wrong_types(self):
+        from sidecar.workboard import sanitize_workboard
+        out = sanitize_workboard({
+            "schema": 1, "routes": "nope", "grades": {}, "held_batches": [],
+            "reason_groups": "x", "cli_cost": [],
+        })
+        for key in ("routes", "grades", "held_batches", "reason_groups", "cli_cost"):
+            self.assertNotIn(key, out)
 
 
 if __name__ == "__main__":

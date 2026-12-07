@@ -880,9 +880,55 @@ PUSHDEPLOY_SPEC = ("o", {
     "log_tail": "sl", "last_backup": "ns",
 })
 
+# ALF-28 TU-hook. Additive allowlist so a later GET keeps the blocks collect
+# attaches after sanitize_workboard. Unknown shapes are dropped, not invented.
+_ROUTE_SPEC = ("o", {
+    "id": "s", "label": "s",
+    "kind": ("e", {"paid", "free"}),
+    "state": ("e", {"ok", "warn", "crit", "unknown", "paused"}),
+    "used_text": "ns", "limit_text": "ns", "as_of_text": "ns",
+    "stale": "b", "reason": "ns", "cost_text": "ns", "runs_today": "ni",
+})
+_GRADE_SPEC = ("o", {
+    "id": "s", "model": "ns", "provider": "ns", "grade": "ns",
+    "success_text": "ns", "verdict_text": "ns", "last_error": "ns",
+    "probation": "b", "disabled": "b", "attempts": "ni", "built": "ni",
+    "disabled_reason": "ns",
+})
+_HOLD_JOB_SPEC = ("o", {
+    "id": "s", "state": "ns", "title": "ns", "branch": "ns", "repo": "ns",
+    "gate_verdict": "ns", "gate_by": "ns", "area": "ns", "updated": "ns",
+})
+_HOLD_BATCH_SPEC = ("o", {
+    "id": "s", "label": "ns", "ready": "b", "ready_n": "ni", "total_n": "ni",
+    "progress_text": "ns", "repos": ("l", "ns", 40),
+    "jobs": ("l", _HOLD_JOB_SPEC, 200),
+})
+_REASON_GROUP_SPEC = ("o", {
+    "cause": "s", "label": "ns", "count": "ni",
+    "jobs": ("l", "ns", 200), "oldest_age_text": "ns", "newest_age_text": "ns",
+    "next_step": "ns",
+    # Explicit list cap. "sl" is hardcoded at 50 and is the wrong tool here.
+    "review_paths": ("l", "ns", 40),
+})
+_COST_BUCKET_SPEC = ("o", {"cost": "nn", "runs": "ni", "costed_runs": "ni", "wall_s": "ni"})
+_CLI_COST_SPEC = ("o", {
+    "label": "s", "uncosted_runs": "ni",
+    "routes": ("m", ("o", {"today": _COST_BUCKET_SPEC, "week": _COST_BUCKET_SPEC}), 16),
+})
+
 TOP_LEVEL_BLOCK_SPECS: dict[str, Any] = {
     "accounts": ("l", ACCOUNT_SPEC, 20),
     "pushdeploy": PUSHDEPLOY_SPEC,
+    "routes": ("l", _ROUTE_SPEC, 40),
+    "grades": ("l", _GRADE_SPEC, 200),
+    "held_batches": ("o", {
+        "as_of": "ns",
+        "batches": ("l", _HOLD_BATCH_SPEC, 40),
+        "ungrouped": ("l", _HOLD_JOB_SPEC, 200),
+    }),
+    "reason_groups": ("l", _REASON_GROUP_SPEC, 40),
+    "cli_cost": _CLI_COST_SPEC,
 }
 
 _SIMPLE_SPEC = {
