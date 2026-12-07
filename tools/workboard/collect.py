@@ -18,7 +18,7 @@ import subprocess
 import sys
 import tempfile
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -65,6 +65,20 @@ _FT_MAX_BYTES = 2 * 1024 * 1024
 _FT_QUEUE_MAX_BYTES = 16 * 1024 * 1024
 _FT_DIGEST_TAIL = 64 * 1024
 _FT_FORBIDDEN = frozenset({".secrets", ".openclaw", ".grok"})
+# Notify files are finish notes. Cap the read so a huge file cannot stall collect.
+_NOTIFY_BYTES = 32 * 1024
+_NOTIFY_MAX_FILES = 400
+_NOTIFY_LOOKBACK_S = 8 * DAY_S
+_REASON_CAP = 500
+_HOLD_CAP = 2000
+_DATE_KEY = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_GRADE_OK = frozenset({"", "ok", "built", "pass", "success", "skipped"})
+_FT_REASON_STATES = frozenset({"paid_wait", "needs_alfred", "blocked_input", "needs_rebase"})
+_HOLD_FIELDS = ("id", "state", "title", "branch", "repo", "gate_verdict", "gate_by", "area", "updated")
+# cost_cli route name -> routes.py cli_cost key. The lumped "free" total is not copied.
+_COST_TO_ROUTE = (("rescue", "supergrok"), ("gate", "cursor"), ("claude", "claude"))
+_SNAPSHOT_NAMES = ("grok-snapshot.json", "provider-snapshot.json", "route-snapshot.json")
+_HOLD_MANIFEST_NAMES = ("held-batches.json", "holds-manifest.json", "p4-manifest.json")
 _ONE_LINE_HEADING = re.compile(
     r"^##\s+One-line for Sarge\b(?:\s*\([^)]*\))?\s*:?\s*(.*)$",
     re.IGNORECASE,
@@ -1937,6 +1951,814 @@ def _attach_pipeline(board, config, cache, now):
         board.pop("triage", None)
 
 
+def _omit_on_error(label, fn):
+    """Run one TU hook. A missing module or a later error omits that key only."""
+    try:
+        return fn()
+    except ImportError:
+        print("workboard-collect: %s skipped (ImportError)" % label, file=sys.stderr)
+    except Exception as exc:
+        # Type name only. The exception text can echo a path or a secret.
+        print("workboard-collect: %s skipped (%s)" % (label, type(exc).__name__), file=sys.stderr)
+    return None
+
+
+def _notice_epoch(value):
+    """POSIX seconds from a number, Z/offset ISO, or naive PT wall. None if unreadable.
+
+    Naive strings are America/Los_Angeles. A trailing " PT" label is stripped.
+    Failure is None, never epoch 0. This does not read the clock.
+    """
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, (int, float)):
+        if value != value or value in (float("inf"), float("-inf")):
+            return None
+        return float(value)
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if text.endswith(" PT"):
+        text = text[:-3].strip()
+    if not text:
+        return None
+    if re.fullmatch(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)", text):
+        try:
+            number = float(text)
+        except ValueError:
+            return None
+        if number != number or number in (float("inf"), float("-inf")):
+            return None
+        return number
+    iso = text[:-1] + "+00:00" if text.endswith("Z") else text
+    parsed = None
+    try:
+        parsed = datetime.fromisoformat(iso)
+    except ValueError:
+        parsed = None
+    if parsed is None:
+        for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S"):
+            try:
+                parsed = datetime.strptime(text, fmt)
+                break
+            except ValueError:
+                parsed = None
+    if parsed is None:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=PT)
+    try:
+        return parsed.timestamp()
+    except (OverflowError, OSError, ValueError):
+        return None
+
+
+def _pt_windows(now):
+    """(day_start, week_start) as PT midnights of ``now``. (None, None) if ``now`` is bad."""
+    try:
+        moment = datetime.fromtimestamp(float(now), PT)
+        day = moment.replace(hour=0, minute=0, second=0, microsecond=0)
+        week = day - timedelta(days=day.weekday())
+        return day.timestamp(), week.timestamp()
+    except (OverflowError, OSError, ValueError, TypeError):
+        return None, None
+
+
+def _pt_stamp(now):
+    """``YYYY-MM-DD HH:MM:SS PT`` for the passed epoch, or None when it cannot be shown."""
+    try:
+        return datetime.fromtimestamp(float(now), PT).strftime("%Y-%m-%d %H:%M:%S PT")
+    except (OverflowError, OSError, ValueError, TypeError):
+        return None
+
+
+def _shown(value):
+    """Scrub a display string. A dropped non-empty string stays visible as redacted."""
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if not text:
+        return None
+    cleaned = scrub.scrub_line(text)
+    if cleaned is None:
+        return "redacted"
+    return cleaned
+
+
+def _scrub_hold_value(value):
+    """Scrub one hold field. A dropped string is omitted, not replaced."""
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, float) and (value != value or value in (float("inf"), float("-inf"))):
+        return None
+    if isinstance(value, (int, float)):
+        value = str(value)
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if not text:
+        return None
+    return scrub.scrub_line(text)
+
+
+def _notify_dir(config):
+    path = config.jobs_dir / "notify"
+    if not _freetier_allowed(path):
+        return None
+    try:
+        if path.is_symlink() or not path.is_dir():
+            return None
+    except OSError:
+        return None
+    return path
+
+
+def _notify_files(directory, now):
+    """Newest finish notes within the lookback. None when the directory cannot be listed."""
+    try:
+        entries = list(directory.iterdir())
+    except OSError:
+        return None
+    found = []
+    for entry in entries:
+        name = entry.name
+        if not name.endswith(".md") or ".stale-" in name:
+            continue
+        if not _freetier_allowed(entry):
+            continue
+        try:
+            if entry.is_symlink() or not entry.is_file():
+                continue
+            stamp = entry.stat().st_mtime
+        except OSError:
+            continue
+        # The When line decides the cost window. mtime only bounds the read,
+        # including a file written after the injected clock (tests, skew).
+        if abs(now - stamp) > _NOTIFY_LOOKBACK_S:
+            continue
+        found.append((stamp, entry))
+    found.sort(key=lambda pair: pair[0], reverse=True)
+    return found[:_NOTIFY_MAX_FILES]
+
+
+def _scrubbed_notice(path):
+    """Notice text with each line scrubbed before parse. A dropped line is not $0."""
+    try:
+        with path.open("rb") as handle:
+            data = handle.read(_NOTIFY_BYTES + 1)
+    except OSError:
+        return ""
+    text = data[:_NOTIFY_BYTES].decode("utf-8", errors="replace")
+    kept = []
+    for line in text.splitlines():
+        cleaned = scrub.scrub_line(line)
+        if cleaned is None:
+            continue
+        kept.append(cleaned)
+    return "\n".join(kept)
+
+
+def _route_cost_map(rollup):
+    """Map rescue/gate/claude onto the route-strip cost keys.
+
+    Copy a figure only when that route reported a cost (costed_runs > 0).
+    A wall-only bucket is not shown as $0.00. A reported 0.00 with costed
+    runs is a real zero and is kept. The lumped free total is not assigned
+    to one free provider.
+    """
+    routes = rollup.get("routes") if isinstance(rollup, dict) else None
+    if not isinstance(routes, dict):
+        return None
+    mapped = {}
+    for source, dest in _COST_TO_ROUTE:
+        block = routes.get(source)
+        if not isinstance(block, dict):
+            continue
+        today = block.get("today") if isinstance(block.get("today"), dict) else {}
+        week = block.get("week") if isinstance(block.get("week"), dict) else {}
+        costed = today.get("costed_runs")
+        if isinstance(costed, bool) or not isinstance(costed, int) or costed <= 0:
+            continue
+        entry = {}
+        for label, bucket in (("today", today), ("week", week)):
+            amount = bucket.get("cost")
+            if isinstance(amount, bool) or not isinstance(amount, (int, float)):
+                continue
+            if amount != amount or amount in (float("inf"), float("-inf")):
+                continue
+            entry[label] = amount
+        runs = today.get("runs")
+        if type(runs) is int:
+            entry["runs_today"] = runs
+        if entry:
+            mapped[dest] = entry
+    return mapped or None
+
+
+def _collect_cli_cost(config, now, grade_rows):
+    import tools.workboard.cost_cli as cost_cli
+
+    directory = _notify_dir(config)
+    if directory is None:
+        return None
+    files = _notify_files(directory, now)
+    if files is None:
+        return None
+    records = []
+    for _stamp, path in files:
+        text = _scrubbed_notice(path)
+        if not text:
+            continue
+        record = cost_cli.parse_notify(path.stem, text)
+        if isinstance(record, dict):
+            records.append(record)
+    day_start, week_start = _pt_windows(now)
+    rolled = cost_cli.rollup(records, grade_rows, day_start, week_start, _notice_epoch)
+    return rolled if isinstance(rolled, dict) else None
+
+
+def _route_slots(running):
+    """Measured live locks. A missing key was read and none were alive: used 0, no cap."""
+    running = running if isinstance(running, dict) else {}
+
+    def used(key):
+        value = running.get(key, 0)
+        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            return 0
+        return value
+
+    return {
+        "grok": {"used": used("supergrok")},
+        "cursor": {"used": used("cursor")},
+        "claude": {"used": used("p1") + used("p2")},
+    }
+
+
+def _cursor_pool_input(config, cache):
+    """Raw cursor-pool.json. The pool summary nulls a stale pct and would hide the age."""
+    path = config.jobs_dir / "queue" / "cursor-pool.json"
+    if not _freetier_allowed(path):
+        return None
+    raw = _read_json(path, cache)
+    if not isinstance(raw, dict):
+        return None
+    pool = {}
+    if "pct" in raw:
+        pool["pct"] = raw.get("pct")
+    if "cap_pct" in raw:
+        pool["cap_pct"] = raw.get("cap_pct")
+    if "as_of_epoch" in raw:
+        pool["as_of_epoch"] = raw.get("as_of_epoch")
+    elif "as_of" in raw:
+        pool["as_of_epoch"] = raw.get("as_of")
+    return pool or None
+
+
+def _today_lane_day(lane_day, now):
+    """Today's {lane: count} map. A dated file with no today bucket is {}, not a sum."""
+    if not isinstance(lane_day, dict):
+        return None
+    dated = False
+    for key, value in lane_day.items():
+        if isinstance(key, str) and _DATE_KEY.fullmatch(key) and isinstance(value, dict):
+            dated = True
+            break
+    if not dated:
+        return lane_day
+    try:
+        today = datetime.fromtimestamp(float(now), PT).strftime("%Y-%m-%d")
+    except (OverflowError, OSError, ValueError, TypeError):
+        return {}
+    bucket = lane_day.get(today)
+    return bucket if isinstance(bucket, dict) else {}
+
+
+def _cooldown_seconds(cooldown, now):
+    """Remaining seconds from until-epochs. Expired and non-numeric stamps are skipped."""
+    remaining = {}
+    if not isinstance(cooldown, dict):
+        return remaining
+    for provider, stamp in cooldown.items():
+        if not isinstance(provider, str) or not provider:
+            continue
+        if isinstance(stamp, bool) or not isinstance(stamp, (int, float)):
+            continue
+        if stamp != stamp or stamp in (float("inf"), float("-inf")):
+            continue
+        left = int(stamp - now)
+        if left <= 0:
+            continue
+        remaining[provider] = left
+    return remaining
+
+
+def _or_quota_input(raw, path):
+    if not isinstance(raw, dict):
+        return None
+    out = {}
+    if "remaining" in raw:
+        out["remaining"] = raw.get("remaining")
+    if "limit" in raw:
+        out["limit"] = raw.get("limit")
+    if raw.get("at") is not None:
+        out["at"] = raw.get("at")
+    elif raw.get("read_at") is not None:
+        out["at"] = raw.get("read_at")
+    else:
+        # File mtime is a real stamp. Do not fill a missing stamp with ``now``.
+        stamp = _file_stamp(path)
+        if stamp:
+            out["at"] = stamp
+    return out or None
+
+
+def _claude_paused_text(config, cache):
+    """Hold-file text, or None when the file is missing or empty (not paused).
+
+    Unreadable non-empty text is passed through so the route stays unknown.
+    """
+    path = config.jobs_dir / ".cc-profile1-hold-until"
+    if not _freetier_allowed(path):
+        return None
+    try:
+        if not path.is_file():
+            return None
+    except OSError:
+        return None
+    text = _tail_text(path, cache).strip()
+    if not text:
+        return None
+    return text
+
+
+def _snapshot_input(config, cache):
+    """Percent snapshot when one of the conventional files exists. Otherwise omit."""
+    directory = config.jobs_dir / "queue"
+    for name in _SNAPSHOT_NAMES:
+        path = directory / name
+        if not _freetier_allowed(path):
+            continue
+        try:
+            if path.is_symlink() or not path.is_file():
+                continue
+        except OSError:
+            continue
+        raw = _read_json(path, cache)
+        if not isinstance(raw, dict):
+            continue
+        if not any(key in raw for key in ("supergrok_pct", "cursor_pct", "as_of_epoch", "as_of")):
+            continue
+        snap = {}
+        for key in ("supergrok_pct", "cursor_pct"):
+            if key in raw:
+                snap[key] = raw.get(key)
+        if "as_of_epoch" in raw:
+            snap["as_of_epoch"] = raw.get("as_of_epoch")
+        elif "as_of" in raw:
+            snap["as_of_epoch"] = raw.get("as_of")
+        return snap
+    return None
+
+
+def _collect_routes(config, paths, cache, now, slots, claw_jobs, cli_cost):
+    import tools.workboard.routes as routes_mod
+
+    inp = {"slots": _route_slots(_running_accounts(slots, claw_jobs))}
+    pool = _cursor_pool_input(config, cache)
+    if pool is not None:
+        inp["cursor_pool"] = pool
+    lanes_doc = _load_ft_json(paths["lanes"], cache) if _freetier_allowed(paths["lanes"]) else None
+    if isinstance(lanes_doc, dict):
+        lanes = lanes_doc.get("lanes")
+        providers = lanes_doc.get("providers")
+        if isinstance(lanes, list):
+            inp["lanes"] = lanes
+        if isinstance(providers, dict):
+            inp["providers"] = providers
+    if _freetier_allowed(paths["lane_day"]):
+        day_doc = _load_ft_json(paths["lane_day"], cache)
+        if isinstance(day_doc, dict):
+            bucket = _today_lane_day(day_doc, now)
+            if bucket is not None:
+                inp["lane_day"] = bucket
+    if _freetier_allowed(paths["cooldown"]):
+        cooldown = _load_ft_json(paths["cooldown"], cache)
+        if isinstance(cooldown, dict):
+            inp["cooldowns"] = _cooldown_seconds(cooldown, now)
+    quota_path = paths["or_quota"]
+    if _freetier_allowed(quota_path):
+        quota = _or_quota_input(_load_ft_json(quota_path, cache), quota_path)
+        if quota is not None:
+            inp["or_quota"] = quota
+    paused = _claude_paused_text(config, cache)
+    if paused is not None:
+        inp["claude_paused_until"] = paused
+    snapshot = _snapshot_input(config, cache)
+    if snapshot is not None:
+        inp["snapshot"] = snapshot
+    if cli_cost:
+        inp["cli_cost"] = cli_cost
+    built = routes_mod.build_routes(inp, now)
+    return built if isinstance(built, list) else None
+
+
+def _collect_grades(paths, cache, now):
+    import tools.workboard.grades as grades_mod
+
+    path = paths["lanes"]
+    if not _freetier_allowed(path):
+        return None
+    try:
+        if path.is_symlink() or not path.is_file():
+            return None
+    except OSError:
+        return None
+    doc = _load_ft_json(path, cache)
+    if not isinstance(doc, dict) or not isinstance(doc.get("lanes"), list):
+        return None
+    probation = _load_ft_json(paths["probation"], cache)
+    if not isinstance(probation, dict):
+        probation = {}
+    built = grades_mod.build_grades(_load_grades(paths["grades"], cache), doc["lanes"], probation, now)
+    return built if isinstance(built, list) else None
+
+
+def _reduce_job(row, launcher):
+    """Hold/reason fields only. A scrubbed-away id drops the job."""
+    if not isinstance(row, dict):
+        return None
+    raw_state = row.get("state")
+    if not isinstance(raw_state, str) or not raw_state.strip():
+        raw_state = row.get("status") if isinstance(row.get("status"), str) else ""
+    if launcher and str(raw_state).lower() in ("launched", "started"):
+        raw_state = "STARTED"
+    kept = {}
+    job_id = _job_name(row)
+    if isinstance(job_id, str):
+        cleaned_id = scrub.scrub_line(job_id.strip())
+        if cleaned_id:
+            kept["id"] = cleaned_id
+    cleaned_state = _scrub_hold_value(raw_state)
+    if cleaned_state:
+        kept["state"] = cleaned_state
+    for key in ("title", "branch", "repo", "gate_verdict", "gate_by", "area", "updated", "reason"):
+        if key not in row:
+            continue
+        cleaned = _scrub_hold_value(row.get(key))
+        if cleaned:
+            kept[key] = cleaned
+    if "id" not in kept:
+        return None
+    return kept
+
+
+def _load_reduced_jobs(path, cache, namespace, max_bytes, launcher):
+    """Capped job rows for holds and reasons. None when the file was not read."""
+    path = Path(path)
+    if not _freetier_allowed(path):
+        return None
+    try:
+        if path.is_symlink() or not path.is_file():
+            return None
+    except OSError:
+        return None
+
+    def load(target):
+        try:
+            if target.stat().st_size > max_bytes or not _freetier_allowed(target):
+                return None
+            data = json.loads(target.read_text(encoding="utf-8"))
+        except (OSError, ValueError, UnicodeError):
+            return None
+        if isinstance(data, dict):
+            rows = data.get("jobs", data.get("rows", []))
+        elif isinstance(data, list):
+            rows = data
+        else:
+            return None
+        if not isinstance(rows, list):
+            return None
+        kept = []
+        for row in rows:
+            reduced = _reduce_job(row, launcher)
+            if reduced:
+                kept.append(reduced)
+            if len(kept) >= _HOLD_CAP:
+                break
+        return kept
+
+    value = cache.get(path, load, namespace=namespace)
+    return value if isinstance(value, list) else None
+
+
+def _hold_totals(raw):
+    totals = raw.get("totals") if isinstance(raw, dict) else None
+    if not isinstance(totals, dict):
+        return None
+    out = {}
+    for key, value in totals.items():
+        if not isinstance(key, str):
+            continue
+        cleaned = scrub.scrub_line(key)
+        if not cleaned or cleaned != key:
+            continue
+        if isinstance(value, bool) or type(value) is not int or value < 0:
+            continue
+        out[cleaned] = value
+    return out or None
+
+
+def _scrub_manifest(raw):
+    if not isinstance(raw, dict):
+        return None
+    batches = []
+    for batch in raw.get("batches") or []:
+        if not isinstance(batch, dict):
+            continue
+        bid = batch.get("id")
+        if not isinstance(bid, str) or not bid.strip():
+            continue
+        cleaned_id = scrub.scrub_line(bid.strip())
+        if not cleaned_id:
+            continue
+        jobs = []
+        for row in batch.get("jobs") or []:
+            reduced = _reduce_job(row, launcher=False)
+            if not reduced:
+                continue
+            job = {key: reduced[key] for key in _HOLD_FIELDS if key in reduced}
+            if job.get("id"):
+                jobs.append(job)
+        entry = {"id": cleaned_id, "jobs": jobs}
+        if isinstance(batch.get("ready"), bool):
+            entry["ready"] = batch["ready"]
+        batches.append(entry)
+    out = {"batches": batches}
+    if isinstance(raw.get("updated"), str):
+        updated = scrub.scrub_line(raw["updated"])
+        if updated:
+            out["updated"] = updated
+    totals = _hold_totals(raw)
+    if totals:
+        out["totals"] = totals
+    return out
+
+
+def _load_hold_manifest(config, cache):
+    roots = (config.jobs_dir, config.ops_root / "state", config.jobs_dir / "queue")
+    for root in roots:
+        for name in _HOLD_MANIFEST_NAMES:
+            path = root / name
+            if not _freetier_allowed(path):
+                continue
+            try:
+                if path.is_symlink() or not path.is_file():
+                    continue
+            except OSError:
+                continue
+            raw = _read_json(path, cache, max_bytes=_FT_MAX_BYTES)
+            if isinstance(raw, dict):
+                return _scrub_manifest(raw)
+    return None
+
+
+def _hold_job(row):
+    if not isinstance(row, dict) or row.get("state") != "hold_ready":
+        return None
+    job = {key: row[key] for key in _HOLD_FIELDS if isinstance(row.get(key), str) and row.get(key)}
+    if not job.get("id"):
+        return None
+    return job
+
+
+def _dedupe_jobs(jobs):
+    seen = set()
+    out = []
+    for job in jobs:
+        if not isinstance(job, dict):
+            continue
+        job_id = job.get("id")
+        if not job_id or job_id in seen:
+            continue
+        seen.add(job_id)
+        out.append(job)
+    return out
+
+
+def _collect_holds(config, paths, cache, now):
+    import tools.workboard.holds as holds_mod
+
+    jobs = []
+    read_any = False
+    sources = (
+        (paths["queue"], "hold-ftq", _FT_QUEUE_MAX_BYTES, False),
+        (config.jobs_dir / "queue" / "queue.json", "hold-launcher", _FT_QUEUE_MAX_BYTES, True),
+    )
+    for path, namespace, max_bytes, launcher in sources:
+        rows = _load_reduced_jobs(path, cache, namespace, max_bytes, launcher)
+        if rows is None:
+            continue
+        read_any = True
+        for row in rows:
+            job = _hold_job(row)
+            if job:
+                jobs.append(job)
+    manifest = _load_hold_manifest(config, cache)
+    if manifest is not None:
+        read_any = True
+    if not read_any:
+        return None
+    totals = manifest.get("totals") if isinstance(manifest, dict) else None
+    grouped = holds_mod.group_holds(_dedupe_jobs(jobs), manifest, _pt_stamp(now), totals)
+    if not isinstance(grouped, dict):
+        return None
+    if not grouped.get("batches") and not grouped.get("ungrouped"):
+        return None
+    return grouped
+
+
+def _item_epoch(item):
+    for key in ("started_at", "ended_at"):
+        stamp = _notice_epoch(item.get(key))
+        if stamp is not None:
+            return stamp
+    attempts = item.get("attempts")
+    if isinstance(attempts, list) and attempts and isinstance(attempts[-1], dict):
+        for key in ("ended_at", "started_at"):
+            stamp = _notice_epoch(attempts[-1].get(key))
+            if stamp is not None:
+                return stamp
+    return None
+
+
+def _reason_review_path(directory, item_id, now):
+    """Newest review path for this id. The file is not opened."""
+    if not isinstance(item_id, str) or not re.fullmatch(r"[A-Za-z0-9._:+-]+", item_id):
+        return None
+    prefix = "rev-" + item_id
+    try:
+        paths = list(directory.glob(prefix + "*"))
+    except OSError:
+        return None
+    candidates = []
+    for path in paths:
+        suffix = path.name[len(prefix):]
+        if not suffix.startswith((".", "-", "_")) or not suffix.endswith((".md", "findings.json")):
+            continue
+        try:
+            if path.is_symlink() or not _freetier_allowed(path) or not path.is_file():
+                continue
+            stamp = path.stat().st_mtime
+        except OSError:
+            continue
+        if stamp <= now:
+            candidates.append((stamp, path.suffix == ".md", str(path)))
+    if not candidates:
+        return None
+    _stamp, _md, chosen = max(candidates)
+    if scrub.scrub_line(chosen) is None:
+        return None
+    return chosen
+
+
+def _reason_from_item(config, item, now):
+    if not isinstance(item, dict):
+        return None
+    stage = item.get("stage") if isinstance(item.get("stage"), str) else ""
+    problem = item.get("problem")
+    if stage not in _PROBLEM_STAGES and problem is None:
+        return None
+    job = item.get("id")
+    if not isinstance(job, str) or not job.strip() or scrub.scrub_line(job) is None:
+        return None
+    row = {}
+    if isinstance(item.get("reason"), str) and item.get("reason").strip():
+        row["reason"] = _shown(item["reason"]) or "redacted"
+    if stage:
+        row["status"] = _shown(stage) or "redacted"
+    if isinstance(problem, str) and problem.strip():
+        row["outcome"] = _shown(problem) or "redacted"
+    verdict = item.get("verdict")
+    if isinstance(verdict, str) and verdict.strip() and verdict != "pending":
+        row["gate_verdict"] = _shown(verdict) or "redacted"
+    entry = {"job": job, "row": row}
+    stamp = _item_epoch(item)
+    if stamp is not None:
+        entry["ts_epoch"] = stamp
+    review = _reason_review_path(config.jobs_dir / "reviews", job, now)
+    if review:
+        entry["review_path"] = review
+    return entry
+
+
+def _reason_from_grade(row):
+    if not isinstance(row, dict):
+        return None
+    outcome = row.get("outcome") if isinstance(row.get("outcome"), str) else ""
+    if outcome.strip().lower() in _GRADE_OK:
+        return None
+    shown = {}
+    for key in ("outcome", "reason", "status", "note", "gate_verdict", "step"):
+        if not isinstance(row.get(key), str):
+            continue
+        text = _shown(row.get(key))
+        if text:
+            shown[key] = text
+    if not shown and outcome.strip():
+        shown["outcome"] = "redacted"
+    if not shown:
+        return None
+    job = row.get("job") or row.get("lane") or row.get("id")
+    if not isinstance(job, str) or scrub.scrub_line(job) is None:
+        return None
+    entry = {"job": job.strip(), "row": shown}
+    stamp = _notice_epoch(row.get("ts"))
+    if stamp is not None:
+        entry["ts_epoch"] = stamp
+    return entry
+
+
+def _reason_from_ft(row):
+    if not isinstance(row, dict):
+        return None
+    state = row.get("state") if isinstance(row.get("state"), str) else ""
+    if state.strip().lower() not in _FT_REASON_STATES:
+        return None
+    if not isinstance(row.get("reason"), str) or not row.get("reason").strip():
+        return None
+    job = row.get("id")
+    if not isinstance(job, str) or scrub.scrub_line(job) is None:
+        return None
+    entry = {
+        "job": job,
+        "row": {
+            "status": _shown(state) or "redacted",
+            "reason": _shown(row.get("reason")) or "redacted",
+        },
+    }
+    stamp = _notice_epoch(row.get("updated"))
+    if stamp is not None:
+        entry["ts_epoch"] = stamp
+    return entry
+
+
+def _collect_reasons(config, paths, cache, now, items, grade_rows):
+    import tools.workboard.reasons as reasons_mod
+
+    packed = []
+    for item in items or []:
+        entry = _reason_from_item(config, item, now)
+        if entry:
+            packed.append(entry)
+        if len(packed) >= _REASON_CAP:
+            break
+    if len(packed) < _REASON_CAP:
+        for row in grade_rows or []:
+            entry = _reason_from_grade(row)
+            if entry:
+                packed.append(entry)
+            if len(packed) >= _REASON_CAP:
+                break
+    if len(packed) < _REASON_CAP:
+        rows = _load_reduced_jobs(paths["queue"], cache, "reason-ftq", _FT_QUEUE_MAX_BYTES, False)
+        for row in rows or []:
+            entry = _reason_from_ft(row)
+            if entry:
+                packed.append(entry)
+            if len(packed) >= _REASON_CAP:
+                break
+    grouped = reasons_mod.group(packed, now)
+    return grouped if isinstance(grouped, list) else None
+
+
+def _attach_tu_hooks(board, config, paths, cache, now, slots, claw_jobs, items):
+    """Add route, grade, hold, reason, and CLI-cost blocks.
+
+    Each module is imported inside its own hook. A missing module or a later
+    error omits that key and collect still returns schema 1. Blocks are
+    attached after sanitize_workboard, which drops unknown keys.
+    """
+    grade_rows = _load_grades(paths["grades"], cache)
+    cost = _omit_on_error("cli_cost", lambda: _collect_cli_cost(config, now, grade_rows))
+    if isinstance(cost, dict):
+        board["cli_cost"] = cost
+    mapped = _route_cost_map(cost) if isinstance(cost, dict) else None
+    routes = _omit_on_error("routes", lambda: _collect_routes(
+        config, paths, cache, now, slots, claw_jobs, mapped))
+    if isinstance(routes, list):
+        board["routes"] = routes
+    grades = _omit_on_error("grades", lambda: _collect_grades(paths, cache, now))
+    if isinstance(grades, list):
+        board["grades"] = grades
+    holds = _omit_on_error("holds", lambda: _collect_holds(config, paths, cache, now))
+    if isinstance(holds, dict) and (holds.get("batches") or holds.get("ungrouped")):
+        board["held_batches"] = holds
+    groups = _omit_on_error("reasons", lambda: _collect_reasons(
+        config, paths, cache, now, items, grade_rows))
+    if isinstance(groups, list) and groups:
+        board["reason_groups"] = groups
+
+
 def collect_board(config=None, now=None):
     config = config or Config.from_env()
     now = float(now if now is not None else datetime.now(timezone.utc).timestamp())
@@ -2054,6 +2876,9 @@ def collect_board(config=None, now=None):
             approvals_dir=config.jobs_dir / "approvals")
     except Exception as exc:
         print("workboard-collect: accounts skipped (%s)" % type(exc).__name__, file=sys.stderr)
+    # Same constraint as accounts: sanitize_workboard drops unknown keys, so
+    # these blocks are attached after it. The sidecar allowlist keeps them on GET.
+    _attach_tu_hooks(cleaned, config, ft_paths, cache, now, slots, claw_jobs, items)
     return cleaned
 
 
