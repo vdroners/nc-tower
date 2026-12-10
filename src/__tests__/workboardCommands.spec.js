@@ -41,16 +41,80 @@ vi.mock('@nextcloud/router', () => ({
 const UUID = '11111111-1111-4111-8111-111111111111'
 
 /**
- * @return {string[]} verb names in sidecar/workboard_command.py VERBS
+ * Read one Python double-quoted string. The opener index points at `"`.
+ * @param {string} text
+ * @param {number} open
+ * @return {{value: string, next: number}|null}
+ */
+function readPythonString(text, open) {
+	let value = ''
+	let index = open + 1
+	while (index < text.length) {
+		const ch = text[index]
+		if (ch === '\\') {
+			value += text[index + 1] || ''
+			index += 2
+			continue
+		}
+		if (ch === '"') {
+			return { value, next: index + 1 }
+		}
+		value += ch
+		index += 1
+	}
+	return null
+}
+
+/**
+ * Top-level keys of sidecar/workboard_command.py VERBS, in source order.
+ * Compact one-line entries (`"ack_problem": {...}`) and multi-line entries
+ * both count. Nested keys such as "class" sit deeper than 1 and are skipped.
+ * @return {string[]}
  */
 function allowlistFromPython() {
 	const root = join(dirname(fileURLToPath(import.meta.url)), '../..')
 	const text = readFileSync(join(root, 'sidecar/workboard_command.py'), 'utf8')
-	const start = text.indexOf('VERBS: dict[str, dict[str, Any]] = {')
-	const end = text.indexOf('\n}', start)
-	const block = text.slice(start, end)
-	// Verb keys are the only lines that are exactly four spaces, a name, and `{`.
-	return [...block.matchAll(/^ {4}"([a-z_]+)": \{$/gm)].map((match) => match[1])
+	const marker = 'VERBS: dict[str, dict[str, Any]] = {'
+	const open = text.indexOf(marker)
+	if (open < 0) {
+		throw new Error('VERBS block not found')
+	}
+	const verbs = []
+	let index = open + marker.length - 1
+	let depth = 0
+	while (index < text.length) {
+		const ch = text[index]
+		if (ch === '#') {
+			const newline = text.indexOf('\n', index)
+			index = newline < 0 ? text.length : newline + 1
+			continue
+		}
+		if (ch === '"') {
+			const parsed = readPythonString(text, index)
+			if (!parsed) {
+				break
+			}
+			let look = parsed.next
+			while (look < text.length && /\s/.test(text[look])) {
+				look += 1
+			}
+			if (depth === 1 && text[look] === ':' && /^[a-z_]+$/.test(parsed.value)) {
+				verbs.push(parsed.value)
+			}
+			index = parsed.next
+			continue
+		}
+		if (ch === '{') {
+			depth += 1
+		} else if (ch === '}') {
+			depth -= 1
+			if (depth === 0) {
+				break
+			}
+		}
+		index += 1
+	}
+	return verbs
 }
 
 describe('workboardCommands', () => {
@@ -65,6 +129,10 @@ describe('workboardCommands', () => {
 		for (const name of banned) {
 			expect(WORKBOARD_VERBS).not.toContain(name)
 		}
+		const retired = ['fu_queue_pause', 'fu_queue_resume', 'reorder_queue', 'approve_deploy']
+		for (const name of retired) {
+			expect(WORKBOARD_VERBS).not.toContain(name)
+		}
 		expect(GRADE_SCALE).toEqual(['A', 'B', 'C', 'D', 'F'])
 		expect(BUILDER_OPTIONS.map((row) => row.id)).toEqual(['grok', 'cursor', 'openclaw'])
 	})
@@ -72,9 +140,9 @@ describe('workboardCommands', () => {
 	it('posts a command and returns the id', async () => {
 		axios.post.mockResolvedValue({ data: { ok: true, uuid: UUID, state: 'pending' } })
 		const result = await requestCommand({
-			verb: 'fu_queue_pause',
-			args: { queue: 'fu-queue' },
-			confirmText: 'Pause after FU-4 finishes? Nothing running is stopped.',
+			verb: 'ack_problem',
+			args: { item: 'prob-1' },
+			confirmText: 'ack',
 			idempotencyKey: 'key-1',
 		})
 		expect(result).toEqual({ id: UUID })
@@ -82,10 +150,10 @@ describe('workboardCommands', () => {
 		expect(axios.post).toHaveBeenCalledWith(
 			'/apps/nc_tower/tower/workboard/command',
 			{
-				verb: 'fu_queue_pause',
-				args: { queue: 'fu-queue' },
+				verb: 'ack_problem',
+				args: { item: 'prob-1' },
 				idempotency_key: 'key-1',
-				confirm_text: 'Pause after FU-4 finishes? Nothing running is stopped.',
+				confirm_text: 'ack',
 			},
 		)
 	})

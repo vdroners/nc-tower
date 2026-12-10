@@ -18,15 +18,18 @@ const COMMAND_PATH = '/apps/nc_tower/tower/workboard/command'
 /** Allowlist order matches sidecar/workboard_command.py. */
 export const WORKBOARD_VERBS = Object.freeze([
 	'ack_problem',
-	'fu_queue_pause',
-	'fu_queue_resume',
-	'reorder_queue',
 	'mark_grade',
 	'answer_needs_sarge',
 	'stop_job',
 	'requeue_findings',
 	'move_builder',
-	'approve_deploy',
+	'pushdeploy_pause',
+	'pushdeploy_resume',
+	'pushdeploy_run_now',
+	'pushdeploy_clear_flag',
+	'approve_overage',
+	'revoke_overage',
+	'shorten_overage',
 ])
 
 /**

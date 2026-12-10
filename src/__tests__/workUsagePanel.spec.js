@@ -379,12 +379,14 @@ describe('Work.vue usage placement', () => {
 		document.body.replaceChildren()
 	})
 
-	it('puts the usage panel above the OpenClaw queue lane', async () => {
+	// r2 ruling: the FU queue lane is gone. Usage stays above Next up.
+	it('puts the usage panel above Next up', async () => {
 		const vm = await mountWork(board())
-		const order = [...vm.$el.querySelectorAll('.nc-tower-work-usage, .nc-tower-work-queue-controls')]
+		expect(vm.$el.querySelector('.nc-tower-work-queue-controls')).toBeNull()
+		const order = [...vm.$el.querySelectorAll('.nc-tower-work-usage, .nc-tower-work-next')]
 		expect(order).toHaveLength(2)
 		expect(order[0].classList.contains('nc-tower-work-usage')).toBe(true)
-		expect(order[1].classList.contains('nc-tower-work-queue-controls')).toBe(true)
+		expect(order[1].classList.contains('nc-tower-work-next')).toBe(true)
 		const panel = order[0]
 		expect(panel.querySelector('[data-provider="zai"]')).toBeTruthy()
 		expect(panel.querySelectorAll('button')).toHaveLength(0)

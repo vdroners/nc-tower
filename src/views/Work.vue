@@ -1,6 +1,7 @@
 <template>
 	<div class="nc-tower-work" :class="{ 'nc-tower-work--phone': phone }">
-		<WorkShell :updated-ms="updatedMs" :busy="busy" @refresh="refresh">
+		<WorkShell :updated-ms="updatedMs" :busy="busy" :tabs="detailTabs" @refresh="refresh">
+			<template v-slot="{ view, tab, openTab }">
 			<ul v-if="commandsToCheck.length" aria-label="Accepted commands awaiting status">
 				<li v-for="command in commandsToCheck" :key="command.scopeId" :data-command-id="command.commandId">
 					{{ command.verb.replace(/_/g, ' ') }} ({{ command.itemId }}) · {{ command.text }}
@@ -27,24 +28,8 @@
 
 				<RunningNow :board="runningBoard" />
 
-				<div class="nc-tower-work-queue-controls">
-					<div v-for="queue in queues" :key="'controls-' + queue.id" class="nc-tower-work-queue" :data-queue="queue.id">
-						<template v-if="queueControlState(queue) === 'running'">
-							<span class="nc-tower-work-runner">Runner running</span>
-							<button v-if="queue.paused !== true"
-								type="button"
-								data-verb="fu_queue_pause"
-								:disabled="isPending('fu_queue_pause:' + queue.id)"
-								@click="openPause(queue)">Pause</button>
-						</template>
-						<button v-else
-							type="button"
-							data-verb="fu_queue_resume"
-							:disabled="isPending('fu_queue_resume:' + queue.id)"
-							@click="openResume(queue)">Start runner</button>
-						<p v-for="line in outcomesFor(queue.id, 'queue')" :key="line.scopeId" class="nc-tower-work-outcome">{{ line.text }}</p>
-					</div>
-				</div>
+				<WorkNextUp v-if="view !== 'detail' || tab !== 'queue'" :model="nextModel" @open-queue="openTab('queue')" />
+				<WorkQueueTab v-if="view === 'detail' && tab === 'queue'" :model="queueModel" />
 
 				<StatusBanner v-if="header.stale"
 					level="crit"
@@ -98,33 +83,6 @@
 						</article>
 					</template>
 					<template v-else>
-						<div v-if="section.name === 'queued'" class="nc-tower-work-orders">
-							<div v-for="queue in queuesWithRows" :key="'order-' + queue.id" class="nc-tower-work-order" :data-queue="queue.id">
-								<ol>
-									<li v-for="entry in orderRows(queue)"
-										:key="queue.id + '-' + entry.id"
-										class="nc-tower-work-order__row"
-										:data-id="entry.id"
-										:data-started="rowStarted(entry) ? 'true' : 'false'"
-										:draggable="rowStarted(entry) ? 'false' : 'true'"
-										@dragstart="onDragStart(queue, entry, $event)"
-										@dragover.prevent
-										@drop.prevent="onDrop(queue, entry)">
-										<span>{{ entry.title || entry.id }}</span>
-										<button type="button"
-											:disabled="rowStarted(entry) || waitingIndex(queue, entry.id) <= 0"
-											@click="onStep(queue, entry.id, -1)">Up</button>
-										<button type="button"
-											:disabled="rowStarted(entry) || waitingIndex(queue, entry.id) < 0 || waitingIndex(queue, entry.id) >= draftIds(queue).length - 1"
-											@click="onStep(queue, entry.id, 1)">Down</button>
-									</li>
-								</ol>
-								<button type="button"
-									data-verb="reorder_queue"
-									:disabled="isPending('reorder:' + queue.id)"
-									@click="openReorder(queue)">Save order</button>
-							</div>
-						</div>
 						<div class="nc-tower-work-list">
 							<article v-for="row in rowsFor(section.name)" :key="row.id" class="nc-tower-work-card">
 								<div class="nc-tower-work-card__head">
@@ -216,6 +174,7 @@
 				@cancel="closeDialog"
 				@confirm="submitDialog"
 				@field="onDialogField" />
+			</template>
 		</WorkShell>
 	</div>
 </template>
@@ -235,6 +194,8 @@ import NeedsYou from '../components/work/NeedsYou.vue'
 import RunningNow from '../components/work/RunningNow.vue'
 import WorkShell from '../components/work/WorkShell.vue'
 import WorkHeader from '../components/work/WorkHeader.vue'
+import WorkNextUp from '../components/work/WorkNextUp.vue'
+import WorkQueueTab from '../components/work/WorkQueueTab.vue'
 import WorkStatusBar from '../components/work/WorkStatusBar.vue'
 import AccountTiles from '../components/work/AccountTiles.vue'
 import WorkUsagePanel from '../components/WorkUsagePanel.vue'
@@ -249,20 +210,11 @@ import {
 	builderIdOf,
 	canStopStage,
 	commandStatus,
-	deployPhrase,
-	deployVersion,
 	formatOutcome,
-	moveWaitingId,
 	newIdempotencyKey,
-	orderLines,
-	pauseMessage,
 	pollCommand,
-	queueControlState,
 	requestCommand,
-	resumeMessage,
 	rowSecurity,
-	rowStarted,
-	stepWaitingId,
 	targetUsageText,
 } from '../services/workboardCommands.js'
 import {
@@ -273,6 +225,7 @@ import {
 	headerInfo,
 	toRow,
 } from '../services/workboard.js'
+import { nextUp, queueTab, withoutRetiredFuChips } from '../services/workNext.js'
 
 const FILTER_KEY = 'nc-tower-work-filters-v1'
 const DEFAULT_REPO = 'nc-tower'
@@ -339,6 +292,8 @@ export default {
 		FreeRouteStrip,
 		NeedsYou,
 		WorkHeader,
+		WorkNextUp,
+		WorkQueueTab,
 		WorkStatusBar,
 		WorkShell,
 		AccountTiles,
@@ -358,9 +313,6 @@ export default {
 			dialog: null,
 			outcomes: {},
 			pending: {},
-			orderDrafts: {},
-			dragId: '',
-			dragQueue: '',
 		}
 	},
 	computed: {
@@ -374,7 +326,25 @@ export default {
 				&& (line.state !== 'requested' || !this.pending[line.scopeId]))
 		},
 		header() {
-			return headerInfo(this.board, Date.now())
+			const info = headerInfo(this.board, Date.now())
+			if (!info || !Array.isArray(info.queueChips)) {
+				return info
+			}
+			// r2 ruling: the Work page does not promote the retired FU queue.
+			return {
+				...info,
+				queueChips: withoutRetiredFuChips(info.queueChips),
+			}
+		},
+		/** Detail tabs owned by WorkShell. This slice registers Queue. */
+		detailTabs() {
+			return [{ id: 'queue', label: 'Queue' }]
+		},
+		nextModel() {
+			return nextUp(this.sourceBoard)
+		},
+		queueModel() {
+			return queueTab(this.sourceBoard)
 		},
 		freePanel() {
 			return buildFreePanel(this.sourceBoard, this.header, Date.now())
@@ -436,16 +406,6 @@ export default {
 		},
 		queuedMore() {
 			return this.filtered('queued').length > 5 && !this.showAllQueued
-		},
-		queues() {
-			const board = this.sourceBoard
-			if (!board || !Array.isArray(board.queues)) {
-				return []
-			}
-			return board.queues.filter((queue) => queue && typeof queue.id === 'string' && queue.id)
-		},
-		queuesWithRows() {
-			return this.queues.filter((queue) => Array.isArray(queue.rows))
 		},
 		sectionList() {
 			return [
@@ -728,8 +688,6 @@ export default {
 			const hash = check && typeof check.commit === 'string' ? check.commit : ''
 			return commitUrl(hash, this.repoFor(row))
 		},
-		queueControlState,
-		rowStarted,
 		/**
 		 * @param {string} scopeId
 		 * @return {boolean}
@@ -790,9 +748,6 @@ export default {
 			if (stage === 'queued' || stage === 'held') {
 				actions.push({ verb: 'move_builder', label: 'Move builder', scopeId: `move:${row.id}` })
 			}
-			if (deployVersion(item)) {
-				actions.push({ verb: 'approve_deploy', label: 'Approve deploy', scopeId: `deploy:${row.id}` })
-			}
 			return actions
 		},
 		/**
@@ -802,63 +757,6 @@ export default {
 		showUndo(id) {
 			const line = this.outcomes[`ack:${id}`]
 			return Boolean(line && (line.state === 'requested' || line.state === 'done'))
-		},
-		/**
-		 * @param {object} queue
-		 * @return {Array<string>}
-		 */
-		baselineIds(queue) {
-			if (!queue || !Array.isArray(queue.rows)) {
-				return []
-			}
-			return queue.rows.filter((row) => row && row.id && !rowStarted(row)).map((row) => row.id)
-		},
-		/**
-		 * Draft order for this queue only. A refresh that changes the waiting
-		 * set drops the draft instead of applying it to a different row set.
-		 *
-		 * @param {object} queue
-		 * @return {Array<string>}
-		 */
-		draftIds(queue) {
-			const base = this.baselineIds(queue)
-			const draft = this.orderDrafts[queue.id]
-			if (!Array.isArray(draft)) {
-				return base
-			}
-			if (draft.length !== base.length || draft.some((id) => !base.includes(id))) {
-				return base
-			}
-			return draft
-		},
-		/**
-		 * @param {object} queue
-		 * @param {string} id
-		 * @return {number}
-		 */
-		waitingIndex(queue, id) {
-			return this.draftIds(queue).indexOf(id)
-		},
-		/**
-		 * @param {object} queue
-		 * @return {Array<object>}
-		 */
-		orderRows(queue) {
-			const rows = Array.isArray(queue.rows) ? queue.rows.filter((row) => row && row.id) : []
-			const started = rows.filter((row) => rowStarted(row))
-			const byId = {}
-			for (const row of rows) {
-				if (!rowStarted(row)) {
-					byId[row.id] = row
-				}
-			}
-			const waiting = []
-			for (const id of this.draftIds(queue)) {
-				if (byId[id]) {
-					waiting.push(byId[id])
-				}
-			}
-			return started.concat(waiting)
 		},
 		/**
 		 * @param {object} action
@@ -895,62 +793,6 @@ export default {
 				note: 'undo',
 				confirmText: 'undo',
 				idempotencyKey: newIdempotencyKey(),
-			})
-		},
-		/**
-		 * @param {object} queue
-		 */
-		openPause(queue) {
-			const message = pauseMessage(queue)
-			this.openDialog({
-				kind: 'pause',
-				verb: 'fu_queue_pause',
-				scopeId: `fu_queue_pause:${queue.id}`,
-				itemId: queue.id,
-				title: 'Pause FU queue',
-				message,
-				confirmLabel: 'Pause',
-				bucket: 'queue',
-			})
-		},
-		/**
-		 * @param {object} queue
-		 */
-		openResume(queue) {
-			const message = resumeMessage(queue)
-			this.openDialog({
-				kind: 'resume',
-				verb: 'fu_queue_resume',
-				scopeId: `fu_queue_resume:${queue.id}`,
-				itemId: queue.id,
-				title: 'Start runner',
-				message,
-				confirmLabel: 'Start runner',
-				bucket: 'queue',
-			})
-		},
-		/**
-		 * @param {object} queue
-		 */
-		openReorder(queue) {
-			if (this.isPending(`reorder:${queue.id}`)) {
-				return
-			}
-			const oldIds = this.baselineIds(queue)
-			const newIds = this.draftIds(queue).slice()
-			this.openDialog({
-				kind: 'reorder',
-				verb: 'reorder_queue',
-				scopeId: `reorder:${queue.id}`,
-				itemId: queue.id,
-				title: 'Save order',
-				message: 'Save this order?',
-				confirmLabel: 'Save order',
-				lines: orderLines(oldIds, newIds),
-				oldText: oldIds.join(', '),
-				newText: newIds.join(', '),
-				order: newIds,
-				bucket: 'queue',
 			})
 		},
 		/**
@@ -1069,23 +911,6 @@ export default {
 					usageText: targetUsageText(this.sourceBoard, builderId),
 					bucket: 'item',
 				})
-				return
-			}
-			if (verb === 'approve_deploy') {
-				const version = deployVersion(item)
-				this.openDialog({
-					kind: 'deploy',
-					verb,
-					scopeId: `deploy:${row.id}`,
-					itemId: row.id,
-					title: 'Approve deploy',
-					message: row.title,
-					confirmLabel: 'Approve deploy',
-					version,
-					phrase: deployPhrase(version),
-					typed: '',
-					bucket: 'item',
-				})
 			}
 		},
 		/**
@@ -1142,47 +967,6 @@ export default {
 			}
 		},
 		/**
-		 * @param {object} queue
-		 * @param {string} id
-		 * @param {number} delta
-		 */
-		onStep(queue, id, delta) {
-			const row = (queue.rows || []).find((item) => item && item.id === id)
-			if (!row || rowStarted(row)) {
-				return
-			}
-			this.$set(this.orderDrafts, queue.id, stepWaitingId(this.draftIds(queue), id, delta))
-		},
-		/**
-		 * @param {object} queue
-		 * @param {object} row
-		 * @param {Event} event
-		 */
-		onDragStart(queue, row, event) {
-			if (rowStarted(row)) {
-				if (event) {
-					event.preventDefault()
-				}
-				return
-			}
-			this.dragId = row.id
-			this.dragQueue = queue.id
-		},
-		/**
-		 * @param {object} queue
-		 * @param {object} row
-		 */
-		onDrop(queue, row) {
-			const fromId = this.dragId
-			const fromQueue = this.dragQueue
-			this.dragId = ''
-			this.dragQueue = ''
-			if (!fromId || fromQueue !== queue.id || rowStarted(row)) {
-				return
-			}
-			this.$set(this.orderDrafts, queue.id, moveWaitingId(this.draftIds(queue), fromId, row.id))
-		},
-		/**
 		 * @param {object} dialog
 		 * @return {object}
 		 */
@@ -1196,20 +980,11 @@ export default {
 			if (dialog.verb === 'move_builder') {
 				return { row: dialog.itemId, builder: dialog.builderId }
 			}
-			if (dialog.verb === 'approve_deploy') {
-				return { item: dialog.itemId, version: dialog.version }
-			}
 			if (dialog.verb === 'answer_needs_sarge') {
 				return { id: dialog.itemId }
 			}
-			if (dialog.verb === 'reorder_queue') {
-				return { queue: dialog.itemId, order: dialog.order.slice() }
-			}
 			if (dialog.verb === 'stop_job') {
 				return { item: dialog.itemId }
-			}
-			if (dialog.verb === 'fu_queue_pause' || dialog.verb === 'fu_queue_resume') {
-				return { queue: dialog.itemId }
 			}
 			return {}
 		},
@@ -1308,8 +1083,6 @@ export default {
 				confirmText = dialog.answer
 			} else if (verb === 'mark_grade' && typeof dialog.note === 'string' && dialog.note.trim()) {
 				note = dialog.note.trim()
-			} else if (verb === 'approve_deploy') {
-				confirmText = dialog.typed
 			}
 			try {
 				const sent = await requestCommand({
