@@ -197,4 +197,46 @@ describe('Tools view probe counting', () => {
 		expect(vm.$el.textContent).toContain('up · HTTP 200')
 		expect(vm.$el.textContent).not.toContain('probe unavailable')
 	})
+
+	it('does not show 0 reachable / 0 down chips when the probe fetch failed', async () => {
+		const tools = { groups: [{ title: 'Orchestration', tools: [{ title: 'Webmin', url: 'http://host/webmin/' }] }] }
+		const vm = await mountTools({ tools, services: new Error('probe endpoint down') })
+		const chips = [...vm.$el.querySelectorAll('.nc-tower-chip')].map((chip) => chip.textContent)
+		expect(chips.join('|')).not.toMatch(/0 reachable/)
+		expect(chips.join('|')).not.toMatch(/0 down/)
+		expect(chips.join('|')).toContain('probes unavailable')
+	})
+
+	it('labels stale counts as last known when a later probe fetch fails', async () => {
+		const tools = { groups: [{ title: 'Orchestration', tools: [{ title: 'Webmin', url: 'http://host/webmin/' }] }] }
+		const vm = await mountTools({ tools, services: { services: [reachableProbe('webmin')] } })
+		get.mockImplementation(async (url) => {
+			if (url.includes('/tower/tools')) {
+				return tools
+			}
+			throw new Error('probe endpoint down')
+		})
+		await vm.load()
+		await Vue.nextTick()
+		const text = vm.$el.querySelector('.nc-tower-chips').textContent
+		expect(text).toContain('probes unavailable')
+		expect(text).toContain('last known')
+	})
+
+	it('shows no up/down chips when the tools list itself failed to load', async () => {
+		get.mockImplementation(async (url) => {
+			if (url.includes('/tower/tools')) {
+				throw new Error('tools endpoint down')
+			}
+			return { services: [] }
+		})
+		const vm = mount((h) => h(Tools))
+		mounted.push(vm)
+		await vi.waitFor(() => {
+			if (!vm.$el.textContent.includes('tools endpoint down')) {
+				throw new Error('still loading')
+			}
+		})
+		expect(vm.$el.querySelector('.nc-tower-chips')).toBeNull()
+	})
 })
