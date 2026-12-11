@@ -1,0 +1,14 @@
+# Template - no placeholders; install it next to the rendered
+# workboard-audit-ingest.service in ~/.config/workboard/systemd/ (see ../README.md).
+# Not enabled by this repo.
+[Unit]
+Description=Ingest the workboard sidecar audit mirror every minute
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=60s
+AccuracySec=10s
+Unit=workboard-audit-ingest.service
+
+[Install]
+WantedBy=timers.target

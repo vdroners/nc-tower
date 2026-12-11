@@ -1,0 +1,7 @@
+{
+  "steps": {
+    "tests": {
+      "cmd": "cd {wt}/sidecar && TMPDIR=/media/4TB/tmp PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider"
+    }
+  }
+}

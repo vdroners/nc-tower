@@ -1,0 +1,7 @@
+{
+  "steps": {
+    "tests": {
+      "cmd": "cd {wt} && TMPDIR=/media/4TB/tmp python3 -B -m unittest discover -s sidecar -p 'test_*.py'"
+    }
+  }
+}

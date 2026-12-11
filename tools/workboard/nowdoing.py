@@ -2,18 +2,19 @@ r"""
 Work board collector: "now doing" templates (plan §3.5).
 
 PURE module: it receives already-parsed log events and never opens a file.
-Every returned string is built from a small fixed template, never copied raw
-log text, and every string is scrubbed + capped before it leaves the module.
+Prefer fixed templates for recognized events. Scrub and cap labels and
+fallback log lines before returning them.
 
 Templates:
   Claude/Cursor stream-json tool_use  -> "Reading|Editing|Searching|Running ..."
   Grok JSONL tool_call.title          -> "Editing <path>|Searching code|Running ..."
   Grok "===== grokjob ... =====" marker -> "Run N started" | "Max turns reached"
   OpenClaw known markers             -> "Waiting on rate limit (X/Y s)" | ...
-  otherwise                           -> checklist label or "Working (no detail)"
+  otherwise                           -> checklist label, last scrubbed log line, or known activity
 """
 
 import os
+import re
 from typing import Optional
 
 from scrub import scrub_line
@@ -122,8 +123,6 @@ def from_grok_marker(line) -> Optional[str]:
         return None
     if "grokjob" not in line.lower():
         return None
-    import re
-
     m = re.search(r"\brun\s+(\d+)\b", line, re.IGNORECASE)
     if m:
         return "Run %s started" % m.group(1)
@@ -137,8 +136,6 @@ def from_openclaw(line) -> Optional[str]:
     line = _clean(line)
     if not line:
         return None
-    import re
-
     m = re.search(
         r"RATE-LIMITED attempt \d+.*?waited (\d+) of (\d+) s", line, re.IGNORECASE
     )
@@ -153,19 +150,38 @@ def from_openclaw(line) -> Optional[str]:
     return None
 
 
-def now_doing(candidates, checklist_label=None) -> str:
+def now_doing(candidates, checklist_label=None, log_tail=None, activity=None) -> str:
     """Pick the board label for what a builder is doing right now.
 
-    First candidate that scrubs to something usable wins; then the checklist
-    label; then "Working (no detail)". The result is always scrubbed and capped
-    at MAX_CHARS characters.
+    Prefer parsed log events, then the checklist, the last safe log line
+    and recorded activity. Scrub and cap the returned label.
     """
     for candidate in (candidates or []):
         label = _finish(candidate)
         if label:
             return label
-    label = _finish(checklist_label)
-    return label or NO_DETAIL
+    return _finish(checklist_label) or _last_log_line(log_tail) or _finish(activity) or NO_DETAIL
+
+
+def _last_log_line(text) -> Optional[str]:
+    if not isinstance(text, str):
+        return None
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    if not lines:
+        return None
+    last = lines[-1]
+    start = len(lines) - 1
+    while start > 0:
+        start -= 1
+        if not re.fullmatch(r"[A-Za-z0-9+/=_-]+(?:\s+[A-Za-z0-9+/=_-]+)*", lines[start]):
+            break
+    context = "\n".join(lines[start:])
+    safe_line = scrub_line(last, cap=len(last) + 1)
+    safe_context = scrub_line(context, cap=len(context) + 1)
+    # A wrapped credential can start on an earlier line and continue onto this one.
+    if safe_line and safe_context and safe_context.endswith(safe_line):
+        return _finish(safe_line)
+    return None
 
 
 def _finish(text) -> Optional[str]:

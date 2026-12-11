@@ -145,4 +145,12 @@ describe('Ops project group header', () => {
 		await Vue.nextTick()
 		expect(body.style.display).not.toBe('none')
 	})
+
+	it('renders the Stacks summary as pinned compose files', async () => {
+		const vm = await mount()
+		const section = vm.$el.querySelector('#ops\\.stacks')
+		expect(section).toBeTruthy()
+		expect(section.textContent).toContain('1 compose file(s) pinned')
+		expect(section.textContent).not.toContain('pinned dirs')
+	})
 })

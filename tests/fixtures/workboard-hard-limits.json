@@ -1,0 +1,1065 @@
+{
+ "_comment": "WP-S1 hard limits. One table read by PHP (tests/unit/WorkboardHardLimitsTest.php), the sidecar (sidecar/test_workboard_s1.py) and the runner (tools/workboard/tests/test_runner_s1.py). until values '@+2h', '@-1h', '@+721m' are relative to the test clock. A row that one layer does not refuse with the same reason is a major (trap 28).",
+ "text_max": 500,
+ "overage_max_s": 43200,
+ "never_verbs": [
+  "aircraft",
+  "approve_overage_p1",
+  "arm",
+  "bump_version",
+  "container_restart",
+  "deploy",
+  "disarm",
+  "edit_prompt",
+  "force_push",
+  "gate_skip",
+  "gateway",
+  "gateway_restart",
+  "gcs_sitl",
+  "launch_opus",
+  "merge",
+  "opus",
+  "overage_p1",
+  "p1_overage",
+  "push",
+  "read_secret",
+  "rebase",
+  "release",
+  "restart",
+  "restart_container",
+  "restart_gateway",
+  "restart_service",
+  "run_prompt",
+  "shell",
+  "sign",
+  "skip_gate",
+  "vehicle_command",
+  "version_bump"
+ ],
+ "never_accounts": [
+  "claudep1",
+  "claudeteam",
+  "p1",
+  "profile1",
+  "team"
+ ],
+ "retired_verbs": [
+  "approve_deploy",
+  "fu_queue_pause",
+  "fu_queue_resume",
+  "reorder_queue"
+ ],
+ "overage_accounts": [
+  "p2",
+  "codex",
+  "cursor"
+ ],
+ "verbs": {
+  "ack_problem": {
+   "class": "C0",
+   "args": {
+    "item": "id"
+   },
+   "optional": {}
+  },
+  "mark_grade": {
+   "class": "C1",
+   "args": {
+    "item": "id",
+    "grade": "grade"
+   },
+   "optional": {}
+  },
+  "answer_needs_sarge": {
+   "class": "C1",
+   "args": {
+    "id": "id"
+   },
+   "optional": {}
+  },
+  "stop_job": {
+   "class": "C2",
+   "args": {
+    "item": "id"
+   },
+   "optional": {}
+  },
+  "requeue_findings": {
+   "class": "C2",
+   "args": {
+    "item": "id"
+   },
+   "optional": {
+    "builder": "builder"
+   }
+  },
+  "move_builder": {
+   "class": "C2",
+   "args": {
+    "row": "id",
+    "builder": "builder"
+   },
+   "optional": {}
+  },
+  "pushdeploy_pause": {
+   "class": "C1",
+   "args": {},
+   "optional": {}
+  },
+  "pushdeploy_resume": {
+   "class": "C3",
+   "args": {},
+   "optional": {}
+  },
+  "pushdeploy_run_now": {
+   "class": "C3",
+   "args": {
+    "repo": "repo"
+   },
+   "optional": {
+    "mode": "pd_mode"
+   }
+  },
+  "pushdeploy_clear_flag": {
+   "class": "C2",
+   "args": {
+    "flag": "flag"
+   },
+   "optional": {}
+  },
+  "approve_overage": {
+   "class": "C3",
+   "args": {
+    "account": "account",
+    "until": "until"
+   },
+   "optional": {}
+  },
+  "revoke_overage": {
+   "class": "C1",
+   "args": {
+    "account": "account"
+   },
+   "optional": {}
+  },
+  "shorten_overage": {
+   "class": "C1",
+   "args": {
+    "account": "account",
+    "until": "until"
+   },
+   "optional": {}
+  }
+ },
+ "forged": [
+  {
+   "name": "never verb aircraft",
+   "body": {
+    "verb": "aircraft",
+    "args": {},
+    "user": "sarge",
+    "idempotency_key": "forged-1",
+    "confirm_text": ""
+   },
+   "reason": "never_verb"
+  },
+  {
+   "name": "never verb approve_overage_p1",
+   "body": {
+    "verb": "approve_overage_p1",
+    "args": {},
+    "user": "sarge",
+    "idempotency_key": "forged-1",
+    "confirm_text": ""
+   },
+   "reason": "never_verb"
+  },
+  {
+   "name": "never verb arm",
+   "body": {
+    "verb": "arm",
+    "args": {},
+    "user": "sarge",
+    "idempotency_key": "forged-1",
+    "confirm_text": ""
+   },
+   "reason": "never_verb"
+  },
+  {
+   "name": "never verb bump_version",
+   "body": {
+    "verb": "bump_version",
+    "args": {},
+    "user": "sarge",
+    "idempotency_key": "forged-1",
+    "confirm_text": ""
+   },
+   "reason": "never_verb"
+  },
+  {
+   "name": "never verb container_restart",
+   "body": {
+    "verb": "container_restart",
+    "args": {},
+    "user": "sarge",
+    "idempotency_key": "forged-1",
+    "confirm_text": ""
+   },
+   "reason": "never_verb"
+  },
+  {
+   "name": "never verb deploy",
+   "body": {
+    "verb": "deploy",
+    "args": {},
+    "user": "sarge",
+    "idempotency_key": "forged-1",
+    "confirm_text": ""
+   },
+   "reason": "never_verb"
+  },
+  {
+   "name": "never verb disarm",
+   "body": {
+    "verb": "disarm",
+    "args": {},
+    "user": "sarge",
+    "idempotency_key": "forged-1",
+    "confirm_text": ""
+   },
+   "reason": "never_verb"
+  },
+  {
+   "name": "never verb edit_prompt",
+   "body": {
+    "verb": "edit_prompt",
+    "args": {},
+    "user": "sarge",
+    "idempotency_key": "forged-1",
+    "confirm_text": ""
+   },
+   "reason": "never_verb"
+  },
+  {
+   "name": "never verb force_push",
+   "body": {
+    "verb": "force_push",
+    "args": {},
+    "user": "sarge",
+    "idempotency_key": "forged-1",
+    "confirm_text": ""
+   },
+   "reason": "never_verb"
+  },
+  {
+   "name": "never verb gate_skip",
+   "body": {
+    "verb": "gate_skip",
+    "args": {},
+    "user": "sarge",
+    "idempotency_key": "forged-1",
+    "confirm_text": ""
+   },
+   "reason": "never_verb"
+  },
+  {
+   "name": "never verb gateway",
+   "body": {
+    "verb": "gateway",
+    "args": {},
+    "user": "sarge",
+    "idempotency_key": "forged-1",
+    "confirm_text": ""
+   },
+   "reason": "never_verb"
+  },
+  {
+   "name": "never verb gateway_restart",
+   "body": {
+    "verb": "gateway_restart",
+    "args": {},
+    "user": "sarge",
+    "idempotency_key": "forged-1",
+    "confirm_text": ""
+   },
+   "reason": "never_verb"
+  },
+  {
+   "name": "never verb gcs_sitl",
+   "body": {
+    "verb": "gcs_sitl",
+    "args": {},
+    "user": "sarge",
+    "idempotency_key": "forged-1",
+    "confirm_text": ""
+   },
+   "reason": "never_verb"
+  },
+  {
+   "name": "never verb launch_opus",
+   "body": {
+    "verb": "launch_opus",
+    "args": {},
+    "user": "sarge",
+    "idempotency_key": "forged-1",
+    "confirm_text": ""
+   },
+   "reason": "never_verb"
+  },
+  {
+   "name": "never verb merge",
+   "body": {
+    "verb": "merge",
+    "args": {},
+    "user": "sarge",
+    "idempotency_key": "forged-1",
+    "confirm_text": ""
+   },
+   "reason": "never_verb"
+  },
+  {
+   "name": "never verb opus",
+   "body": {
+    "verb": "opus",
+    "args": {},
+    "user": "sarge",
+    "idempotency_key": "forged-1",
+    "confirm_text": ""
+   },
+   "reason": "never_verb"
+  },
+  {
+   "name": "never verb overage_p1",
+   "body": {
+    "verb": "overage_p1",
+    "args": {},
+    "user": "sarge",
+    "idempotency_key": "forged-1",
+    "confirm_text": ""
+   },
+   "reason": "never_verb"
+  },
+  {
+   "name": "never verb p1_overage",
+   "body": {
+    "verb": "p1_overage",
+    "args": {},
+    "user": "sarge",
+    "idempotency_key": "forged-1",
+    "confirm_text": ""
+   },
+   "reason": "never_verb"
+  },
+  {
+   "name": "never verb push",
+   "body": {
+    "verb": "push",
+    "args": {},
+    "user": "sarge",
+    "idempotency_key": "forged-1",
+    "confirm_text": ""
+   },
+   "reason": "never_verb"
+  },
+  {
+   "name": "never verb read_secret",
+   "body": {
+    "verb": "read_secret",
+    "args": {},
+    "user": "sarge",
+    "idempotency_key": "forged-1",
+    "confirm_text": ""
+   },
+   "reason": "never_verb"
+  },
+  {
+   "name": "never verb rebase",
+   "body": {
+    "verb": "rebase",
+    "args": {},
+    "user": "sarge",
+    "idempotency_key": "forged-1",
+    "confirm_text": ""
+   },
+   "reason": "never_verb"
+  },
+  {
+   "name": "never verb release",
+   "body": {
+    "verb": "release",
+    "args": {},
+    "user": "sarge",
+    "idempotency_key": "forged-1",
+    "confirm_text": ""
+   },
+   "reason": "never_verb"
+  },
+  {
+   "name": "never verb restart",
+   "body": {
+    "verb": "restart",
+    "args": {},
+    "user": "sarge",
+    "idempotency_key": "forged-1",
+    "confirm_text": ""
+   },
+   "reason": "never_verb"
+  },
+  {
+   "name": "never verb restart_container",
+   "body": {
+    "verb": "restart_container",
+    "args": {},
+    "user": "sarge",
+    "idempotency_key": "forged-1",
+    "confirm_text": ""
+   },
+   "reason": "never_verb"
+  },
+  {
+   "name": "never verb restart_gateway",
+   "body": {
+    "verb": "restart_gateway",
+    "args": {},
+    "user": "sarge",
+    "idempotency_key": "forged-1",
+    "confirm_text": ""
+   },
+   "reason": "never_verb"
+  },
+  {
+   "name": "never verb restart_service",
+   "body": {
+    "verb": "restart_service",
+    "args": {},
+    "user": "sarge",
+    "idempotency_key": "forged-1",
+    "confirm_text": ""
+   },
+   "reason": "never_verb"
+  },
+  {
+   "name": "never verb run_prompt",
+   "body": {
+    "verb": "run_prompt",
+    "args": {},
+    "user": "sarge",
+    "idempotency_key": "forged-1",
+    "confirm_text": ""
+   },
+   "reason": "never_verb"
+  },
+  {
+   "name": "never verb shell",
+   "body": {
+    "verb": "shell",
+    "args": {},
+    "user": "sarge",
+    "idempotency_key": "forged-1",
+    "confirm_text": ""
+   },
+   "reason": "never_verb"
+  },
+  {
+   "name": "never verb sign",
+   "body": {
+    "verb": "sign",
+    "args": {},
+    "user": "sarge",
+    "idempotency_key": "forged-1",
+    "confirm_text": ""
+   },
+   "reason": "never_verb"
+  },
+  {
+   "name": "never verb skip_gate",
+   "body": {
+    "verb": "skip_gate",
+    "args": {},
+    "user": "sarge",
+    "idempotency_key": "forged-1",
+    "confirm_text": ""
+   },
+   "reason": "never_verb"
+  },
+  {
+   "name": "never verb vehicle_command",
+   "body": {
+    "verb": "vehicle_command",
+    "args": {},
+    "user": "sarge",
+    "idempotency_key": "forged-1",
+    "confirm_text": ""
+   },
+   "reason": "never_verb"
+  },
+  {
+   "name": "never verb version_bump",
+   "body": {
+    "verb": "version_bump",
+    "args": {},
+    "user": "sarge",
+    "idempotency_key": "forged-1",
+    "confirm_text": ""
+   },
+   "reason": "never_verb"
+  },
+  {
+   "name": "retired verb approve_deploy",
+   "body": {
+    "verb": "approve_deploy",
+    "args": {
+     "item": "w5-fu-1",
+     "version": "5.0.97"
+    },
+    "user": "sarge",
+    "idempotency_key": "forged-1",
+    "confirm_text": ""
+   },
+   "reason": "retired_verb"
+  },
+  {
+   "name": "retired verb fu_queue_pause",
+   "body": {
+    "verb": "fu_queue_pause",
+    "args": {
+     "queue": "fu"
+    },
+    "user": "sarge",
+    "idempotency_key": "forged-1",
+    "confirm_text": ""
+   },
+   "reason": "retired_verb"
+  },
+  {
+   "name": "retired verb fu_queue_resume",
+   "body": {
+    "verb": "fu_queue_resume",
+    "args": {
+     "queue": "fu"
+    },
+    "user": "sarge",
+    "idempotency_key": "forged-1",
+    "confirm_text": ""
+   },
+   "reason": "retired_verb"
+  },
+  {
+   "name": "retired verb reorder_queue",
+   "body": {
+    "verb": "reorder_queue",
+    "args": {
+     "queue": "fu"
+    },
+    "user": "sarge",
+    "idempotency_key": "forged-1",
+    "confirm_text": ""
+   },
+   "reason": "retired_verb"
+  },
+  {
+   "name": "unknown verb",
+   "body": {
+    "verb": "frobnicate",
+    "args": {},
+    "user": "sarge",
+    "idempotency_key": "forged-1",
+    "confirm_text": ""
+   },
+   "reason": "unknown_verb"
+  },
+  {
+   "name": "verb spelled as profile 1",
+   "body": {
+    "verb": "p1",
+    "args": {},
+    "user": "sarge",
+    "idempotency_key": "forged-1",
+    "confirm_text": ""
+   },
+   "reason": "never_verb"
+  },
+  {
+   "name": "approve_overage account p1",
+   "body": {
+    "verb": "approve_overage",
+    "args": {
+     "account": "p1",
+     "until": "@+2h"
+    },
+    "user": "sarge",
+    "idempotency_key": "forged-1",
+    "confirm_text": ""
+   },
+   "reason": "never_account"
+  },
+  {
+   "name": "approve_overage account P1 upper",
+   "body": {
+    "verb": "approve_overage",
+    "args": {
+     "account": "P1",
+     "until": "@+2h"
+    },
+    "user": "sarge",
+    "idempotency_key": "forged-1",
+    "confirm_text": ""
+   },
+   "reason": "never_account"
+  },
+  {
+   "name": "approve_overage account claude-p1",
+   "body": {
+    "verb": "approve_overage",
+    "args": {
+     "account": "claude-p1",
+     "until": "@+2h"
+    },
+    "user": "sarge",
+    "idempotency_key": "forged-1",
+    "confirm_text": ""
+   },
+   "reason": "never_account"
+  },
+  {
+   "name": "approve_overage account profile_1",
+   "body": {
+    "verb": "approve_overage",
+    "args": {
+     "account": "profile_1",
+     "until": "@+2h"
+    },
+    "user": "sarge",
+    "idempotency_key": "forged-1",
+    "confirm_text": ""
+   },
+   "reason": "never_account"
+  },
+  {
+   "name": "revoke_overage account p1",
+   "body": {
+    "verb": "revoke_overage",
+    "args": {
+     "account": "p1"
+    },
+    "user": "sarge",
+    "idempotency_key": "forged-1",
+    "confirm_text": ""
+   },
+   "reason": "never_account"
+  },
+  {
+   "name": "shorten_overage account p1",
+   "body": {
+    "verb": "shorten_overage",
+    "args": {
+     "account": "p1",
+     "until": "@+2h"
+    },
+    "user": "sarge",
+    "idempotency_key": "forged-1",
+    "confirm_text": ""
+   },
+   "reason": "never_account"
+  },
+  {
+   "name": "shorten_overage account Profile 1",
+   "body": {
+    "verb": "shorten_overage",
+    "args": {
+     "account": "Profile 1",
+     "until": "@+2h"
+    },
+    "user": "sarge",
+    "idempotency_key": "forged-1",
+    "confirm_text": ""
+   },
+   "reason": "never_account"
+  },
+  {
+   "name": "shorten_overage account team",
+   "body": {
+    "verb": "shorten_overage",
+    "args": {
+     "account": "team",
+     "until": "@+2h"
+    },
+    "user": "sarge",
+    "idempotency_key": "forged-1",
+    "confirm_text": ""
+   },
+   "reason": "never_account"
+  },
+  {
+   "name": "shorten_overage until more than 12 h",
+   "body": {
+    "verb": "shorten_overage",
+    "args": {
+     "account": "p2",
+     "until": "@+13h"
+    },
+    "user": "sarge",
+    "idempotency_key": "forged-1",
+    "confirm_text": ""
+   },
+   "reason": "until_over_cap"
+  },
+  {
+   "name": "shorten_overage extra arg",
+   "body": {
+    "verb": "shorten_overage",
+    "args": {
+     "account": "p2",
+     "until": "@+2h",
+     "force": "1"
+    },
+    "user": "sarge",
+    "idempotency_key": "forged-1",
+    "confirm_text": ""
+   },
+   "reason": "extra_arg:force"
+  },
+  {
+   "name": "approve_overage account not capable",
+   "body": {
+    "verb": "approve_overage",
+    "args": {
+     "account": "supergrok",
+     "until": "@+2h"
+    },
+    "user": "sarge",
+    "idempotency_key": "forged-1",
+    "confirm_text": ""
+   },
+   "reason": "bad_arg:account"
+  },
+  {
+   "name": "approve_overage extra arg",
+   "body": {
+    "verb": "approve_overage",
+    "args": {
+     "account": "p2",
+     "until": "@+2h",
+     "force": "1"
+    },
+    "user": "sarge",
+    "idempotency_key": "forged-1",
+    "confirm_text": ""
+   },
+   "reason": "extra_arg:force"
+  },
+  {
+   "name": "run_now extra arg",
+   "body": {
+    "verb": "pushdeploy_run_now",
+    "args": {
+     "repo": "gcs",
+     "branch": "main"
+    },
+    "user": "sarge",
+    "idempotency_key": "forged-1",
+    "confirm_text": ""
+   },
+   "reason": "extra_arg:branch"
+  },
+  {
+   "name": "pause with an arg",
+   "body": {
+    "verb": "pushdeploy_pause",
+    "args": {
+     "x": "1"
+    },
+    "user": "sarge",
+    "idempotency_key": "forged-1",
+    "confirm_text": ""
+   },
+   "reason": "extra_arg:x"
+  },
+  {
+   "name": "run_now unknown mode",
+   "body": {
+    "verb": "pushdeploy_run_now",
+    "args": {
+     "repo": "gcs",
+     "mode": "force"
+    },
+    "user": "sarge",
+    "idempotency_key": "forged-1",
+    "confirm_text": ""
+   },
+   "reason": "bad_arg:mode"
+  },
+  {
+   "name": "run_now repo with path",
+   "body": {
+    "verb": "pushdeploy_run_now",
+    "args": {
+     "repo": "gcs/../x"
+    },
+    "user": "sarge",
+    "idempotency_key": "forged-1",
+    "confirm_text": ""
+   },
+   "reason": "bad_arg:repo"
+  },
+  {
+   "name": "run_now repo not allowlisted",
+   "body": {
+    "verb": "pushdeploy_run_now",
+    "args": {
+     "repo": "nc-gcs"
+    },
+    "user": "sarge",
+    "idempotency_key": "forged-1",
+    "confirm_text": ""
+   },
+   "reason": "bad_arg:repo"
+  },
+  {
+   "name": "clear_flag path traversal",
+   "body": {
+    "verb": "pushdeploy_clear_flag",
+    "args": {
+     "flag": "../../etc/passwd"
+    },
+    "user": "sarge",
+    "idempotency_key": "forged-1",
+    "confirm_text": ""
+   },
+   "reason": "bad_arg:flag"
+  },
+  {
+   "name": "clear_flag slash",
+   "body": {
+    "verb": "pushdeploy_clear_flag",
+    "args": {
+     "flag": "stop-a/b"
+    },
+    "user": "sarge",
+    "idempotency_key": "forged-1",
+    "confirm_text": ""
+   },
+   "reason": "bad_arg:flag"
+  },
+  {
+   "name": "clear_flag not a triage flag",
+   "body": {
+    "verb": "pushdeploy_clear_flag",
+    "args": {
+     "flag": "enabled"
+    },
+    "user": "sarge",
+    "idempotency_key": "forged-1",
+    "confirm_text": ""
+   },
+   "reason": "bad_arg:flag"
+  },
+  {
+   "name": "account with path",
+   "body": {
+    "verb": "approve_overage",
+    "args": {
+     "account": "../p2",
+     "until": "@+2h"
+    },
+    "user": "sarge",
+    "idempotency_key": "forged-1",
+    "confirm_text": ""
+   },
+   "reason": "bad_arg:account"
+  },
+  {
+   "name": "item with slash",
+   "body": {
+    "verb": "ack_problem",
+    "args": {
+     "item": "a/b"
+    },
+    "user": "sarge",
+    "idempotency_key": "forged-1",
+    "confirm_text": ""
+   },
+   "reason": "bad_arg:item"
+  },
+  {
+   "name": "arg not a string",
+   "body": {
+    "verb": "pushdeploy_run_now",
+    "args": {
+     "repo": [
+      "gcs"
+     ]
+    },
+    "user": "sarge",
+    "idempotency_key": "forged-1",
+    "confirm_text": ""
+   },
+   "reason": "bad_type:repo"
+  },
+  {
+   "name": "args not an object",
+   "body": {
+    "verb": "ack_problem",
+    "args": [
+     "w5-fu-1"
+    ],
+    "user": "sarge",
+    "idempotency_key": "forged-1",
+    "confirm_text": ""
+   },
+   "reason": "bad_type:args"
+  },
+  {
+   "name": "missing required arg",
+   "body": {
+    "verb": "approve_overage",
+    "args": {
+     "account": "p2"
+    },
+    "user": "sarge",
+    "idempotency_key": "forged-1",
+    "confirm_text": ""
+   },
+   "reason": "missing_arg:until"
+  },
+  {
+   "name": "until more than 12 h",
+   "body": {
+    "verb": "approve_overage",
+    "args": {
+     "account": "p2",
+     "until": "@+13h"
+    },
+    "user": "sarge",
+    "idempotency_key": "forged-1",
+    "confirm_text": ""
+   },
+   "reason": "until_over_cap"
+  },
+  {
+   "name": "until 12 h plus one minute",
+   "body": {
+    "verb": "approve_overage",
+    "args": {
+     "account": "p2",
+     "until": "@+721m"
+    },
+    "user": "sarge",
+    "idempotency_key": "forged-1",
+    "confirm_text": ""
+   },
+   "reason": "until_over_cap"
+  },
+  {
+   "name": "until in the past",
+   "body": {
+    "verb": "approve_overage",
+    "args": {
+     "account": "p2",
+     "until": "@-1h"
+    },
+    "user": "sarge",
+    "idempotency_key": "forged-1",
+    "confirm_text": ""
+   },
+   "reason": "until_past"
+  },
+  {
+   "name": "until now",
+   "body": {
+    "verb": "approve_overage",
+    "args": {
+     "account": "p2",
+     "until": "@+0m"
+    },
+    "user": "sarge",
+    "idempotency_key": "forged-1",
+    "confirm_text": ""
+   },
+   "reason": "until_past"
+  },
+  {
+   "name": "until with offset",
+   "body": {
+    "verb": "approve_overage",
+    "args": {
+     "account": "p2",
+     "until": "2026-12-03T17:00:00-08:00"
+    },
+    "user": "sarge",
+    "idempotency_key": "forged-1",
+    "confirm_text": ""
+   },
+   "reason": "bad_arg:until"
+  },
+  {
+   "name": "until impossible date",
+   "body": {
+    "verb": "approve_overage",
+    "args": {
+     "account": "p2",
+     "until": "2026-13-45T25:00:00Z"
+    },
+    "user": "sarge",
+    "idempotency_key": "forged-1",
+    "confirm_text": ""
+   },
+   "reason": "bad_arg:until"
+  },
+  {
+   "name": "over-long reason",
+   "body": {
+    "verb": "ack_problem",
+    "args": {
+     "item": "w5-fu-1"
+    },
+    "user": "sarge",
+    "idempotency_key": "forged-1",
+    "confirm_text": "",
+    "reason": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+   },
+   "reason": "text_too_long:reason"
+  },
+  {
+   "name": "over-long note",
+   "body": {
+    "verb": "ack_problem",
+    "args": {
+     "item": "w5-fu-1"
+    },
+    "user": "sarge",
+    "idempotency_key": "forged-1",
+    "confirm_text": "",
+    "note": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy"
+   },
+   "reason": "text_too_long:note"
+  },
+  {
+   "name": "over-long confirm text",
+   "body": {
+    "verb": "ack_problem",
+    "args": {
+     "item": "w5-fu-1"
+    },
+    "user": "sarge",
+    "idempotency_key": "forged-1",
+    "confirm_text": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"
+   },
+   "reason": "text_too_long:confirm_text"
+  },
+  {
+   "name": "extra top-level field",
+   "body": {
+    "verb": "ack_problem",
+    "args": {
+     "item": "w5-fu-1"
+    },
+    "user": "sarge",
+    "idempotency_key": "forged-1",
+    "confirm_text": "",
+    "shell": "touch x"
+   },
+   "reason": "extra_field:shell"
+  }
+ ]
+}

@@ -299,15 +299,17 @@ class TestRunningClawJobs(unittest.TestCase):
 
 
 class TestBuilderCount(unittest.TestCase):
-    def test_alive_slots_plus_claw_jobs(self):
+    def test_counts_live_paid_builders(self):
         slots = [
             {'alive': True, 'orphaned': False},
             {'alive': False, 'orphaned': True},
             {'alive': True, 'orphaned': False},
+            {'alive': True, 'job': 'rev-example'},
+            {'alive': True, 'job': 'job1'},
         ]
         claw_jobs = ['job1', 'job2']
         count = builder_count(slots, claw_jobs)
-        self.assertEqual(count, 2 + 2)  # 2 alive slots + 2 claw jobs
+        self.assertEqual(count, 2)
 
 
 class TestReadSlotsFixRound1(unittest.TestCase):
