@@ -61,6 +61,42 @@
 import NcTowerIcon from './NcTowerIcon.vue'
 
 /**
+ * Compare dotted versions with an optional "-prerelease" suffix. The suffix is
+ * split off before the numeric segments are compared, so "1.2.2" < "1.2.10-rc.1".
+ * A prerelease sorts after the bare release of the same version (tower shows
+ * candidate builds as newer).
+ *
+ * @param {string} left version string
+ * @param {string} right version string
+ * @return {number} negative when left sorts before right
+ */
+function compareVersion(left, right) {
+	const split = (v) => {
+		const text = String(v ?? '').trim().replace(/^v/, '')
+		const i = text.indexOf('-')
+		return i < 0 ? [text, ''] : [text.slice(0, i), text.slice(i + 1)]
+	}
+	const [coreA, preA] = split(left)
+	const [coreB, preB] = split(right)
+	const a = coreA.split('.').map((part) => (/^\d+$/.test(part) ? Number(part) : part))
+	const b = coreB.split('.').map((part) => (/^\d+$/.test(part) ? Number(part) : part))
+	for (let i = 0; i < Math.max(a.length, b.length); i++) {
+		const x = a[i]
+		const y = b[i]
+		if (x == null) return -1
+		if (y == null) return 1
+		if (x === y) continue
+		return typeof x === 'number' && typeof y === 'number'
+			? x - y
+			: String(x).localeCompare(String(y))
+	}
+	if (preA === preB) return 0
+	if (preA === '') return -1
+	if (preB === '') return 1
+	return preA < preB ? -1 : 1
+}
+
+/**
  * Compare two cell values for sorting.
  *
  * Plain numbers and plain strings keep their old behaviour, but three shapes
@@ -83,38 +119,21 @@ function compareCell(a, b) {
 	const sa = String(a ?? '')
 	const sb = String(b ?? '')
 
-	const fa = parseFloat(sa)
-	const fb = parseFloat(sb)
-	if (sa.trim() !== '' && sb.trim() !== '' && !Number.isNaN(fa) && !Number.isNaN(fb)
-		&& String(fa) === sa.trim() && String(fb) === sb.trim()) {
-		return fa - fb
-	}
-
 	const versionRe = /^v?\d+(\.\d+)+(-[0-9A-Za-z.-]+)?$/
 	if (versionRe.test(sa) && versionRe.test(sb)) {
-		const pa = sa.replace(/^v/, '').split('-')
-		const pb = sb.replace(/^v/, '').split('-')
-		const na = pa[0].split('.').map(Number)
-		const nb = pb[0].split('.').map(Number)
-		const len = Math.max(na.length, nb.length)
-		for (let i = 0; i < len; i++) {
-			const d = (na[i] || 0) - (nb[i] || 0)
-			if (d !== 0) return d
-		}
-		// Prerelease suffix: the tower shows "1.10.0-rc.1" as the newer
-		// candidate build, so it sorts after the bare "1.10.0".
-		const preA = pa.length > 1 ? pa[1] : ''
-		const preB = pb.length > 1 ? pb[1] : ''
-		if (preA === preB) return 0
-		if (preA === '') return -1
-		if (preB === '') return 1
-		return preA < preB ? -1 : 1
+		return compareVersion(sa, sb)
 	}
 
 	const ta = Date.parse(sa)
 	const tb = Date.parse(sb)
 	if (!Number.isNaN(ta) && !Number.isNaN(tb) && /\d{4}-\d{2}-\d{2}T/.test(sa) && /\d{4}-\d{2}-\d{2}T/.test(sb)) {
 		return ta - tb
+	}
+
+	const fa = parseFloat(sa)
+	const fb = parseFloat(sb)
+	if (!Number.isNaN(fa) && !Number.isNaN(fb)) {
+		return fa - fb
 	}
 
 	return sa.localeCompare(sb)
@@ -158,14 +177,6 @@ function byteValue(value) {
 }
 
 /**
- * @param {string} value version string such as "1.10"
- * @return {Array<number|string>} comparable parts
- */
-function versionParts(value) {
-	return String(value ?? '').split('.').map((part) => (/^\d+$/.test(part) ? Number(part) : part))
-}
-
-/**
  * Log lines store ISO timestamps ("2026-01-15T08:00:00+00:00"). Session
  * rows store epoch seconds. Both have to compare as instants. A bare
  * Number() of an ISO string is NaN, and parseFloat of one is only the year.
@@ -193,19 +204,7 @@ const comparators = {
 		return compareCell(left, right)
 	},
 	version(left, right) {
-		const a = versionParts(left)
-		const b = versionParts(right)
-		for (let i = 0; i < Math.max(a.length, b.length); i++) {
-			const x = a[i]
-			const y = b[i]
-			if (x == null) return -1
-			if (y == null) return 1
-			if (x === y) continue
-			return typeof x === 'number' && typeof y === 'number'
-				? x - y
-				: String(x).localeCompare(String(y))
-		}
-		return 0
+		return compareVersion(left, right)
 	},
 	epoch(left, right) {
 		const a = epochValue(left)

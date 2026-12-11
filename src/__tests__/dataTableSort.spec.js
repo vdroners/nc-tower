@@ -158,3 +158,39 @@ describe('DataTable sort regressions', () => {
 		expect(bodyColumn(vm, 'version')).toEqual(['1.10.0-rc.1', '1.10.0', '1.2.0', '0.9.1'])
 	})
 })
+
+describe('DataTable sort regressions (ALF-51 P2-TWR-SORT fix r2)', () => {
+	it('F1: sorts Docker memory strings by their leading number (Ops mem column)', async () => {
+		const vm = mount({
+			columns: [{ key: 'name', label: 'Name' }, { key: 'mem', label: 'Memory' }],
+			rows: [
+				{ name: 'a', mem: '950MiB / 4GiB' },
+				{ name: 'b', mem: '100MiB / 4GiB' },
+				{ name: 'c', mem: '9MiB / 4GiB' },
+			],
+			defaultSort: 'mem',
+		})
+		await Vue.nextTick()
+		expect(bodyColumn(vm, 'mem')).toEqual(['9MiB / 4GiB', '100MiB / 4GiB', '950MiB / 4GiB'])
+	})
+
+	it('F2: typed version sort orders patch 2 before 10-rc.1', async () => {
+		const vm = mount({
+			columns: [{ key: 'version', label: 'Version', sortType: 'version' }],
+			rows: [{ version: '1.2.10-rc.1' }, { version: '1.2.2' }],
+			defaultSort: 'version',
+		})
+		await Vue.nextTick()
+		expect(bodyColumn(vm, 'version')).toEqual(['1.2.2', '1.2.10-rc.1'])
+	})
+
+	it('F3: untyped two-part versions sort by segment, 1.2 before 1.11', async () => {
+		const vm = mount({
+			columns: [{ key: 'old_version', label: 'Installed' }],
+			rows: [{ old_version: '1.11' }, { old_version: '1.2' }],
+			defaultSort: 'old_version',
+		})
+		await Vue.nextTick()
+		expect(bodyColumn(vm, 'old_version')).toEqual(['1.2', '1.11'])
+	})
+})
