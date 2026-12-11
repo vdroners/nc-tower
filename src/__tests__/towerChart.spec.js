@@ -45,6 +45,23 @@ import TowerChart from '../components/TowerChart.vue'
 
 const mounted = []
 
+const THEME = {
+	'--color-primary-element': '#0082c9',
+	'--color-text-maxcontrast': '#767676',
+	'--color-warning': '#eca700',
+	'--color-error': '#e9322d',
+}
+
+/**
+ * Seed the Nextcloud theme variables on the document so the component's
+ * var() resolution yields concrete colours.
+ */
+function seedTheme() {
+	for (const [name, value] of Object.entries(THEME)) {
+		document.documentElement.style.setProperty(name, value)
+	}
+}
+
 /**
  * Mount TowerChart with the given props and return the chart.js instance it
  * built, so a test can assert on the datasets it was handed.
@@ -54,6 +71,7 @@ const mounted = []
  */
 function mountChart(props = {}) {
 	Chart.instances.length = 0
+	seedTheme()
 	const el = document.createElement('div')
 	document.body.appendChild(el)
 	const vm = new Vue({
@@ -86,11 +104,11 @@ describe('TowerChart dataset colours', () => {
 			],
 		})
 		const [warnings, critical] = chart.data.datasets
-		expect(warnings.backgroundColor).toBe('var(--color-warning)')
-		expect(critical.backgroundColor).toBe('var(--color-error)')
+		expect(warnings.backgroundColor).toBe(THEME['--color-warning'])
+		expect(critical.backgroundColor).toBe(THEME['--color-error'])
 		// The critical series must not be repainted in the theme primary.
-		expect(critical.backgroundColor).not.toBe('#0082c9')
-		expect(critical.borderColor).toBe('var(--color-error)')
+		expect(critical.backgroundColor).not.toBe(THEME['--color-primary-element'])
+		expect(critical.borderColor).toBe(THEME['--color-error'])
 	})
 
 	it('fills an uncoloured first series with the theme primary', () => {
@@ -121,7 +139,7 @@ describe('TowerChart dataset colours', () => {
 				{ label: 'Critical', data: [0, 2], borderColor: 'var(--color-error)', backgroundColor: 'var(--color-error)' },
 			],
 		})
-		expect(chart.data.datasets[1].borderColor).toBe('var(--color-error)')
-		expect(chart.data.datasets[1].backgroundColor).toBe('var(--color-error)')
+		expect(chart.data.datasets[1].borderColor).toBe(THEME['--color-error'])
+		expect(chart.data.datasets[1].backgroundColor).toBe(THEME['--color-error'])
 	})
 })
