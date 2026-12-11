@@ -201,13 +201,34 @@ export default {
 				this.endHold()
 			}
 		},
+		// The hold control is replaced when the layout leaves phone width or
+		// the dialog kind changes; the replacement has no release handler, so
+		// a live timer would otherwise fire with nothing left to cancel it.
+		phone() {
+			this.endHold()
+		},
+		kind() {
+			this.endHold()
+		},
 	},
 	mounted() {
+		// A key or pointer released outside the page never reaches the button,
+		// so window blur and a hidden page both count as letting go.
+		this.onWindowBlur = () => this.endHold()
+		this.onVisibility = () => {
+			if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+				this.endHold()
+			}
+		}
+		window.addEventListener('blur', this.onWindowBlur)
+		document.addEventListener('visibilitychange', this.onVisibility)
 		if (this.open) {
 			this.queueFocus()
 		}
 	},
 	beforeDestroy() {
+		window.removeEventListener('blur', this.onWindowBlur)
+		document.removeEventListener('visibilitychange', this.onVisibility)
 		this.endHold()
 	},
 	methods: {
