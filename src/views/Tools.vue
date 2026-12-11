@@ -67,6 +67,10 @@ import Poller from '../services/poll.js'
  * return 404 at `/` while perfectly healthy, so only a connection failure counts
  * as down — otherwise this page would cry wolf on two working services.
  *
+ * A probe-endpoint outage is not an empty configuration: keep the last-known
+ * probes on the page (rows without any data say "probe unavailable") and only
+ * a setup with no URLs at all gets pointed at Settings.
+ *
  * 1.16.0: Absorbed + Break-glass merge into one Legacy consoles group —
  * Webmin/Portainer already say Tower has parity.
  */
@@ -94,7 +98,7 @@ export default {
 	name: 'Tools',
 	components: { NcLoadingIcon, NcNoteCard, NcTowerIcon, SeverityDot },
 	data() {
-		return { tools: {}, probes: {}, probesLoaded: false, loading: true, error: '' }
+		return { tools: {}, probes: {}, probesLoaded: false, probesFailed: false, loading: true, error: '' }
 	},
 	computed: {
 		hasConfiguredTools() {
@@ -134,9 +138,21 @@ export default {
 		},
 		counts() {
 			const rows = this.groups.flatMap((group) => group.rows)
+			const reachable = new Set()
+			const down = new Set()
+			for (const row of rows) {
+				if (!row.probe) {
+					continue
+				}
+				if (row.probe.reachable) {
+					reachable.add(row.probe)
+				} else {
+					down.add(row.probe)
+				}
+			}
 			return {
-				up: rows.filter((row) => row.probe && row.probe.reachable).length,
-				down: rows.filter((row) => row.probe && !row.probe.reachable).length,
+				up: reachable.size,
+				down: down.size,
 				superseded: rows.filter((row) => row.supersededBy).length,
 			}
 		},
@@ -166,6 +182,9 @@ export default {
 					: `down · ${row.probe.detail || 'no answer'}`
 			}
 			if (row.url) {
+				if (this.probesFailed) {
+					return 'probe unavailable'
+				}
 				return this.probesLoaded ? 'no probe configured' : 'checking…'
 			}
 			return ''
@@ -174,10 +193,16 @@ export default {
 			try {
 				const [tools, services] = await Promise.all([
 					get('/tower/tools'),
-					get('/tower/services').catch(() => ({ services: [] })),
+					get('/tower/services').catch(() => {
+						this.probesFailed = true
+						return null
+					}),
 				])
 				this.tools = tools
-				this.probes = Object.fromEntries((services.services || []).map((row) => [row.name, row]))
+				if (services !== null) {
+					this.probesFailed = false
+					this.probes = Object.fromEntries((services.services || []).map((row) => [row.name, row]))
+				}
 				this.probesLoaded = true
 				this.error = ''
 			} catch (error) {

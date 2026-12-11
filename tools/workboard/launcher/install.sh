@@ -58,6 +58,8 @@ map_rows() {
 new_rows() {
   printf '%s\t%s\n' "tools/workboard/launcher/runrecord.py" "$ROOT_HOME/.local/bin/runrecord.py"
   printf '%s\t%s\n' "tools/workboard/launcher/runrecord_hook.sh" "$ROOT_HOME/.local/bin/runrecord_hook.sh"
+  # WP-S2: the overage-approval reader cursorjob (and codexjob, ccprofile.py, ccguard.py) runs.
+  printf '%s\t%s\n' "tools/workboard/launcher/overage_approval.py" "$ROOT_HOME/.local/bin/overage_approval.py"
   printf '%s\t%s\n' "tools/workboard/launcher/runrecord.py" "$ROOT_HOME/claw/bin/runrecord.py"
   printf '%s\t%s\n' "tools/workboard/launcher/runrecord.py" "$ROOT_HOME/claude-jobs/reviews/runrecord.py"
 }

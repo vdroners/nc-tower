@@ -6,6 +6,7 @@ import {
 	toRow,
 	buildSections,
 	headerInfo,
+	boardBlocks,
 	freetierInfo,
 	checklistRowState,
 	commitUrl,
@@ -832,5 +833,62 @@ describe('garbage boards', () => {
 		})
 		expect(() => headerInfo('nope', NOW)).not.toThrow()
 		expect(headerInfo(undefined).stale).toBe(true)
+	})
+})
+
+describe('TU blocks', () => {
+	const routes = [{ id: 'claude', state: 'unknown' }]
+	const grades = [{ id: 'glm53', grade: 'U' }]
+	const held = { batches: [{ id: 'alf28' }], ungrouped: [], as_of: '2026-11-30 14:55:00 PT' }
+	const reasons = [{ cause: 'rate_limit', count: 1 }]
+	const cost = { label: 'CLI-reported, not cash', routes: {}, uncosted_runs: 0 }
+
+	it('omits blocks that are absent', () => {
+		expect(boardBlocks({ schema: 1, items: [] })).toEqual({})
+		expect(boardBlocks(null)).toEqual({})
+		const info = headerInfo({ schema: 1, slots: { used: 1, max: 3 } }, NOW)
+		expect(info.slotsText).toBe('1/3')
+		expect(info.routes).toBeUndefined()
+		expect(info.grades).toBeUndefined()
+		expect(info.held_batches).toBeUndefined()
+		expect(info.reason_groups).toBeUndefined()
+		expect(info.cli_cost).toBeUndefined()
+	})
+
+	it('copies present blocks and leaves the board unchanged', () => {
+		const board = { schema: 1, routes, grades, held_batches: held, reason_groups: reasons, cli_cost: cost }
+		const snapshot = JSON.parse(JSON.stringify(board))
+		expect(boardBlocks(board)).toEqual({
+			routes, grades, held_batches: held, reason_groups: reasons, cli_cost: cost,
+		})
+		const info = headerInfo(board, NOW)
+		expect(info.routes).toEqual(routes)
+		expect(info.grades).toEqual(grades)
+		expect(info.held_batches).toEqual(held)
+		expect(info.reason_groups).toEqual(reasons)
+		expect(info.cli_cost).toEqual(cost)
+		expect(info.slotsText).toBe('—')
+		expect(board).toEqual(snapshot)
+	})
+
+	it('drops a block whose type is wrong', () => {
+		const board = {
+			schema: 1,
+			routes: 'nope',
+			grades: { id: 'glm53' },
+			held_batches: [],
+			reason_groups: { cause: 'rate_limit' },
+			cli_cost: [],
+		}
+		expect(boardBlocks(board)).toEqual({})
+		expect(headerInfo(board, NOW).routes).toBeUndefined()
+	})
+
+	it('unwraps an API envelope and does not treat the envelope as the board', () => {
+		const data = { routes, grades: [] }
+		const wrapped = { ok: true, data }
+		expect(boardBlocks(wrapped)).toEqual({ routes, grades: [] })
+		expect(wrapped.data).toBe(data)
+		expect(boardBlocks({ ok: true, schema: 1, data: { routes } }).routes).toBeUndefined()
 	})
 })

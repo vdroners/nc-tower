@@ -147,6 +147,11 @@ grep -q 'PathExistsGlob=/media/4TB/ops/workboard/commands/pending/\*.json' "$UNI
 grep -q 'Type=oneshot' "$UNITS/workboard-runner.service"
 grep -q 'WantedBy=default.target' "$UNITS/workboard-runner.path"
 ! grep -q '@INSTALL_HOME@\|@INSTALL_REPO@\|@WORKBOARD_COMMANDS_DIR@' "$UNITS/workboard-runner.service" "$UNITS/workboard-runner.path"
+[ -f "$UNITS/workboard-audit-ingest.service" ]
+grep -q "ExecStart=/usr/bin/python3 $REPO/tools/workboard/runner.py --ingest-only" "$UNITS/workboard-audit-ingest.service"
+grep -q "WorkingDirectory=$HOME_A" "$UNITS/workboard-audit-ingest.service"
+grep -q 'Type=oneshot' "$UNITS/workboard-audit-ingest.service"
+! grep -q '@INSTALL_HOME@\|@INSTALL_REPO@\|@WORKBOARD_COMMANDS_DIR@' "$UNITS/workboard-audit-ingest.service"
 # A second apply is refused because the live file no longer matches the baseline.
 set +e
 run_install "$ROOT/ps-idle" --apply >"$ROOT/again.out" 2>"$ROOT/again.err"

@@ -23,16 +23,23 @@ import runner
 
 EXPECTED_VERBS = frozenset({
     "ack_problem",
-    "fu_queue_pause",
-    "fu_queue_resume",
-    "reorder_queue",
     "mark_grade",
     "answer_needs_sarge",
     "stop_job",
     "requeue_findings",
     "move_builder",
-    "approve_deploy",
+    "pushdeploy_pause",
+    "pushdeploy_resume",
+    "pushdeploy_run_now",
+    "pushdeploy_clear_flag",
+    "approve_overage",
+    "revoke_overage",
+    "shorten_overage",
 })
+
+# Retired by Sarge's 9:36/9:39 AM PT 12/3 ruling (FU queue removed entirely;
+# the dormant approve_deploy log line is not the deploy path).
+RETIRED_VERBS = frozenset({"fu_queue_pause", "fu_queue_resume", "reorder_queue", "approve_deploy"})
 
 FORBIDDEN_VERBS = frozenset({
     "merge",
@@ -77,6 +84,8 @@ class RunnerTest(unittest.TestCase):
         self.armed_calls = []
         self.live_pids = set()
         self.armed_result = (True, "ok")
+        self.flight_result = (True, "ok")
+        self.flight_calls = []
         self._seq = 0
         root = self.tmp
         self.cfg = runner.Config(
@@ -85,21 +94,24 @@ class RunnerTest(unittest.TestCase):
             jobs_dir=self.jobs,
             audit_log=self.jobs / "workboard-audit.log",
             kill_switch=self.jobs / ".workboard-controls.off",
-            fu_stop=self.jobs / ".fu-queue.stop",
             fu_lock=self.jobs / ".fu-queue.lock",
             queue_dir=self.jobs / "queue",
             needs_sarge=self.jobs / "needs-sarge.jsonl",
             needs_lock=self.jobs / ".needs-sarge.lock",
             answers_log=self.jobs / "sarge-answers.log",
             acks_path=self.jobs / "workboard-acks.json",
-            approvals_log=self.jobs / "workboard-approvals.log",
             workstage=str(root / "workstage"),
-            fu_runner=str(root / "fu-queue-run"),
             systemd_run="systemd-run",
             reviews_dir=self.reviews,
             grades_dir=self.grades,
             merged_dir=self.merged,
             proc_root=self.proc,
+            approvals_dir=self.jobs / "approvals",
+            pushdeploy_enabled=self.tmp / "config" / "pushdeploy" / "ENABLED",
+            pushdeploy_bin=str(root / "pushdeploy.py"),
+            triage_dir=self.jobs / "triage",
+            audit_mirror=self.tmp / "audit.jsonl",
+            flight_check=self._flight,
             launcher=self._launch,
             argv_runner=self._argv,
             kill=self._kill,
@@ -107,11 +119,8 @@ class RunnerTest(unittest.TestCase):
             armed_check=self._armed,
             now=lambda: 1700000000.0,
         )
-        self.holder = None
-        self._release = self.jobs / "holder-release"
 
     def tearDown(self):
-        self._stop_holder()
         self._tmp_obj.cleanup()
 
     def _launch(self, argv):
@@ -135,6 +144,10 @@ class RunnerTest(unittest.TestCase):
     def _armed(self, cfg):
         self.armed_calls.append(cfg)
         return self.armed_result
+
+    def _flight(self, cfg):
+        self.flight_calls.append(cfg)
+        return self.flight_result
 
     def record(self, verb, args, **extra):
         body = {
@@ -213,7 +226,8 @@ class RunnerTest(unittest.TestCase):
         path = self.commands / "done" / f"{name}.json"
         self.assertTrue(path.is_file(), "done file missing")
         mode = os.stat(path).st_mode & 0o777
-        self.assertEqual(mode, 0o600)
+        # WP-S1 fix R6a: the sidecar (root, group vdroners) reads done/ back.
+        self.assertEqual(mode, 0o660)
         return json.loads(path.read_text(encoding="utf-8"))
 
     def audit(self):
@@ -241,51 +255,6 @@ class RunnerTest(unittest.TestCase):
         lock.write_text(f"{pid}\n", encoding="utf-8")
         name.write_text(f"grok:{job}\n", encoding="utf-8")
         self.live_pids.add(pid)
-
-    def _start_holder(self):
-        script = self.tmp / "hold_lock.py"
-        script.write_text(
-            "import os, sys, time, fcntl\n"
-            "path, ready, release = sys.argv[1:]\n"
-            "fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o644)\n"
-            "fcntl.flock(fd, fcntl.LOCK_EX)\n"
-            "with open(ready, 'w', encoding='utf-8') as handle:\n"
-            "    handle.write('ready\\n')\n"
-            "while not os.path.exists(release):\n"
-            "    time.sleep(0.05)\n"
-            "fcntl.flock(fd, fcntl.LOCK_UN)\n"
-            "os.close(fd)\n",
-            encoding="utf-8",
-        )
-        ready = self.jobs / "holder-ready"
-        proc = subprocess.Popen(
-            [sys.executable, str(script), str(self.cfg.fu_lock), str(ready), str(self._release)]
-        )
-        self.holder = proc
-        deadline = time.time() + 5
-        while time.time() < deadline:
-            if ready.is_file():
-                return proc
-            if proc.poll() is not None:
-                self.fail(f"lock holder exited early rc={proc.returncode}")
-            time.sleep(0.05)
-        self._stop_holder()
-        self.fail("lock holder did not acquire the flock")
-
-    def _stop_holder(self):
-        proc = self.holder
-        self.holder = None
-        if proc is None:
-            return
-        try:
-            self._release.write_text("go\n", encoding="utf-8")
-        except OSError:
-            pass
-        try:
-            proc.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait(timeout=5)
 
     def test_allowlist_is_the_sidecar_verb_set(self):
         mod = runner.allowlist()
@@ -321,9 +290,11 @@ class RunnerTest(unittest.TestCase):
     def test_kill_switch_refuses_and_writes_audit(self):
         self.write_board()
         self.cfg.kill_switch.write_text("off\n", encoding="utf-8")
+        self.cfg.pushdeploy_enabled.parent.mkdir(parents=True)
+        self.cfg.pushdeploy_enabled.write_text("", encoding="utf-8")
         name, outcome = self.run_one(self.record(
-            "fu_queue_pause",
-            {"queue": "fu"},
+            "pushdeploy_pause",
+            {},
             reason="leak sk-FAKEtoken99 end",
         ))
         self.assertFalse(outcome["ok"])
@@ -331,7 +302,7 @@ class RunnerTest(unittest.TestCase):
         body = self.done(name)
         self.assertFalse(body["ok"])
         self.assertEqual(body["reason"], "kill_switch")
-        self.assertFalse(self.cfg.fu_stop.exists())
+        self.assertTrue(self.cfg.pushdeploy_enabled.exists())
         self.assertEqual(self.launches, [])
         self.assertEqual(self.kills, [])
         line = self.audit()[0]
@@ -342,9 +313,9 @@ class RunnerTest(unittest.TestCase):
         self.assertIn("[MASKED]", raw)
 
     def test_missing_board_refuses(self):
-        name, outcome = self.run_one(self.record("fu_queue_pause", {"queue": "fu"}))
+        name, outcome = self.run_one(self.record("ack_problem", {"item": "wb-item"}))
         self.assertEqual(outcome["reason"], "board_unavailable")
-        self.assertFalse(self.cfg.fu_stop.exists())
+        self.assertFalse(self.cfg.acks_path.exists())
         self.assertEqual(self.done(name)["reason"], "board_unavailable")
 
     def test_stale_board_refuses_unknown_item(self):
@@ -364,31 +335,14 @@ class RunnerTest(unittest.TestCase):
     def test_tampered_verb_and_extra_arg_write_nothing(self):
         self.write_board()
         self.plant(self.record("merge", {"item": "wb-item"}))
-        self.plant(self.record("fu_queue_pause", {"queue": "fu", "shell": "rm"}))
+        self.plant(self.record("ack_problem", {"item": "wb-item", "shell": "rm"}))
         outcomes = runner.process_pending(self.cfg)
         self.assertEqual(len(outcomes), 2)
         reasons = {row["reason"] for row in outcomes}
-        self.assertIn("unknown_verb", reasons)
+        self.assertIn("never_verb", reasons)
         self.assertTrue(any(str(reason).startswith("extra_arg:") for reason in reasons))
-        self.assertFalse(self.cfg.fu_stop.exists())
+        self.assertFalse(self.cfg.acks_path.exists())
         self.assertEqual(self.launches, [])
-
-    def test_pause_creates_stop_file_and_does_not_arm_or_launch(self):
-        self.write_board()
-        name, outcome = self.run_one(self.record("fu_queue_pause", {"queue": "fu"}))
-        self.assertTrue(outcome["ok"])
-        self.assertTrue(self.cfg.fu_stop.is_file())
-        self.assertEqual(self.launches, [])
-        self.assertEqual(self.kills, [])
-        self.assertEqual(self.armed_calls, [])
-        body = self.done(name)
-        self.assertTrue(body["ok"])
-        self.assertIn("finished_at", body)
-        self.assertEqual(self.audit()[0]["outcome"], "ok")
-        pending = list((self.commands / "pending").glob("*.json"))
-        processing = list((self.commands / "processing").glob("*.json"))
-        self.assertEqual(pending, [])
-        self.assertEqual(processing, [])
 
     def test_ack_ok_audit_masks_secret_in_reason(self):
         self.write_board()
@@ -425,86 +379,6 @@ class RunnerTest(unittest.TestCase):
         self.assertEqual(saved["problem"], "failed")
         self.assertEqual(saved["attempt"], "run-9")
         self.assertEqual(saved["note"], "seen")
-
-    def test_resume_refuses_when_a_child_holds_the_flock(self):
-        self.write_board()
-        self.write_manifest("fu", self.default_rows())
-        self.cfg.fu_stop.write_text("paused\n", encoding="utf-8")
-        self.plant(self.record("fu_queue_resume", {"queue": "fu"}))
-        self._start_holder()
-        box = {}
-
-        def _run():
-            box["outcomes"] = runner.process_pending(self.cfg)
-
-        thread = threading.Thread(target=_run)
-        thread.start()
-        thread.join(5)
-        self.assertFalse(thread.is_alive(), "resume blocked instead of refusing the live lock")
-        outcomes = box["outcomes"]
-        self.assertEqual(outcomes[0]["reason"], "runner_running")
-        self.assertTrue(self.cfg.fu_stop.is_file())
-        self.assertEqual(self.launches, [])
-        self.assertEqual(self.armed_calls, [])
-
-    def test_resume_with_no_holder_launches_once_and_clears_stop(self):
-        self.write_board()
-        manifest = self.write_manifest("fu", self.default_rows())
-        self.cfg.fu_stop.write_text("paused\n", encoding="utf-8")
-        name, outcome = self.run_one(self.record("fu_queue_resume", {"queue": "fu"}))
-        self.assertTrue(outcome["ok"])
-        self.assertFalse(self.cfg.fu_stop.exists())
-        self.assertEqual(len(self.launches), 1)
-        ts = datetime.fromtimestamp(1700000000, timezone.utc).strftime("%Y%m%d%H%M%S")
-        self.assertEqual(self.launches[0], [
-            "systemd-run",
-            "--user",
-            f"--unit=fu-queue-{ts}",
-            self.cfg.fu_runner,
-            str(manifest),
-        ])
-        result = self.done(name)["result"]
-        self.assertEqual(result["pid"], 5151)
-        self.assertEqual(result["waiting"], 2)
-        self.assertEqual(result["first"], "row-a")
-        self.assertEqual(self.armed_calls, [])
-
-    def test_resume_restores_stop_file_when_launch_fails(self):
-        self.write_board()
-        self.write_manifest("fu", self.default_rows())
-        self.cfg.fu_stop.write_text("paused\n", encoding="utf-8")
-
-        def boom(argv):
-            self.launches.append(list(argv))
-            raise RuntimeError("systemd-run failed")
-
-        self.cfg.launcher = boom
-        _name, outcome = self.run_one(self.record("fu_queue_resume", {"queue": "fu"}))
-        self.assertEqual(outcome["reason"], "launch_failed")
-        self.assertTrue(self.cfg.fu_stop.is_file())
-        self.assertEqual(len(self.launches), 1)
-
-    def test_reorder_of_started_row_is_refused_and_file_unchanged(self):
-        self.write_board()
-        path = self.write_manifest("fu", self.default_rows())
-        before = path.read_bytes()
-        _name, outcome = self.run_one(self.record(
-            "reorder_queue",
-            {"queue": "fu", "order": ["row-b", "row-a", "row-c"]},
-        ))
-        self.assertEqual(outcome["reason"], "row_started")
-        self.assertEqual(path.read_bytes(), before)
-
-    def test_reorder_waiting_rows_only(self):
-        self.write_board()
-        path = self.write_manifest("fu", self.default_rows())
-        _name, outcome = self.run_one(self.record(
-            "reorder_queue",
-            {"queue": "fu", "order": ["row-c", "row-a"]},
-        ))
-        self.assertTrue(outcome["ok"])
-        payload = json.loads(path.read_text(encoding="utf-8"))
-        self.assertEqual([row["id"] for row in payload["rows"]], ["row-b", "row-c", "row-a"])
 
     def test_mark_grade_uses_list_argv_and_masks_the_note(self):
         self.write_board()
@@ -725,86 +599,6 @@ class RunnerTest(unittest.TestCase):
         payload = json.loads(path.read_text(encoding="utf-8"))
         self.assertEqual(payload["rows"][0]["builder"], "grok")
         self.assertNotIn("model", payload["rows"][0])
-
-    def test_approve_deploy_refuses_unknown_and_timeout(self):
-        self.write_board()
-        (self.reviews / "wb-item.txt").write_text("VERDICT: PASS\n", encoding="utf-8")
-        (self.merged / "wb-item.merged").write_text("merged\n", encoding="utf-8")
-        for reason in ("unknown", "timeout"):
-            with self.subTest(reason=reason):
-                self.armed_result = (False, reason)
-                _name, outcome = self.run_one(self.record(
-                    "approve_deploy",
-                    {"item": "wb-item", "version": "5.0.97"},
-                    confirm_text="DEPLOY 5.0.97",
-                    idempotency_key=f"dep-{reason}",
-                ))
-                self.assertEqual(outcome["reason"], reason)
-                self.assertFalse(self.cfg.approvals_log.exists())
-
-    def test_approve_deploy_without_pass_or_merged_refuses(self):
-        self.write_board()
-        self.armed_result = (True, "ok")
-        _name, outcome = self.run_one(self.record(
-            "approve_deploy",
-            {"item": "wb-item", "version": "5.0.97"},
-            confirm_text="DEPLOY 5.0.97",
-            idempotency_key="dep-none",
-        ))
-        self.assertEqual(outcome["reason"], "verdict_not_pass")
-        (self.reviews / "wb-item.txt").write_text("VERDICT: FAIL\n", encoding="utf-8")
-        _name, outcome = self.run_one(self.record(
-            "approve_deploy",
-            {"item": "wb-item", "version": "5.0.97"},
-            confirm_text="DEPLOY 5.0.97",
-            idempotency_key="dep-fail",
-        ))
-        self.assertEqual(outcome["reason"], "verdict_not_pass")
-        (self.reviews / "wb-item.txt").write_text("VERDICT: PASS WITH NOTES\n", encoding="utf-8")
-        _name, outcome = self.run_one(self.record(
-            "approve_deploy",
-            {"item": "wb-item", "version": "5.0.97"},
-            confirm_text="DEPLOY 5.0.97",
-            idempotency_key="dep-nomerge",
-        ))
-        self.assertEqual(outcome["reason"], "not_merged")
-        self.assertFalse(self.cfg.approvals_log.exists())
-
-    def test_approve_deploy_accepts_slash_merged_marker(self):
-        self.write_board(items=[{
-            "id": "item",
-            "builder": "grok",
-            "branch": "feat/item",
-            "title": "Slash marker",
-        }])
-        self.armed_result = (True, "ok")
-        (self.reviews / "item.txt").write_text("VERDICT: PASS\n", encoding="utf-8")
-        (self.merged / "feat__item.merged").write_text("merged\n", encoding="utf-8")
-        _name, outcome = self.run_one(self.record(
-            "approve_deploy",
-            {"item": "item", "version": "1.2.3"},
-            confirm_text="DEPLOY 1.2.3",
-        ))
-        self.assertTrue(outcome["ok"], outcome)
-        self.assertTrue(outcome["result"]["approved"])
-
-    def test_approve_deploy_records_approval_and_does_not_deploy(self):
-        self.write_board()
-        self.armed_result = (True, "ok")
-        (self.reviews / "wb-item.txt").write_text("note\nVERDICT: PASS WITH NOTES\n", encoding="utf-8")
-        (self.merged / "wb-item.merged").write_text("merged\n", encoding="utf-8")
-        _name, outcome = self.run_one(self.record(
-            "approve_deploy",
-            {"item": "wb-item", "version": "5.0.97"},
-            confirm_text="DEPLOY 5.0.97",
-        ))
-        self.assertTrue(outcome["ok"])
-        self.assertTrue(outcome["result"]["approved"])
-        line = self.cfg.approvals_log.read_text(encoding="utf-8").strip()
-        self.assertTrue(line.startswith("approved-deploy wb-item 5.0.97 sarge "))
-        self.assertEqual(self.launches, [])
-        self.assertEqual(self.argvs, [])
-        self.assertEqual(self.kills, [])
 
     def test_main_one_pass_exits_zero(self):
         keys = [

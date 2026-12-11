@@ -1,5 +1,21 @@
 # Changelog
 
+## [1.19.1] - 2026-12-02
+
+### Fixed
+
+- Show five-hour and weekly Claude usage for p1 and p2 with Pacific reset times and stale readings marked.
+- Show launcher queues, Cursor utilization, Composer trial counts, and the SuperGrok paid wait reason.
+- Show actual daily and weekly costs from the usage ledger. Missing totals display as a dash.
+- Show operational alerts and open questions under Needs Sarge. The Home tile counts those entries when the board supplies them.
+- Count paid builders separately from reviews, merge tests, and free lanes. Show when free lanes are paused.
+- Attribute Claude p2 activity to the correct job and account.
+- Show each item's model family, effort, account, cost, token counts, and latest review verdict when available.
+- Display the builder label inferred from live locks and run records.
+- Show the stage, reason, and current activity based on merge, review, and launcher evidence.
+- Show health for Claude p1, Claude p2, SuperGrok, Codex, and Cursor with block reasons and reset times when available.
+- Show free-tier daemon status and the age of the latest digest.
+
 ## [1.19.0] - 2026-11-30
 
 Work board v1: one live page for every builder job, lane, gate, merge and cost, fed by a

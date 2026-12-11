@@ -62,3 +62,7 @@ Safety and auth stay in `fix/tower-sidecar-exec` alone. It does not touch `sidec
 - Renaming the 64 merged marker files, collector timer install, and any armed-aircraft or gateway action.
 - `FileCache` refresh: not reproduced as a stuck cache.
 - Params, Dockerfiles, and compose were not modified. Disk labelling for host `/` already goes through `_host_root_vfs` (`sidecar/app.py:474-539`) so the old overlay-percent bug is not re-opened here.
+
+## Implementation status (plan audit 2026-12-02, local main 7a3580e, live 1.19.1)
+
+TWA-01 to TWA-23 are all merged on local main (merges c67ae9f, 9103af8, 29a9e64, f6e19c0, 179bcb5, 2f2eedd, plus daabc89 follow-up). TWA-24 was "not reproduced" and needed no change. The ALF-57 Work-tab data fix shipped as 1.19.1 (merge 7a3580e). Done 23 of 24, 1 not applicable.

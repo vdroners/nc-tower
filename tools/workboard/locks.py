@@ -142,14 +142,23 @@ def read_slots(jobs_dir: str, alive: Callable[[Optional[int]], bool] = pid_alive
             is_alive = False
 
         # Read .name file
-        name_file = path / f'.lock.s{slot}.name' if slot > 1 else path / '.lock.name'
+        name_file = lock_file.with_name(name + '.name')
         builder, job = _parse_name_file(name_file)
+        profile = None
+        if builder in {"claude", "cc", "ccjob"} and job:
+            prefix, separator, item = job.partition(":")
+            if prefix in {"p1", "p2"} and separator and item:
+                profile, job = prefix, item
+        try:
+            started_at = lock_file.stat().st_mtime
+        except OSError:
+            started_at = None
         # Cap job at 200 chars
         if job and len(job) > 200:
             job = job[:200]
 
         # Read .dir file
-        dir_file = path / f'.lock.s{slot}.dir' if slot > 1 else path / '.lock.dir'
+        dir_file = lock_file.with_name(name + '.dir')
         worktree = _read_worktree(dir_file)
 
         orphaned = pid is not None and not is_alive
@@ -159,6 +168,8 @@ def read_slots(jobs_dir: str, alive: Callable[[Optional[int]], bool] = pid_alive
             'pid': pid,
             'builder': builder,
             'job': job,
+            'profile': profile,
+            'started_at': started_at,
             'worktree': worktree,
             'alive': is_alive,
             'orphaned': orphaned,
@@ -246,9 +257,33 @@ def running_claw_jobs(cmdlines: Optional[Iterable[list[str]]] = None) -> list[st
     return sorted(jobs)
 
 
+def slot_kind(slot: dict) -> str:
+    job = slot.get("job") or ""
+    if slot.get("builder") in {"claw", "openclaw", "freetier"}:
+        return "free_lanes_running"
+    if job.startswith(("chain-", "mergetest-", "merge-test-")):
+        return "merge_tests"
+    if re.match(r"^(?:rev(?:c[0-9]*)?|gate|cg)-", job) or re.search(r"-composer-g[0-9]+$", job):
+        return "reviews"
+    return "builders_used"
+
+
 def builder_count(slots: list[dict], claw_jobs: list[str]) -> int:
-    """
-    Count alive slots + number of claw jobs.
-    """
-    alive_slots = sum(1 for s in slots if s.get('alive', False))
-    return alive_slots + len(claw_jobs)
+    free_jobs = set(claw_jobs)
+    return sum(slot.get("job") not in free_jobs and slot_kind(slot) == "builders_used"
+               for slot in slots if slot.get("alive"))
+
+
+def slot_summary(slots: list[dict], claw_jobs: list[str], maximum: int) -> dict:
+    running = [slot for slot in slots if slot.get("alive")]
+    free_jobs = set(claw_jobs)
+    free_jobs.update(slot["job"] for slot in running
+                     if slot_kind(slot) == "free_lanes_running" and slot.get("job"))
+    reviews = sum(slot_kind(slot) == "reviews" and slot.get("job") not in free_jobs for slot in running)
+    merges = sum(slot_kind(slot) == "merge_tests" and slot.get("job") not in free_jobs for slot in running)
+    builders = builder_count(running, claw_jobs)
+    return {
+        "used": builders, "max": maximum, "builders_used": builders, "builders_max": maximum,
+        "reviews": reviews, "merge_tests": merges, "free_lanes_running": len(free_jobs),
+        "paid_slots_used": builders + reviews + merges,
+    }

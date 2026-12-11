@@ -125,6 +125,10 @@ class TestNowDoing(unittest.TestCase):
     def test_falls_back_to_no_detail(self):
         self.assertEqual(now_doing([], None), "Working (no detail)")
 
+    def test_log_tail_does_not_publish_folded_credential_chunks(self):
+        text = "Request Bearer SampleA1\nSampleB2\nSampleC3\nSampleD4"
+        self.assertEqual(now_doing([], log_tail=text, activity="Queue activity"), "Queue activity")
+
     def test_cap_at_140(self):
         long_label = "Build the work board collector now doing template module " * 6
         out = now_doing([long_label])
