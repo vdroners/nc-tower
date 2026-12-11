@@ -144,14 +144,14 @@ export default {
 			pendingAction: null,
 			appColumns: [
 				{ key: 'appid', label: 'App' },
-				{ key: 'version', label: 'Version' },
+				{ key: 'version', label: 'Version', sortType: 'version' },
 				{ key: 'shipped', label: 'Origin' },
 				{ key: 'actions', label: '', align: 'end', sortable: false },
 			],
 			updateColumns: [
 				{ key: 'name', label: 'App' },
-				{ key: 'version', label: 'Installed' },
-				{ key: 'updateVersion', label: 'Available' },
+				{ key: 'version', label: 'Installed', sortType: 'version' },
+				{ key: 'updateVersion', label: 'Available', sortType: 'version' },
 				{ key: 'actions', label: '', align: 'end', sortable: false },
 			],
 		}

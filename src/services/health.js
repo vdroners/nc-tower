@@ -20,6 +20,38 @@ const LOG_CRIT_BYTES = 512 * 1024 * 1024
 const SIZE_UNITS = { B: 1, KB: 1024, MB: 1024 ** 2, GB: 1024 ** 3, TB: 1024 ** 4 }
 
 /**
+ * A list field the sidecar may return as {}, [null], or a bare object. Rows
+ * that are not plain objects are dropped, so one malformed row cannot break
+ * the whole section (or leave the banner stuck).
+ *
+ * @param {*} value raw list field
+ * @return {Array<object>} usable rows only
+ */
+function rows(value) {
+	return Array.isArray(value) ? value.filter((row) => row && typeof row === 'object') : []
+}
+
+/**
+ * A container row counts as complete only with a usable status.
+ *
+ * @param {object} container raw container row
+ * @return {boolean}
+ */
+function usableContainer(container) {
+	return typeof container.status === 'string' && container.status !== ''
+}
+
+/**
+ * A NAS mount row counts as complete only with a boolean reachability verdict.
+ *
+ * @param {object} mount raw nas_mounts row
+ * @return {boolean}
+ */
+function usableNasMount(mount) {
+	return typeof mount.ok === 'boolean'
+}
+
+/**
  * Nextcloud reports sizes pre-formatted ("103.73 MB"), so thresholds have to
  * parse them back.
  *
@@ -60,6 +92,20 @@ function overThreshold(value, warn, crit) {
 }
 
 /**
+ * @param {object} [raid] mdstat inventory
+ * @return {string} RAID status shown to the operator
+ */
+export function raidStatus(raid) {
+	if (raid?.raw_present === false || typeof raid?.degraded !== 'boolean') {
+		return 'unknown'
+	}
+	if (raid.degraded) {
+		return 'degraded'
+	}
+	return raid.arrays?.length ? 'ok' : 'none'
+}
+
+/**
  * @param {object} data collected section payloads
  * @param {object} [data.host] /tower/host
  * @param {object} [data.containers] /tower/containers
@@ -79,7 +125,12 @@ export function assess(data) {
 		}
 	}
 
-	const containers = data.containers?.containers || []
+	const containers = rows(data.containers?.containers)
+	// A row without any status cannot prove the container is healthy, so the
+	// check is incomplete rather than clear (an empty list stays complete).
+	if (containers.some((c) => !usableContainer(c))) {
+		add(WARN, 'Container status incomplete', 'a container row is missing its status', 'containers')
+	}
 	const unhealthy = containers.filter((c) => /unhealthy/i.test(c.status_raw || ''))
 	if (unhealthy.length) {
 		add(CRIT, `${unhealthy.length} container${unhealthy.length > 1 ? 's' : ''} unhealthy`,
@@ -137,7 +188,13 @@ export function assess(data) {
 		add(overThreshold(disk.temp_c, 55, 65), `${disk.device} ${disk.temp_c}°C`, 'drive running hot', 'smart')
 	}
 
-	for (const nas of data.smart?.nas_mounts || []) {
+	const nasMounts = rows(data.smart?.nas_mounts)
+	// Same as containers: a row without a reachability verdict is incomplete,
+	// not healthy. Valid empty lists stay complete.
+	if (nasMounts.some((mount) => !usableNasMount(mount))) {
+		add(WARN, 'NAS mount status incomplete', 'a mount row is missing its reachability', 'smart')
+	}
+	for (const nas of nasMounts) {
 		if (nas.ok === false) {
 			add(CRIT, `${nas.path} unreachable`, 'network mount is down', 'smart')
 		}
@@ -160,7 +217,7 @@ export function assess(data) {
 	}
 
 	// Prefer sidecar active_* (24 h, deduped). Fall back to raw recent for older sidecars.
-	const recent = data.inbox?.inbox_recent || []
+	const recent = rows(data.inbox?.inbox_recent)
 	const activeWarnings = data.inbox?.active_warnings
 	const activeCritical = data.inbox?.active_critical
 	const critical = activeCritical
@@ -261,6 +318,12 @@ export function assess(data) {
 			`loglevel=${loglevel} — nextcloud.log will grow unbounded`, 'system')
 	}
 
+	// available:false alone is "could not check" and stays quiet. malformed means
+	// the envelope parsed but a row was unusable, so zero apps is not All clear.
+	if (data.updates?.malformed) {
+		add(WARN, 'App update check incomplete',
+			data.updates.message || 'the store listing had unusable rows', 'apps')
+	}
 	const appUpdates = data.updates?.available === false ? 0 : (data.updates?.appscount || 0)
 	if (appUpdates) {
 		add(WARN, `${appUpdates} app update${appUpdates > 1 ? 's' : ''} available`,
@@ -268,10 +331,15 @@ export function assess(data) {
 	}
 
 	// 1.15.0 — host inventory + NC admin depth
-	if (data.storage?.raid?.degraded) {
+	const raid = data.storage?.raid
+	const storageRaidStatus = raidStatus(raid)
+	if (storageRaidStatus === 'degraded') {
+		const affected = (raid.arrays || []).filter((array) => array.degraded === true)
 		add(CRIT, 'RAID array degraded',
-			(data.storage.raid.arrays || []).map((a) => a.name || a.md).filter(Boolean).join(', ') || 'mdstat reports degraded',
+			affected.map((array) => array.name || array.md).filter(Boolean).join(', ') || 'mdstat reports degraded',
 			'host')
+	} else if (storageRaidStatus === 'unknown' && (raid || data.storage?.ok)) {
+		add(WARN, 'RAID status unknown', 'Could not read /proc/mdstat', 'host')
 	}
 	if (data.hardware?.os?.taint?.hardware_tainted) {
 		add(WARN, 'Kernel hardware-tainted',

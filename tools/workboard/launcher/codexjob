@@ -77,10 +77,21 @@ push_allowed() {
 # audit-nc-gcs / audit-nc_gcs / nc-gcs -> nc_gcs; audit-continuity -> continuity
 # First reviews/*.md path named in a prompt, if any.
 review_path_from_prompt() {
-  local f=$1 p
+  # Always return 0: under `set -e`, a missing path must not abort the launcher
+  # after pregate pass (rev-ortho-ux-measure-honest, 2026-12-04 4:17 AM PT).
+  local f=$1 p rel
   [ -f "$f" ] || return 0
   p=$(grep -oE '/home/vdroners/claude-jobs/reviews/[A-Za-z0-9._-]+\.md' "$f" | head -1) || true
-  [ -n "$p" ] && printf '%s\n' "$p"
+  if [ -z "$p" ]; then
+    rel=$(grep -oE 'reviews/[A-Za-z0-9._-]+\.md' "$f" | head -1) || true
+    if [ -n "$rel" ]; then
+      p="${reviews_dir}/${rel#reviews/}"
+    fi
+  fi
+  if [ -n "$p" ]; then
+    printf '%s\n' "$p"
+  fi
+  return 0
 }
 
 audit_app_from_name() {
@@ -220,6 +231,14 @@ if [ "${1:-}" = "--_run" ]; then
   report=${8:-}
   created_wt=${9:-}
 
+  # Refuse an empty name before taking the Codex lock or writing notify/.md
+  # (2026-12-04 04:40:29 PT: `codexjob --_run` with no name stole .lock,
+  # wrote done.log with a blank name, and jobqueue finish posted notify/.md).
+  if [ -z "$name" ]; then
+    echo "codexjob: refusing --_run with empty job name" >&2
+    exit 2
+  fi
+
   mkdir -p "$jobs_dir" "$reviews_dir"
   [ "$mode" = audit ] && mkdir -p "$audit_dir"
   lock="${JOB_LOCK:-${jobs_dir}/.lock}"
@@ -316,7 +335,7 @@ if [ "${1:-}" = "--_run" ]; then
     fi
     if [ -n "$report" ] && [ ! -s "$report" ]; then
       mkdir -p "$(dirname "$report")"
-      if [ -s "$last_msg" ]; then
+      if [ -s "$last_msg" ] && grep -Ei -q '^VERDICT:[[:space:]]*[^[:space:]]' "$last_msg"; then
         cp "$last_msg" "$report"
         echo "===== recovered report from last message -> ${report} =====" >> "$log"
       else
@@ -336,7 +355,14 @@ for line in open(log, errors="replace"):
     if obj.get("type") == "item.completed" and item.get("type") == "agent_message" and item.get("text"):
         texts.append(item["text"])
 if texts:
-    open(dest, "w").write(texts[-1].rstrip() + "\n")
+    msg = texts[-1].rstrip() + "\n"
+    import re as _re
+    if _re.search(r"(?im)^VERDICT:\s*\S", msg):
+        open(dest, "w").write(msg)
+    else:
+        # Do not create a review file from a non-verdict last message
+        # (rev-wp-u3 2026-12-04: recovered Composer-required refusal looked like a report).
+        pass
 ' "$log" "$report" || true
         [ -s "$report" ] && echo "===== recovered report from log -> ${report} =====" >> "$log"
       fi
@@ -418,6 +444,43 @@ done
 name=$1; pf=$2; dir=${3:-$repo_default}
 [ -n "$name" ] && [ -f "$pf" ] || { echo "usage: codexjob [--audit|--review] <name> <prompt-file> [dir]"; exit 1; }
 
+# WP-S2 (Sarge 2026-12-03 9:36 AM PT; fix r1, gate F2): Codex credit spend needs a Work
+# page approval (~/claude-jobs/approvals/overage-codex.json). `overage_approval.py
+# codex-gate` reads the newest Codex rate-limit snapshot (~/.codex/sessions rollouts):
+# a spent window with credits available and no valid codex approval refuses, and so
+# does no readable snapshot (fail closed). Runs BEFORE the priority hook, pregate, the
+# lock, the log, the tmux window and any file write. Exit 2 + BLOCKED: is a normal
+# jobqueue tick outcome (launch_is_blocked); the job stays queued. A missing reader
+# refuses too. A window that fills mid-job is not stopped here (paid_wait path below).
+# Fix r2 (gate F1): one Codex home for the gate and the launched Codex. The gate
+# reads this exact value and the tmux window gets it below, so the window cannot
+# fall back to the tmux server's environment.
+codex_home=${CODEX_HOME:-$HOME/.codex}
+oa_py="$(dirname "$self")/overage_approval.py"
+[ -f "$oa_py" ] || oa_py="${HOME}/.local/bin/overage_approval.py"
+oa_rc=0
+oa_out=$(CODEX_HOME="$codex_home" python3 "$oa_py" codex-gate 2>/dev/null) || oa_rc=$?
+codex_overage=$(printf '%s\n' "$oa_out" | sed -n 's/^codex_overage=//p' | head -1)
+case "$codex_overage" in approved|off) ;; *) [ "$oa_rc" -ne 0 ] || oa_rc=1 ;; esac
+if [ "$oa_rc" -ne 0 ]; then
+  echo "BLOCKED: Codex overage gate refused (rc=$oa_rc): $(printf '%s\n' "$oa_out" | sed -n 's/^codex_overage_reason=//p' | head -1)"
+  exit 2
+fi
+unset oa_rc oa_out
+
+# Unified Codex priority (jobadvance yield-check). Same engine as joblock.sh.
+# Fail-open on errors; only exit 3 defers. CODEX_PRIORITY_SKIP=1 bypasses this hook.
+# joblock.sh also yield-checks on acquire; this catches any codexjob path that
+# reaches here first. Read-only: no double launch.
+if [ "${CODEX_PRIORITY_SKIP:-0}" != 1 ] && [ -x "${JOBADVANCE_BIN:-$HOME/.local/bin}/jobadvance.py" ]; then
+  _yrc=0
+  /usr/bin/python3 "${JOBADVANCE_BIN:-$HOME/.local/bin}/jobadvance.py" yield-check --name "$name" || _yrc=$?
+  if [ "$_yrc" = 3 ]; then
+    exit 3
+  fi
+  unset _yrc
+fi
+
 # Flags (--audit / --review) already set $mode. Infer from env or the job name only
 # when the caller left the default build mode.
 if [ "$mode" = build ]; then
@@ -426,6 +489,13 @@ if [ "$mode" = build ]; then
   elif [ "${CODEX_REVIEW:-0}" = 1 ] || is_review_name "$name"; then
     mode=review
   fi
+fi
+
+# Cheap pre-gate checks on the BUILD worktree before a paid review (and before
+# a detached review worktree is created). Exit 10: skip the gate, go to the fix round.
+if [ "$mode" = review ] && [ -f "$HOME/.local/bin/gatehook.sh" ]; then
+  . "$HOME/.local/bin/gatehook.sh"
+  gatehook_maybe_pregate_for_launch "$name" "$dir" || exit $?
 fi
 
 model=${CODEX_MODEL:-gpt-6.2-sol}
@@ -520,6 +590,12 @@ wrapped="${jobs_dir}/.wrap-codex-${name}.txt"
 progress="${jobs_dir}/${name}.progress.md"
 mkdir -p "$jobs_dir"
 write_wrapped_prompt "$wrapped" "$pf" "$model" "$effort" "$mode" "$progress" "$report"
+if [ "$mode" = review ] && [ -f "$HOME/.local/bin/gatehook.sh" ]; then
+  . "$HOME/.local/bin/gatehook.sh" 2>/dev/null || true
+  if type gatehook_append_findings_block >/dev/null 2>&1; then
+    gatehook_append_findings_block "$wrapped" "$(gatehook_slice_name "$name")"
+  fi
+fi
 if [ -f "$rr_hook" ]; then
   bash "$rr_hook" warn --prompt "$pf" --log "$log" || true
 fi
@@ -542,6 +618,6 @@ keepwt=${CODEX_AUDIT_KEEP_WT:-0}
 keeprev=${CODEX_REVIEW_KEEP_WT:-0}
 revsbx=${CODEX_REVIEW_SANDBOX:-danger-full-access}
 tmux has-session -t cc 2>/dev/null || tmux new-session -d -s cc -n home
-tmux new-window -t cc -n "codex-$name" "PATH=${node_bin}:\$PATH CODEX_MODEL=$model CODEX_EFFORT=$effort CODEX_BIN=$cbin CODEX_AUDIT_KEEP_WT=$keepwt CODEX_REVIEW_KEEP_WT=$keeprev CODEX_REVIEW_SANDBOX=$revsbx CODEX_AUDIT_SANDBOX=${CODEX_AUDIT_SANDBOX:-read-only} JOB_LOCK=\"$lock\" $self --_run \"$name\" \"$dir\" \"$log\" \"$wrapped\" \"$progress\" \"$mode\" \"$report\" \"$created_wt\"; exec bash"
+tmux new-window -t cc -n "codex-$name" "PATH=${node_bin}:\$PATH CODEX_HOME=$(printf %q "$codex_home") CODEX_MODEL=$model CODEX_EFFORT=$effort CODEX_BIN=$cbin CODEX_AUDIT_KEEP_WT=$keepwt CODEX_REVIEW_KEEP_WT=$keeprev CODEX_REVIEW_SANDBOX=$revsbx CODEX_AUDIT_SANDBOX=${CODEX_AUDIT_SANDBOX:-read-only} JOB_LOCK=\"$lock\" $self --_run \"$name\" \"$dir\" \"$log\" \"$wrapped\" \"$progress\" \"$mode\" \"$report\" \"$created_wt\"; exec bash"
 joblock_wait_handoff "$lock" $$ || true
-echo "started slot$slot tmux cc:codex-$name model=$model effort=$effort mode=$mode $push_note log=$log${report:+ report=$report}${created_wt:+ worktree=$created_wt}"
+echo "started slot$slot tmux cc:codex-$name model=$model effort=$effort mode=$mode overage=$codex_overage $push_note log=$log${report:+ report=$report}${created_wt:+ worktree=$created_wt}"

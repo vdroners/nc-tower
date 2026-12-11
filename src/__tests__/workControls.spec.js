@@ -240,88 +240,40 @@ describe('Work controls', () => {
 		document.body.replaceChildren()
 	})
 
-	it('pauses after the current job and does not offer resume while the runner is up', async () => {
-		const vm = await mount()
-		expect(vm.$el.textContent).toContain('Runner running')
-		expect(vm.$el.querySelector('[data-verb="fu_queue_resume"]')).toBeNull()
-		vm.$el.querySelector('[data-verb="fu_queue_pause"]').click()
-		await Vue.nextTick()
-		const box = dialog(vm.$el)
-		expect(box.textContent).toContain('Pause after FU-4 finishes? Nothing running is stopped.')
-		box.querySelector('.nc-tower-work-confirm').click()
-		await vi.waitFor(() => {
-			expect(vm.$el.textContent).toContain('requested -> done')
-		})
-		const body = axios.post.mock.calls[0][1]
-		expect(body.verb).toBe('fu_queue_pause')
-		expect(body.args).toEqual({ queue: 'fu-queue' })
-	})
-
-	it('says a paused queue with no live runner starts a new runner', async () => {
+	// Sarge r2 ruling (work-page-redesign.md F7): the retired FU queue and its
+	// Start runner, Pause, Save order, and drag-reorder controls are removed.
+	it('does not render the retired FU queue controls', async () => {
 		fetchBoard.mockResolvedValue(board({
 			queues: [{
 				id: 'fu-queue',
-				state: 'paused',
-				paused: true,
-				runner_alive: false,
-				waiting: 8,
-				first: 'A3',
-				remaining: 8,
-			}],
-		}))
-		const vm = await mount()
-		expect(vm.$el.querySelector('.nc-tower-work-runner')).toBeNull()
-		const button = vm.$el.querySelector('[data-verb="fu_queue_resume"]')
-		expect(button.textContent).toBe('Start runner')
-		expect(button.textContent.toLowerCase()).not.toContain('resume')
-		button.click()
-		await Vue.nextTick()
-		const box = dialog(vm.$el)
-		expect(box.textContent).toContain('Starts a new runner for 8 waiting rows (A3 first)')
-		expect(box.textContent.toLowerCase()).not.toContain('resume')
-	})
-
-	it('uses the same new-runner wording when there is no runner', async () => {
-		fetchBoard.mockResolvedValue(board({
-			queues: [{
-				id: 'fu-queue',
-				state: 'no runner',
+				state: 'running',
 				paused: false,
-				runner_alive: false,
-				waiting: 3,
-				first: 'B1',
+				runner_alive: true,
+				current: 'FU-4',
+				remaining: 8,
+				rows: [
+					{ id: 'started-row', title: 'Started row', state: 'STARTED' },
+					{ id: 'beta', title: 'Beta row', state: 'queued' },
+				],
 			}],
 		}))
 		const vm = await mount()
-		vm.$el.querySelector('[data-verb="fu_queue_resume"]').click()
-		await Vue.nextTick()
-		const box = dialog(vm.$el)
-		expect(box.textContent).toContain('Starts a new runner for 3 waiting rows (B1 first)')
-		expect(box.textContent.toLowerCase()).not.toContain('resume')
+		expect(vm.$el.querySelector('[data-verb="fu_queue_pause"]')).toBeNull()
+		expect(vm.$el.querySelector('[data-verb="fu_queue_resume"]')).toBeNull()
+		expect(vm.$el.querySelector('[data-verb="reorder_queue"]')).toBeNull()
+		expect(vm.$el.textContent).not.toContain('Start runner')
+		expect(vm.$el.textContent).not.toContain('Save order')
+		expect(vm.$el.textContent).not.toContain('Runner running')
+		expect(vm.$el.querySelector('.nc-tower-work-order')).toBeNull()
 	})
 
-	it('keeps the approve button disabled until the typed text matches', async () => {
+	it('does not offer the retired approve deploy control', async () => {
 		const vm = await mount()
-		card(vm.$el, 'Ship the tower').querySelector('[data-verb="approve_deploy"]').click()
-		await Vue.nextTick()
-		const box = dialog(vm.$el)
-		expect(box.textContent).toContain('The server refuses if anything is armed or airborne.')
-		expect(box.textContent).toContain('Alfred still runs the deploy.')
-		const button = box.querySelector('.nc-tower-work-confirm')
-		const input = box.querySelector('.nc-tower-work-deploy')
-		expect(button.disabled).toBe(true)
-		await typeInto(input, 'DEPLOY 5.0.9')
-		expect(button.disabled).toBe(true)
-		await typeInto(input, 'deploy 5.0.97')
-		expect(button.disabled).toBe(true)
-		await typeInto(input, 'DEPLOY 5.0.97 ')
-		expect(button.disabled).toBe(true)
-		await typeInto(input, 'DEPLOY 5.0.97')
-		expect(button.disabled).toBe(false)
-		button.click()
-		await vi.waitFor(() => expect(axios.post).toHaveBeenCalled())
-		expect(axios.post.mock.calls[0][1].confirm_text).toBe('DEPLOY 5.0.97')
-		expect(axios.post.mock.calls[0][1].args).toEqual({ item: 'ship', version: '5.0.97' })
+		const ship = card(vm.$el, 'Ship the tower')
+		expect(ship).toBeTruthy()
+		expect(ship.querySelector('[data-verb="approve_deploy"]')).toBeNull()
+		expect(vm.$el.querySelector('[data-verb="approve_deploy"]')).toBeNull()
+		expect(vm.$el.textContent).not.toContain('Approve deploy')
 	})
 
 	it('requires a reason before stop, and a phone hold of 5 seconds', async () => {
@@ -365,64 +317,6 @@ describe('Work controls', () => {
 		expect(axios.post.mock.calls[0][1].verb).toBe('stop_job')
 		expect(axios.post.mock.calls[0][1].reason).toBe('stuck on the checklist')
 		expect(axios.post.mock.calls[0][1].args).toEqual({ item: 'signed-amend' })
-	})
-
-	it('lists the old order and the new order, and a STARTed row stays put', async () => {
-		fetchBoard.mockResolvedValue(board({
-			queues: [{
-				id: 'fu-queue',
-				state: 'paused',
-				paused: true,
-				runner_alive: false,
-				rows: [
-					{ id: 'started-row', title: 'Started row', state: 'STARTED' },
-					{ id: 'beta', title: 'Beta row', state: 'queued' },
-					{ id: 'gamma', title: 'Gamma row', state: 'queued' },
-				],
-			}],
-		}))
-		const vm = await mount()
-		const order = vm.$el.querySelector('.nc-tower-work-order')
-		const ids = () => [...order.querySelectorAll('.nc-tower-work-order__row')].map((el) => el.getAttribute('data-id'))
-		expect(ids()).toEqual(['started-row', 'beta', 'gamma'])
-		const started = order.querySelector('[data-id="started-row"]')
-		expect(started.getAttribute('data-started')).toBe('true')
-		const up = [...started.querySelectorAll('button')].find((button) => button.textContent === 'Up')
-		expect(up.disabled).toBe(true)
-		up.click()
-		await Vue.nextTick()
-		expect(ids()).toEqual(['started-row', 'beta', 'gamma'])
-		started.dispatchEvent(new Event('dragstart', { bubbles: true }))
-		order.querySelector('[data-id="beta"]').dispatchEvent(new Event('drop', { bubbles: true }))
-		await Vue.nextTick()
-		expect(ids()).toEqual(['started-row', 'beta', 'gamma'])
-
-		const beta = order.querySelector('[data-id="beta"]')
-		beta.dispatchEvent(new Event('dragstart', { bubbles: true }))
-		order.querySelector('[data-id="gamma"]').dispatchEvent(new Event('drop', { bubbles: true }))
-		await Vue.nextTick()
-		expect(ids()).toEqual(['started-row', 'gamma', 'beta'])
-		const gammaDown = [...order.querySelector('[data-id="gamma"]').querySelectorAll('button')]
-			.find((button) => button.textContent === 'Down')
-		gammaDown.click()
-		await Vue.nextTick()
-		expect(ids()).toEqual(['started-row', 'beta', 'gamma'])
-
-		const gamma = order.querySelector('[data-id="gamma"]')
-		const gammaUp = [...gamma.querySelectorAll('button')].find((button) => button.textContent === 'Up')
-		gammaUp.click()
-		await Vue.nextTick()
-		expect(ids()).toEqual(['started-row', 'gamma', 'beta'])
-		order.querySelector('[data-verb="reorder_queue"]').click()
-		await Vue.nextTick()
-		const box = dialog(vm.$el)
-		expect(box.textContent).toContain('Old: beta, gamma')
-		expect(box.textContent).toContain('New: gamma, beta')
-		expect(box.textContent).toContain('beta -> gamma')
-		expect(box.textContent).toContain('gamma -> beta')
-		box.querySelector('.nc-tower-work-confirm').click()
-		await vi.waitFor(() => expect(axios.post).toHaveBeenCalled())
-		expect(axios.post.mock.calls[0][1].args).toEqual({ queue: 'fu-queue', order: ['gamma', 'beta'] })
 	})
 
 	it('disables OpenClaw for a security row and shows that builder usage', async () => {
@@ -511,8 +405,9 @@ describe('Work controls', () => {
 	it('shows the 429 and 403 reasons on the control that was clicked', async () => {
 		axios.post.mockRejectedValueOnce({ response: { status: 429, data: { error: 'rate_limited' } } })
 		const vm = await mount()
-		vm.$el.querySelector('[data-verb="fu_queue_pause"]').click()
+		vm.$el.querySelector('[data-verb="answer_needs_sarge"]').click()
 		await Vue.nextTick()
+		await typeInto(dialog(vm.$el).querySelector('.nc-tower-work-answer'), 'hold')
 		dialog(vm.$el).querySelector('.nc-tower-work-confirm').click()
 		await vi.waitFor(() => {
 			expect(vm.$el.textContent).toContain('Too many requests, wait a minute')
@@ -533,8 +428,9 @@ describe('Work controls', () => {
 			release = resolve
 		}))
 		const vm = await mount()
-		vm.$el.querySelector('[data-verb="fu_queue_pause"]').click()
+		vm.$el.querySelector('[data-verb="answer_needs_sarge"]').click()
 		await Vue.nextTick()
+		await typeInto(dialog(vm.$el).querySelector('.nc-tower-work-answer'), 'hold')
 		const button = dialog(vm.$el).querySelector('.nc-tower-work-confirm')
 		button.click()
 		button.click()
@@ -543,6 +439,79 @@ describe('Work controls', () => {
 		expect(button.disabled).toBe(true)
 		release({ data: { ok: true, uuid: UUID } })
 		await vi.waitFor(() => expect(axios.get).toHaveBeenCalled())
+		expect(axios.post).toHaveBeenCalledTimes(1)
+	})
+
+	it.each([1280, 1024])('checks the same accepted dialog command after timeout at %i px', async (width) => {
+		setWidth(width)
+		const vm = await mount()
+		vi.useFakeTimers()
+		const active = card(vm.$el, 'NC Sim multi-vehicle infra')
+		const markGrade = active.querySelector('[data-verb="mark_grade"]')
+		const otherId = '22222222-2222-4222-8222-222222222222'
+		axios.get.mockResolvedValue({ data: { ok: true, state: 'pending', uuid: UUID } })
+		markGrade.click()
+		await Vue.nextTick()
+		const box = dialog(vm.$el)
+		await choose(box.querySelector('.nc-tower-work-grade'), 'B')
+		box.querySelector('.nc-tower-work-confirm').click()
+		await vi.advanceTimersByTimeAsync(60000)
+
+		expect(active.textContent).toContain('Timed out')
+		expect(markGrade.disabled).toBe(true)
+		expect(axios.post).toHaveBeenCalledTimes(1)
+		const followUp = () => vm.$el.querySelector('[data-command-id="' + UUID + '"] button')
+		expect(followUp().textContent).toBe('Check status')
+
+		// The original command's status request gets an unrelated terminal reply.
+		axios.get.mockResolvedValueOnce({ data: { ok: true, state: 'done', uuid: otherId } })
+		followUp().click()
+		await vi.advanceTimersByTimeAsync(0)
+		expect(active.textContent).toContain('Command status ID did not match')
+		expect(markGrade.disabled).toBe(true)
+		expect(active.textContent).not.toContain('requested -> done')
+
+		// Another card can submit a command while this one awaits its result.
+		const problem = card(vm.$el, 'Fix the doubled name on card 166')
+		axios.post.mockResolvedValueOnce({ data: { ok: true, uuid: otherId } })
+		axios.get.mockResolvedValueOnce({ data: { ok: true, state: 'done', uuid: otherId } })
+		problem.querySelector('[data-verb="ack_problem"]').click()
+		await vi.advanceTimersByTimeAsync(0)
+		expect(problem.textContent).toContain('requested -> done')
+		expect(active.textContent).not.toContain('requested -> done')
+
+		axios.get.mockResolvedValueOnce({ data: { ok: true, state: 'refused', uuid: UUID, reason: 'stale_board' } })
+		followUp().click()
+		await vi.advanceTimersByTimeAsync(0)
+		expect(axios.get).toHaveBeenLastCalledWith('/apps/nc_tower/tower/workboard/command/' + UUID)
+		expect(axios.post).toHaveBeenCalledTimes(2)
+		expect(active.textContent).toContain('refused (stale_board)')
+		expect(problem.textContent).toContain('requested -> done')
+		expect(markGrade.disabled).toBe(false)
+		expect(followUp()).toBeNull()
+	})
+
+	it('keeps a direct command available for a status check after a read error', async () => {
+		const vm = await mount()
+		vi.useFakeTimers()
+		const problem = card(vm.$el, 'Fix the doubled name on card 166')
+		const acknowledge = problem.querySelector('[data-verb="ack_problem"]')
+		axios.get.mockRejectedValueOnce(new Error('Status unavailable'))
+		acknowledge.click()
+		await vi.advanceTimersByTimeAsync(0)
+		expect(problem.textContent).toContain('Status unavailable')
+		expect(acknowledge.disabled).toBe(true)
+		const checkStatus = () => vm.$el.querySelector('[data-command-id="' + UUID + '"] button')
+		axios.get.mockResolvedValueOnce({ data: { ok: true, state: 'unknown', uuid: UUID } })
+		checkStatus().click()
+		await vi.advanceTimersByTimeAsync(0)
+		expect(problem.textContent).toContain('Status unknown')
+		expect(acknowledge.disabled).toBe(true)
+
+		checkStatus().click()
+		await vi.advanceTimersByTimeAsync(0)
+		expect(problem.textContent).toContain('requested -> done')
+		expect(acknowledge.disabled).toBe(false)
 		expect(axios.post).toHaveBeenCalledTimes(1)
 	})
 
@@ -577,7 +546,7 @@ describe('Work controls', () => {
 
 	it('is an NcDialog with labelled actions and closes on Escape', async () => {
 		const vm = await mount()
-		vm.$el.querySelector('[data-verb="fu_queue_pause"]').click()
+		vm.$el.querySelector('[data-verb="answer_needs_sarge"]').click()
 		await Vue.nextTick()
 		const box = dialog(vm.$el)
 		expect(findNamed(vm, 'NcDialog')).toBeTruthy()
@@ -589,7 +558,7 @@ describe('Work controls', () => {
 		expect(cancel.textContent.trim()).toBe('Cancel')
 		expect(confirm.tagName).toBe('BUTTON')
 		expect(confirm.className).toContain('button-vue')
-		expect(confirm.textContent.trim()).toBe('Pause')
+		expect(confirm.textContent.trim()).toBe('Send answer')
 		window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
 		await vi.waitFor(() => {
 			expect(vm.$el.querySelector('.nc-tower-work-dialog')).toBeNull()
@@ -616,12 +585,7 @@ describe('Work controls', () => {
 		dialog(vm.$el).querySelector('.nc-tower-work-cancel').click()
 		await Vue.nextTick()
 
-		card(vm.$el, 'Ship the tower').querySelector('[data-verb="approve_deploy"]').click()
-		await vi.waitFor(() => {
-			const typed = dialog(vm.$el).querySelector('.nc-tower-work-deploy')
-			expect(document.activeElement).toBe(typed)
-			expect(findNamed(vm, 'NcTextField')).toBeTruthy()
-		})
+		expect(card(vm.$el, 'Ship the tower').querySelector('[data-verb="approve_deploy"]')).toBeNull()
 	})
 
 	it('renders board text as text when the title looks like markup', async () => {

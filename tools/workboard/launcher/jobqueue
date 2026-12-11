@@ -23,7 +23,7 @@ second_opus_under). Never Fable, never openclaw*. Never merges, pushes, deploys 
 """
 import fcntl, glob, json, os, re, subprocess, sys, time, urllib.error, urllib.request
 from datetime import datetime
-import importlib.util
+import importlib.machinery, importlib.util
 _tl = None
 try:
     _tl_spec = importlib.util.spec_from_file_location(
@@ -89,7 +89,7 @@ def _webhook_headers(key, mode):
         return {"X-Webhook-Key": key, "Content-Type": "application/json"}
     return {"Authorization": key, "Content-Type": "application/json"}
 
-def notify_webhook(job, status, summary, notify_file, finished_at=None, header_mode="bearer"):
+def notify_webhook(job, status, summary, notify_file, finished_at=None, header_mode="bearer", extra=None):
     """POST a finish notice. Never raises; never logs secrets. Returns HTTP status or None."""
     try:
         creds = load_webhook_env()
@@ -107,6 +107,7 @@ def notify_webhook(job, status, summary, notify_file, finished_at=None, header_m
             "summary": summary,
             "notify_file": notify_file,
         }
+        if extra: payload.update(extra)   # wakegate: {"wake": true, "wake_lines": [...]}
         data = json.dumps(payload).encode()
         headers = _webhook_headers(key, header_mode)
         last_code = None
@@ -138,6 +139,20 @@ def notify_webhook(job, status, summary, notify_file, finished_at=None, header_m
     except Exception as e:
         ticklog(f"webhook POST failed for job={job} {type(e).__name__}")
         return None
+def _wakegate(tool, job, info, npath, chained):
+    """wakegate (Sarge 2026-12-02): run the local triage classifier before any webhook POST.
+    Returns the decision dict, or None when the gate cannot run (fail-open: the caller then POSTs as before)."""
+    try:
+        l = importlib.machinery.SourceFileLoader("wakegate", f"{BIN}/wakegate.py")
+        spec = importlib.util.spec_from_loader("wakegate", l); wg = importlib.util.module_from_spec(spec)
+        sys.dont_write_bytecode = True; l.exec_module(wg)
+        d = wg.decide(job, tool, info.get("status") or "", npath, chained=chained,
+                      guard=bool(info.get("guard")), overage=bool(info.get("overage")))
+        return d, wg
+    except Exception as e:
+        ticklog(f"wakegate unavailable for job={job} {type(e).__name__}: posting (fail-open)")
+        return None
+
 def sh(*a, cwd=None):
     r = subprocess.run(list(a), capture_output=True, text=True, cwd=cwd)
     return r.returncode, r.stdout.strip()
@@ -798,9 +813,15 @@ def main():
             if chained and normal:
                 ticklog(f"webhook skipped for job={a[2]}: chained (NO_WEBHOOK), status={info['status']}")
             else:
-                notify_webhook(job=a[2], status=info["status"],
-                               summary=f"{a[2]} finished ({a[1]}): {info['status']}",
-                               notify_file=npath)
+                _g = _wakegate(a[1], a[2], info, npath, chained)
+                if _g is None or _g[0]["wake"]:
+                    notify_webhook(job=a[2], status=info["status"],
+                                   summary=f"{a[2]} finished ({a[1]}): {info['status']}",
+                                   notify_file=npath,
+                                   extra=({"wake": True, "wake_lines": [_g[0]["line"]]} if _g else None))
+                else:
+                    _g[1].log_suppressed(_g[0])
+                    ticklog(f"webhook suppressed for job={a[2]}: wake=false level={_g[0]['level']} ({_g[0]['reason']})")
         except Exception as e:
             ticklog(f"webhook POST failed for job={a[2]} {type(e).__name__}")
         try:

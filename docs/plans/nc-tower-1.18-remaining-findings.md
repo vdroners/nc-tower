@@ -129,3 +129,20 @@ template-ref check unless you log one in.
 - Recreate the sidecar from the host shell for `inventory.py`/`app.py` changes (single-file
   bind-mount inode gotcha); deploy the app; confirm no container crashed.
 - Ship as a single version bump; check the plan into `docs/plans/`, update CHANGELOG/README.
+
+## Implementation status (plan audit 2026-12-02, local main 7a3580e, live 1.19.1)
+
+Cross-checked against code on local main. Done 8, partial 1, not implemented or not verified 4.
+
+- DONE: P0 explicit admin enforcement. Shipped as gate G36 with a ForbiddenMiddleware (`tools/tower-api-gates.php:121-129`), not G35.
+- DONE: inert `#[AdminRequired]` removed (no match under `lib/`).
+- DONE: posture "Logged in" From column joins `parts[4:]` (`sidecar/inventory.py:553-555`).
+- DONE: Helper.php stray attributes removed (`lib/Controller/Helper.php:19` comment).
+- DONE: `docker_image_remove` has no second `elif`.
+- DONE: dead routes dropped (`/appsasc`, `/updateapp`, `/islogcleaner`, `/widgetinfo`, `/userlist` are gone from `appinfo/routes.php`); `/isnoti` kept.
+- DONE: `min-version="34"` in `appinfo/info.xml:35`.
+- PARTIAL: Mem/swap bars. `src/views/Ops.vue:196-198` has a Memory UsageBar in the container stats, not confirmed in the "Host and storage" chips.
+- NOT VERIFIED: watched-path mount labeling for `/` in `/host/mounts`.
+- NOT IMPLEMENTED: chassis-fan history sparkline (route `/tower/chassis-fan/history` still exists, nothing in `src/` consumes it).
+- NOT IMPLEMENTED: GPU-temp sparkline.
+- NOT VERIFIED: inline Stats/SMART panels under the clicked row.
