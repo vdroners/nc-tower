@@ -319,6 +319,48 @@ describe('Work controls', () => {
 		expect(axios.post.mock.calls[0][1].args).toEqual({ item: 'signed-amend' })
 	})
 
+	it('holds the compact stop by keyboard: Enter/Space confirm at 5s, early release, blur and repeat do not', async () => {
+		const vm = await mount()
+		setWidth(375)
+		window.dispatchEvent(new Event('resize'))
+		await Vue.nextTick()
+		card(vm.$el, 'Let a signed preflight be amended').querySelector('[data-verb="stop_job"]').click()
+		await Vue.nextTick()
+		const box = dialog(vm.$el)
+		const hold = box.querySelector('.nc-tower-work-hold')
+		const key = (type, k, extra = {}) => hold.dispatchEvent(new KeyboardEvent(type, { key: k, bubbles: true, cancelable: true, ...extra }))
+
+		vi.useFakeTimers()
+		// no reason: blocked
+		key('keydown', ' ')
+		await vi.advanceTimersByTimeAsync(6000)
+		expect(axios.post).not.toHaveBeenCalled()
+
+		await typeInto(box.querySelector('.nc-tower-work-reason'), 'stuck on the checklist')
+
+		// early release cancels
+		key('keydown', 'Enter')
+		await vi.advanceTimersByTimeAsync(4000)
+		key('keyup', 'Enter')
+		await vi.advanceTimersByTimeAsync(3000)
+		expect(axios.post).not.toHaveBeenCalled()
+
+		// focus leaving the button cancels
+		key('keydown', ' ')
+		await vi.advanceTimersByTimeAsync(4000)
+		hold.dispatchEvent(new FocusEvent('blur'))
+		await vi.advanceTimersByTimeAsync(3000)
+		expect(axios.post).not.toHaveBeenCalled()
+
+		// key repeat does not restart the timer; full hold confirms once
+		key('keydown', ' ')
+		await vi.advanceTimersByTimeAsync(3000)
+		key('keydown', ' ', { repeat: true })
+		await vi.advanceTimersByTimeAsync(2000)
+		expect(axios.post).toHaveBeenCalledTimes(1)
+		expect(axios.post.mock.calls[0][1].verb).toBe('stop_job')
+	})
+
 	it('disables OpenClaw for a security row and shows that builder usage', async () => {
 		const vm = await mount()
 		card(vm.$el, 'Security review').querySelector('[data-verb="move_builder"]').click()

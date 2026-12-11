@@ -96,6 +96,7 @@
 				@pointercancel="endHold"
 				@keydown="onHoldKey"
 				@keyup="onHoldKeyUp"
+				@blur="endHold"
 				@click.prevent>
 				Hold to confirm
 			</NcButton>
