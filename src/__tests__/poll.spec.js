@@ -11,6 +11,18 @@ import Poller from '../services/poll.js'
 
 // Deferred helper: resolve() settles the loader on demand so tests control
 // the exact order in which overlapping requests finish.
+// start() touches document; give bare-node runs a minimal stand-in so the
+// spec behaves the same with or without happy-dom installed.
+const ensureDocument = () => {
+	if (typeof document === 'undefined') {
+		vi.stubGlobal('document', {
+			visibilityState: 'visible',
+			addEventListener: () => {},
+			removeEventListener: () => {},
+		})
+	}
+}
+
 const deferred = () => {
 	let resolve
 	let reject
@@ -41,73 +53,99 @@ describe('Poller generation lock', () => {
 		expect(state.value).toBe('fresh')
 	})
 
-	it('ignores a stale run that settles after a newer run of the same task', async () => {
+	it('never overlaps runs of one task and ends on the newest response', async () => {
 		const poller = new Poller()
 		const state = { value: null }
-		const first = deferred()
-		const second = deferred()
-		poller.add('host', makeLoader(poller, 'host', first, state, 'old'))
-		const run1 = poller.run('host')
-		poller.add('host', makeLoader(poller, 'host', second, state, 'new'))
-		const run2 = poller.run('host')
-		second.resolve() // newer response arrives first and applies
-		await run2
-		expect(state.value).toBe('new')
-		first.resolve() // stale response arrives last; must not clobber
-		await run1
-		expect(state.value).toBe('new')
-	})
-
-	it('does not let a slow older refresh() clobber a newer refresh() result', async () => {
-		const poller = new Poller()
-		const state = { value: null }
-		const oldGate = deferred()
-		const newGate = deferred()
-		const gates = [oldGate, newGate]
-		const labels = ['old', 'new']
+		const gates = [deferred(), deferred()]
 		let call = 0
-		poller.add('smart', () => {
+		let live = 0
+		let peak = 0
+		// Existing-style loader: writes state directly, no generation check.
+		poller.add('host', async () => {
 			const index = call
 			call += 1
-			return makeLoader(poller, 'smart', gates[index], state, labels[index])()
+			live += 1
+			peak = Math.max(peak, live)
+			const value = await gates[index].promise
+			state.value = value
+			live -= 1
 		})
-		const refreshOld = poller.refresh('smart')
-		const refreshNew = poller.refresh('smart')
-		newGate.resolve()
-		await refreshNew
-		expect(state.value).toBe('new')
-		oldGate.resolve()
-		await refreshOld
-		expect(state.value).toBe('new')
+		const run1 = poller.run('host')
+		const run2 = poller.refresh('host')
+		expect(call).toBe(1) // second run waits for the first
+		gates[0].resolve('older')
+		await run1
+		await Promise.resolve()
+		expect(call).toBe(2)
+		gates[1].resolve('newer')
+		await run2
+		expect(state.value).toBe('newer')
+		expect(peak).toBe(1)
 	})
 
-	it('serialises overlapping interval and manual refresh of the same task', async () => {
+	it('shares one queued run between callers that arrive while busy', async () => {
+		const poller = new Poller()
+		let call = 0
+		const gate = deferred()
+		poller.add('smart', async () => {
+			call += 1
+			if (call === 1) {
+				await gate.promise
+			}
+		})
+		const first = poller.run('smart')
+		const second = poller.run('smart')
+		const third = poller.run('smart')
+		gate.resolve()
+		await Promise.all([first, second, third])
+		expect(call).toBe(2)
+	})
+
+	it('keeps the newer manual refresh when an interval response lands late', async () => {
 		vi.useFakeTimers()
+		ensureDocument()
 		try {
 			const poller = new Poller()
 			const state = { value: null }
-			const gates = [deferred(), deferred()]
-			const labels = ['old', 'new']
+			const gates = [deferred(), deferred(), deferred()]
 			let call = 0
-			poller.add('inbox', () => {
+			// Existing-style loader writing state straight from the response.
+			poller.add('host', async () => {
 				const index = call
 				call += 1
-				return makeLoader(poller, 'inbox', gates[index], state, labels[index])()
+				state.value = await gates[index].promise
 			}, 1000)
-			poller.start()
-			// Interval tick fires while the first run is still in flight.
-			vi.advanceTimersByTime(1000)
+			poller.start() // startup run
+			gates[0].resolve('startup')
+			await vi.advanceTimersByTimeAsync(0)
+			vi.advanceTimersByTime(1000) // interval run, response held
 			expect(call).toBe(2)
-			gates[1].resolve() // newer run settles first
+			const manual = poller.refresh('host')
+			gates[2].resolve('newer') // manual response is ready first
 			await vi.advanceTimersByTimeAsync(0)
-			expect(state.value).toBe('new')
-			gates[0].resolve() // stale first run settles last
+			expect(state.value).not.toBe('newer') // still queued behind interval
+			gates[1].resolve('older')
 			await vi.advanceTimersByTimeAsync(0)
-			expect(state.value).toBe('new')
+			await manual
+			expect(state.value).toBe('newer')
 			poller.stop()
 		} finally {
 			vi.useRealTimers()
+			vi.unstubAllGlobals()
+			vi.unstubAllGlobals()
 		}
+	})
+
+	it('shares the in-flight run for single tasks', async () => {
+		const poller = new Poller()
+		let call = 0
+		const gate = deferred()
+		poller.add('one', async () => { call += 1; await gate.promise }, 1000, { single: true })
+		const a = poller.run('one')
+		const b = poller.run('one')
+		gate.resolve()
+		await Promise.all([a, b])
+		expect(call).toBe(1)
 	})
 
 	it('still runs each task when refresh() is called without a name', async () => {
