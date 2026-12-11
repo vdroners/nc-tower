@@ -323,7 +323,10 @@ class UserController extends Controller {
         if ($user->getQuota() <> $uquota) {
             $user->setQuota($uquota);
         }
-        if ($user->getManagerUids() <> $managerids) {
+        // A request without managerids (the Edit user dialog has no manager
+        // field) leaves the stored manager list alone. Nextcloud passes null
+        // for a missing parameter; comparing it would write [null].
+        if ($managerids !== null && $user->getManagerUids() <> $managerids) {
             $usrmid = [];
             $usrmid[] = $managerids;
             $user->setManagerUids($usrmid);
