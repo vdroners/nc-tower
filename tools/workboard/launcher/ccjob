@@ -36,6 +36,11 @@ fi
 # (Sarge 2026-12-02 8:11 AM PT). Profile 1 remains on hold until Thu Dec 3 4 AM PT.
 # via joblock.sh; slot 1 = ~/claude-jobs/.lock, 2 = .lock.s2, ... .lock.s8 (+ .name, .dir).
 # BLOCKED if all slots busy, same worktree/dir as a live job, or same job name. See ~/.local/bin/joblock.sh.
+# Cheap pre-gate checks before any paid review (Sarge 2026-12-02). Exit 10 skips the gate.
+if [ -f "$HOME/.local/bin/gatehook.sh" ]; then
+  . "$HOME/.local/bin/gatehook.sh"
+  gatehook_maybe_pregate_for_launch "$name" "$dir" || exit $?
+fi
 . ~/.local/bin/joblock.sh
 pwt=$(grep -o '/media/4TB/nc-gcs/\.claude/worktrees/[A-Za-z0-9._-]*' "$pf" | while read -r d; do [ -d "$d" ] && { echo "$d"; break; }; done) || true
 lock=$(joblock_acquire $$ "claude:p${cc_profile}:$name" "$dir" $pwt) || { echo "$lock"; exit 2; }
@@ -84,6 +89,12 @@ echo "===== ccjob code index: kind=${ikind:-off} project=${iproj:-off} =====" >>
 rr_here=$(dirname "$(readlink -f "$0" 2>/dev/null || realpath "$0" 2>/dev/null || echo "$0")")
 rr_hook="$rr_here/runrecord_hook.sh"
 progress="${HOME}/claude-jobs/${name}.progress.md"
+if type gatehook_is_gate_name >/dev/null 2>&1 && gatehook_is_gate_name "$name"; then
+  wrapped=~/claude-jobs/.wrap-cc-$name.txt
+  cat "$pf" > "$wrapped"
+  gatehook_append_findings_block "$wrapped" "$(gatehook_slice_name "$name")"
+  pf=$wrapped
+fi
 if [ -f "$rr_hook" ]; then
   bash "$rr_hook" warn --prompt "$pf" --log "$log" || true
 fi

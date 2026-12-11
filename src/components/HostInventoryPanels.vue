@@ -87,8 +87,8 @@
 				Sidecar update needed for storage topology.
 			</NcNoteCard>
 			<template v-else>
-				<span class="nc-tower-chip" :class="storage.raid?.degraded ? 'nc-tower-chip--warn' : 'nc-tower-chip--ok'">
-					RAID {{ storage.raid?.degraded ? 'degraded' : ((storage.raid?.arrays || []).length ? 'ok' : 'none') }}
+				<span class="nc-tower-chip" :class="raidStatus === 'ok' || raidStatus === 'none' ? 'nc-tower-chip--ok' : 'nc-tower-chip--warn'">
+					RAID {{ raidStatus }}
 				</span>
 				<div v-if="storageDiskMaps.length" class="nc-tower-storage-map">
 					<div v-for="disk in storageDiskMaps" :key="disk.name" class="nc-tower-storage-disk">
@@ -212,6 +212,7 @@ import DataTable from './DataTable.vue'
 import Section from './Section.vue'
 import TempStrip from './TempStrip.vue'
 import TowerChart from './TowerChart.vue'
+import { raidStatus } from '../services/health.js'
 import {
 	copyText,
 	downloadJson,
@@ -389,8 +390,17 @@ export default {
 			const disks = flattenDisks(this.storage.lsblk?.blockdevices || [])
 			return disks.length ? `${disks.length} disk(s)` : ''
 		},
+		raidStatus() {
+			return raidStatus(this.storage.raid)
+		},
 		storageSeverity() {
-			return this.storage.raid?.degraded ? 'crit' : 'ok'
+			if (this.raidStatus === 'degraded') {
+				return 'crit'
+			}
+			if (this.raidStatus === 'unknown' && (this.storage.raid || this.storage.ok)) {
+				return 'warn'
+			}
+			return 'ok'
 		},
 		postureSummary() {
 			const users = (this.posture.users || []).length

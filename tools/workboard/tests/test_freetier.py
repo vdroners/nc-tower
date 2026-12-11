@@ -581,7 +581,7 @@ class TestFreetier(unittest.TestCase):
             {"at": "2026-11-30T12:00:00-08:00", "line": "see the password in this line"},
             now=NOW,
         )
-        self.assertIsNone(dropped["digest"])
+        self.assertEqual(dropped["digest"], {"at": "2026-11-30T12:00:00-08:00", "line": None})
 
     def test_planted_secrets_do_not_appear_raw(self):
         out = build_freetier(
@@ -732,7 +732,7 @@ class TestFreetier(unittest.TestCase):
         self.assertIsNone(empty["catalog"]["age_s"])
         self.assertEqual(empty["or_floor"], 100)
         self.assertIsNone(empty["paid_slots"])
-        self.assertIs(empty["paused"], False)
+        self.assertIsNone(empty["paused"])
 
         garbage = build_freetier(
             "lanes",

@@ -1,194 +1,181 @@
 <template>
 	<div class="nc-tower-work" :class="{ 'nc-tower-work--phone': phone }">
-		<NcNoteCard v-if="error" type="error">{{ error }}</NcNoteCard>
-		<NcLoadingIcon v-else-if="loading" :size="32" />
-		<template v-else>
-			<WorkHeader :phone="phone" :header="header" :free-panel="freePanel" />
+		<WorkShell :updated-ms="updatedMs" :busy="busy" :tabs="detailTabs" @refresh="refresh">
+			<template v-slot="{ view, tab, openTab }">
+			<ul v-if="commandsToCheck.length" aria-label="Accepted commands awaiting status">
+				<li v-for="command in commandsToCheck" :key="command.scopeId" :data-command-id="command.commandId">
+					{{ command.verb.replace(/_/g, ' ') }} ({{ command.itemId }}) · {{ command.text }}
+					<button type="button" :disabled="pending[command.scopeId]" @click="checkCommand(command)">Check status</button>
+				</li>
+			</ul>
+			<NcNoteCard v-if="error" type="error">{{ error }}</NcNoteCard>
+			<NcLoadingIcon v-else-if="loading" :size="32" />
+			<template v-else>
+				<WorkStatusBar :verdict="verdict" :phone="phone" />
+				<NeedsYou :rows="needsYou"
+					:phone="phone"
+					:is-pending="isPending"
+					:outcomes-for="outcomesFor"
+					@answer="openAnswer"
+					@open-detail="openDetail" />
+				<FreeRouteStrip :board="sourceBoard" :phone="phone" @open-free="openFreeRoute" />
 
-			<WorkUsagePanel :board="sourceBoard" :phone="phone" />
+				<WorkHeader :phone="phone" :header="header" :free-panel="freePanel" />
 
-			<div class="nc-tower-work-queue-controls">
-				<div v-for="queue in queues" :key="'controls-' + queue.id" class="nc-tower-work-queue" :data-queue="queue.id">
-					<template v-if="queueControlState(queue) === 'running'">
-						<span class="nc-tower-work-runner">Runner running</span>
-						<button v-if="queue.paused !== true"
-							type="button"
-							data-verb="fu_queue_pause"
-							:disabled="isPending('fu_queue_pause:' + queue.id)"
-							@click="openPause(queue)">Pause</button>
-					</template>
-					<button v-else
-						type="button"
-						data-verb="fu_queue_resume"
-						:disabled="isPending('fu_queue_resume:' + queue.id)"
-						@click="openResume(queue)">Start runner</button>
-					<p v-for="line in outcomesFor(queue.id, 'queue')" :key="line.scopeId" class="nc-tower-work-outcome">{{ line.text }}</p>
+				<AccountTiles :board="sourceBoard" :phone="phone" :stale="header.stale" />
+
+				<WorkUsagePanel :board="sourceBoard" :phone="phone" :stale="header.stale" />
+
+				<RunningNow :board="runningBoard" />
+
+				<WorkNextUp v-if="view !== 'detail' || tab !== 'queue'" :model="nextModel" @open-queue="openTab('queue')" />
+				<WorkQueueTab v-if="view === 'detail' && tab === 'queue'" :model="queueModel" />
+
+				<StatusBanner v-if="header.stale"
+					level="crit"
+					:count="1"
+					:facts="[staleText]"
+					@refresh="load" />
+
+				<FreeLanesPanel :free-panel="freePanel" @refresh="load" />
+
+				<HeldMergeBatches :model="heldMergeModel" @refresh="load" />
+
+				<div class="nc-tower-work-filters">
+					<label class="nc-tower-work-filter">
+						<input type="checkbox" v-model="filters.problemsOnly" />
+						problems only
+					</label>
+					<label class="nc-tower-work-builder-label">
+						Builder
+						<select v-model="filters.builder" class="nc-tower-work-builder">
+							<option value="">All builders</option>
+							<option v-for="name in builders" :key="name" :value="name">{{ name }}</option>
+						</select>
+					</label>
 				</div>
-			</div>
 
-			<StatusBanner v-if="header.stale"
-				level="crit"
-				:count="1"
-				:facts="[staleText]"
-				@refresh="load" />
-
-			<FreeLanesPanel :free-panel="freePanel" @refresh="load" />
-
-			<div class="nc-tower-work-filters">
-				<label class="nc-tower-work-filter">
-					<input type="checkbox" v-model="filters.problemsOnly" />
-					problems only
-				</label>
-				<label class="nc-tower-work-builder-label">
-					Builder
-					<select v-model="filters.builder" class="nc-tower-work-builder">
-						<option value="">All builders</option>
-						<option v-for="name in builders" :key="name" :value="name">{{ name }}</option>
-					</select>
-				</label>
-			</div>
-
-			<Section v-for="section in sectionList"
-				:id="section.id"
-				:key="section.id"
-				:title="section.title"
-				:summary="summaryFor(section.name)"
-				:severity="section.severity"
-				:default-open="section.defaultOpen"
-				@refresh="load">
-				<template v-if="section.name === 'needsSarge'">
-					<article v-for="ask in sections.needsSarge" :key="ask.id || ask.question" class="nc-tower-work-ask">
-						<p class="nc-tower-work-ask__question">{{ ask.question }}</p>
-						<ol v-if="ask.options.length" class="nc-tower-work-ask__options">
-							<li v-for="(option, index) in ask.options" :key="(ask.id || 'ask') + '-' + index">
-								<span v-if="index === 0 && ask.rec">Rec: </span>{{ option }}
-							</li>
-						</ol>
-						<p v-if="ask.askedAt" class="nc-tower-muted">{{ ask.askedAt }}</p>
-						<div class="nc-tower-work-actions">
-							<button type="button"
-								data-verb="answer_needs_sarge"
-								:disabled="isPending('answer:' + ask.id)"
-								@click="openAnswer(ask)">Answer</button>
-						</div>
-						<p v-for="line in outcomesFor(ask.id, 'ask')" :key="line.scopeId" class="nc-tower-work-outcome">{{ line.text }}</p>
-					</article>
-				</template>
-				<template v-else>
-					<div v-if="section.name === 'queued'" class="nc-tower-work-orders">
-						<div v-for="queue in queuesWithRows" :key="'order-' + queue.id" class="nc-tower-work-order" :data-queue="queue.id">
-							<ol>
-								<li v-for="entry in orderRows(queue)"
-									:key="queue.id + '-' + entry.id"
-									class="nc-tower-work-order__row"
-									:data-id="entry.id"
-									:data-started="rowStarted(entry) ? 'true' : 'false'"
-									:draggable="rowStarted(entry) ? 'false' : 'true'"
-									@dragstart="onDragStart(queue, entry, $event)"
-									@dragover.prevent
-									@drop.prevent="onDrop(queue, entry)">
-									<span>{{ entry.title || entry.id }}</span>
-									<button type="button"
-										:disabled="rowStarted(entry) || waitingIndex(queue, entry.id) <= 0"
-										@click="onStep(queue, entry.id, -1)">Up</button>
-									<button type="button"
-										:disabled="rowStarted(entry) || waitingIndex(queue, entry.id) < 0 || waitingIndex(queue, entry.id) >= draftIds(queue).length - 1"
-										@click="onStep(queue, entry.id, 1)">Down</button>
+				<Section v-for="section in sectionList"
+					:id="section.id"
+					:key="section.id"
+					:title="section.title"
+					:summary="summaryFor(section.name)"
+					:severity="section.severity"
+					:default-open="section.defaultOpen"
+					@refresh="load">
+					<template v-if="section.name === 'needsSarge'">
+						<article v-for="ask in sections.needsSarge" :key="ask.id || ask.question" class="nc-tower-work-ask">
+							<p class="nc-tower-work-ask__question"><SeverityDot v-if="ask.alert" :level="ask.severity" />{{ ask.alert || ask.question }}</p>
+							<p v-if="ask.since" class="nc-tower-muted">since {{ ask.since }}</p>
+							<ol v-if="ask.options.length" class="nc-tower-work-ask__options">
+								<li v-for="(option, index) in ask.options" :key="(ask.id || 'ask') + '-' + index">
+									<span v-if="index === 0 && ask.rec">Rec: </span>{{ option }}
 								</li>
 							</ol>
-							<button type="button"
-								data-verb="reorder_queue"
-								:disabled="isPending('reorder:' + queue.id)"
-								@click="openReorder(queue)">Save order</button>
-						</div>
-					</div>
-					<div class="nc-tower-work-list">
-						<article v-for="row in rowsFor(section.name)" :key="row.id" class="nc-tower-work-card">
-							<div class="nc-tower-work-card__head">
-								<h3 class="nc-tower-work-card__title">{{ row.title }}</h3>
-								<span class="nc-tower-chip nc-tower-work-stage" :class="row.stageClass">{{ row.stageLabel }}</span>
+							<p v-if="ask.askedAt" class="nc-tower-muted">{{ ask.askedAt }}</p>
+							<div v-if="!ask.alert" class="nc-tower-work-actions">
+								<button type="button"
+									data-verb="answer_needs_sarge"
+									:disabled="isPending('answer:' + ask.id)"
+									@click="openAnswer(ask)">Answer</button>
 							</div>
-							<p v-if="row.builderLine" class="nc-tower-work-builder-line">{{ row.builderLine }}</p>
-							<p v-if="row.branch" class="nc-tower-work-branch">{{ row.branch }}</p>
-							<p v-if="row.why" class="nc-tower-work-why">{{ row.why }}</p>
-							<div class="nc-tower-work-percent" :class="percentClass(row)">
-								<div class="nc-tower-work-percent__track"
-									role="progressbar"
-									:aria-label="progressName(row)"
-									:aria-valuenow="barNumber(row)"
-									aria-valuemin="0"
-									aria-valuemax="100">
-									<div class="nc-tower-work-percent__fill" :style="{ width: barWidth(row) }" />
-								</div>
-								<span class="nc-tower-work-percent__label">{{ percentLabel(row) }}</span>
-								<span v-if="row.claimedUnverified > 0" class="nc-tower-work-claimed">{{ row.claimedUnverified }} claimed</span>
-							</div>
-							<p v-if="row.now" class="nc-tower-work-now">Now: {{ row.now }}</p>
-							<p class="nc-tower-work-elapsed">{{ row.elapsedText }}</p>
-							<p v-if="row.verdict" class="nc-tower-work-verdict">{{ row.verdict }}</p>
-							<p v-if="row.queueText" class="nc-tower-work-queue">{{ row.queueText }}</p>
-							<div class="nc-tower-work-actions">
-								<button v-for="action in actionsFor(row, section.name)"
-									:key="action.scopeId"
-									type="button"
-									:data-verb="action.verb"
-									:disabled="isPending(action.scopeId)"
-									@click="onAction(action, row)">{{ action.label }}</button>
-								<button v-if="showUndo(row.id)"
-									type="button"
-									class="nc-tower-work-undo"
-									:disabled="isPending('undo:' + row.id)"
-									@click="undoAck(row.id)">Undo</button>
-							</div>
-							<p v-for="line in outcomesFor(row.id, 'item')" :key="line.scopeId" class="nc-tower-work-outcome">{{ line.text }}</p>
-							<button type="button"
-								class="nc-tower-work-details"
-								:aria-expanded="isOpen(row.id) ? 'true' : 'false'"
-								@click="toggleDetails(row.id)">
-								<NcTowerIcon :name="isOpen(row.id) ? 'chevron-down' : 'chevron-right'" :size="16" />
-								{{ isOpen(row.id) ? 'Hide details' : 'Details' }}
-							</button>
-							<div v-if="isOpen(row.id)" class="nc-tower-work-detail">
-								<h4 class="nc-tower-work-detail__title">Timeline</h4>
-								<ol class="nc-tower-work-attempts">
-									<li v-for="(attempt, index) in row.attempts" :key="row.id + '-a-' + index">{{ attemptLine(attempt) }}</li>
-								</ol>
-								<h4 class="nc-tower-work-detail__title">Checklist</h4>
-								<ul class="nc-tower-work-checks">
-									<li v-for="(check, index) in row.checklist"
-										:key="row.id + '-c-' + index"
-										class="nc-tower-work-check"
-										:data-state="stateOf(check)">
-										<SeverityDot :level="stateLevel(stateOf(check))" />
-										<span class="nc-tower-work-check__state">{{ stateOf(check) }}</span>
-										<span class="nc-tower-work-check__label">{{ check.label }}</span>
-										<a v-if="commitHref(row, check)"
-											class="nc-tower-work-commit"
-											:href="commitHref(row, check)"
-											rel="noopener noreferrer"
-											target="_blank">{{ check.commit }}</a>
-										<span v-else-if="check.commit" class="nc-tower-work-commit-text">{{ check.commit }}</span>
-									</li>
-								</ul>
-							</div>
+							<p v-for="line in outcomesFor(ask.id, 'ask')" :key="line.scopeId" class="nc-tower-work-outcome">{{ line.text }}</p>
 						</article>
-					</div>
-					<button v-if="section.name === 'queued' && queuedMore"
-						type="button"
-						class="nc-tower-work-show-all"
-						@click="showAllQueued = true">show all</button>
-				</template>
-			</Section>
-		</template>
-		<WorkControlDialog v-if="dialog"
-			:key="dialog.scopeId"
-			v-bind="dialog"
-			:open="true"
-			:phone="phone"
-			:pending="isPending(dialog.scopeId)"
-			@cancel="closeDialog"
-			@confirm="submitDialog"
-			@field="onDialogField" />
+					</template>
+					<template v-else>
+						<div class="nc-tower-work-list">
+							<article v-for="row in rowsFor(section.name)" :key="row.id" class="nc-tower-work-card">
+								<div class="nc-tower-work-card__head">
+									<h3 class="nc-tower-work-card__title">{{ row.title }}</h3>
+									<span class="nc-tower-chip nc-tower-work-stage" :class="row.stageClass">{{ row.stageLabel }}</span>
+								</div>
+								<p v-if="row.builderLine" class="nc-tower-work-builder-line">{{ row.builderLine }}</p>
+								<p v-if="row.family || row.effort || row.account || row.cost !== undefined || row.tokens" class="nc-tower-work-builder-line">
+									{{ itemUsage(row) }}
+								</p>
+								<p v-if="row.branch" class="nc-tower-work-branch">{{ row.branch }}</p>
+								<p v-if="row.why" class="nc-tower-work-why">{{ row.why }}</p>
+								<p v-if="row.reason && row.reason !== row.why" class="nc-tower-work-why">{{ row.reason }}</p>
+								<div class="nc-tower-work-percent" :class="percentClass(row)">
+									<div v-if="row.percent != null" class="nc-tower-work-percent__track"
+										role="progressbar"
+										:aria-label="progressName(row)"
+										:aria-valuenow="barNumber(row)"
+										aria-valuemin="0"
+										aria-valuemax="100">
+										<div class="nc-tower-work-percent__fill" :style="{ width: barWidth(row) }" />
+									</div>
+									<span class="nc-tower-work-percent__label">{{ percentLabel(row) }}</span>
+									<span v-if="row.claimedUnverified > 0" class="nc-tower-work-claimed">{{ row.claimedUnverified }} claimed</span>
+								</div>
+								<p v-if="row.now" class="nc-tower-work-now">Now: {{ row.now }}</p>
+								<p class="nc-tower-work-elapsed">{{ row.elapsedText }}</p>
+								<p v-if="row.verdict" class="nc-tower-work-verdict"><span class="nc-tower-chip">{{ row.verdict }}</span><span v-if="row.reviewAge" class="nc-tower-muted"> · reviewed {{ row.reviewAge }} ago</span></p>
+								<p v-if="row.queueText" class="nc-tower-work-queue">{{ row.queueText }}</p>
+								<div class="nc-tower-work-actions">
+									<button v-for="action in actionsFor(row, section.name)"
+										:key="action.scopeId"
+										type="button"
+										:data-verb="action.verb"
+										:disabled="isPending(action.scopeId)"
+										@click="onAction(action, row)">{{ action.label }}</button>
+									<button v-if="showUndo(row.id)"
+										type="button"
+										class="nc-tower-work-undo"
+										:disabled="isPending('undo:' + row.id)"
+										@click="undoAck(row.id)">Undo</button>
+								</div>
+								<p v-for="line in outcomesFor(row.id, 'item')" :key="line.scopeId" class="nc-tower-work-outcome">{{ line.text }}</p>
+								<button type="button"
+									class="nc-tower-work-details"
+									:aria-expanded="isOpen(row.id) ? 'true' : 'false'"
+									@click="toggleDetails(row.id)">
+									<NcTowerIcon :name="isOpen(row.id) ? 'chevron-down' : 'chevron-right'" :size="16" />
+									{{ isOpen(row.id) ? 'Hide details' : 'Details' }}
+								</button>
+								<div v-if="isOpen(row.id)" class="nc-tower-work-detail">
+									<h4 class="nc-tower-work-detail__title">Timeline</h4>
+									<ol class="nc-tower-work-attempts">
+										<li v-for="(attempt, index) in row.attempts" :key="row.id + '-a-' + index">{{ attemptLine(attempt) }}</li>
+									</ol>
+									<h4 class="nc-tower-work-detail__title">Checklist</h4>
+									<ul class="nc-tower-work-checks">
+										<li v-for="(check, index) in row.checklist"
+											:key="row.id + '-c-' + index"
+											class="nc-tower-work-check"
+											:data-state="stateOf(check)">
+											<SeverityDot :level="stateLevel(stateOf(check))" />
+											<span class="nc-tower-work-check__state">{{ stateOf(check) }}</span>
+											<span class="nc-tower-work-check__label">{{ check.label }}</span>
+											<a v-if="commitHref(row, check)"
+												class="nc-tower-work-commit"
+												:href="commitHref(row, check)"
+												rel="noopener noreferrer"
+												target="_blank">{{ check.commit }}</a>
+											<span v-else-if="check.commit" class="nc-tower-work-commit-text">{{ check.commit }}</span>
+										</li>
+									</ul>
+								</div>
+							</article>
+						</div>
+						<button v-if="section.name === 'queued' && queuedMore"
+							type="button"
+							class="nc-tower-work-show-all"
+							@click="showAllQueued = true">show all</button>
+					</template>
+				</Section>
+			</template>
+			<WorkControlDialog v-if="dialog"
+				:key="dialog.scopeId"
+				v-bind="dialog"
+				:open="true"
+				:phone="phone"
+				:pending="isPending(dialog.scopeId)"
+				@cancel="closeDialog"
+				@confirm="submitDialog"
+				@field="onDialogField" />
+			</template>
+		</WorkShell>
 	</div>
 </template>
 
@@ -200,29 +187,34 @@ import Section from '../components/Section.vue'
 import SeverityDot from '../components/SeverityDot.vue'
 import StatusBanner from '../components/StatusBanner.vue'
 import FreeLanesPanel from '../components/work/FreeLanesPanel.vue'
+import HeldMergeBatches from '../components/work/HeldMergeBatches.vue'
 import WorkControlDialog from '../components/WorkControlDialog.vue'
+import FreeRouteStrip from '../components/work/FreeRouteStrip.vue'
+import NeedsYou from '../components/work/NeedsYou.vue'
+import RunningNow from '../components/work/RunningNow.vue'
+import WorkShell from '../components/work/WorkShell.vue'
 import WorkHeader from '../components/work/WorkHeader.vue'
+import WorkNextUp from '../components/work/WorkNextUp.vue'
+import WorkQueueTab from '../components/work/WorkQueueTab.vue'
+import WorkStatusBar from '../components/work/WorkStatusBar.vue'
+import AccountTiles from '../components/work/AccountTiles.vue'
 import WorkUsagePanel from '../components/WorkUsagePanel.vue'
 import Poller from '../services/poll.js'
+import { needsYouRows, verdictFor } from '../services/workNeeds.js'
+import { buildFreePanel } from '../services/workFree.js'
+import { heldBatchesModel } from '../services/workHolds.js'
+import { money } from '../services/workUsage.js'
 import {
 	BUILDER_OPTIONS,
 	GRADE_SCALE,
 	builderIdOf,
 	canStopStage,
-	deployPhrase,
-	deployVersion,
+	commandStatus,
 	formatOutcome,
-	moveWaitingId,
 	newIdempotencyKey,
-	orderLines,
-	pauseMessage,
 	pollCommand,
-	queueControlState,
 	requestCommand,
-	resumeMessage,
 	rowSecurity,
-	rowStarted,
-	stepWaitingId,
 	targetUsageText,
 } from '../services/workboardCommands.js'
 import {
@@ -231,11 +223,14 @@ import {
 	commitUrl,
 	fetchBoard,
 	headerInfo,
+	toRow,
 } from '../services/workboard.js'
+import { nextUp, queueTab, withoutRetiredFuChips } from '../services/workNext.js'
 
 const FILTER_KEY = 'nc-tower-work-filters-v1'
 const DEFAULT_REPO = 'nc-tower'
 const POLL_MS = 30000
+const POLL_JITTER_MS = 2000
 
 const STATE_LEVEL = {
 	done: 'ok',
@@ -276,342 +271,8 @@ function writeFilters(value) {
 	}
 }
 
-const FREE_HOT = new Set(['building', 'reviewing', 'disabled', 'dead'])
-const FREE_WARN = new Set(['disabled', 'dead', 'cooldown', 'day-capped'])
-
 /**
- * Finite quota or duration. A boolean is not a number.
- *
- * @param {*} value
- * @return {number|null}
- */
-function finiteNumber(value) {
-	if (typeof value === 'boolean' || value == null || value === '') {
-		return null
-	}
-	const n = typeof value === 'number' ? value : Number(value)
-	return Number.isFinite(n) ? n : null
-}
-
-/**
- * @param {...*} values
- * @return {string}
- */
-function firstText(...values) {
-	for (const value of values) {
-		if (typeof value === 'string' && value.trim()) {
-			return value.trim()
-		}
-	}
-	return ''
-}
-
-/**
- * ftq treats a missing enabled key as on. An explicit false or null is off.
- *
- * @param {object} lane
- * @return {boolean}
- */
-function laneIsEnabled(lane) {
-	if (!Object.prototype.hasOwnProperty.call(lane, 'enabled')) {
-		return true
-	}
-	return lane.enabled === true
-}
-
-/**
- * @param {*} status
- * @return {string}
- */
-function laneStatus(status) {
-	return typeof status === 'string' ? status.trim().toLowerCase() : ''
-}
-
-/**
- * Short model name. Drops a leading "<provider>/" prefix when the lane names one.
- *
- * @param {*} model
- * @param {*} provider
- * @return {string}
- */
-function shortModel(model, provider) {
-	if (typeof model !== 'string') {
-		return ''
-	}
-	let text = model.trim()
-	const prov = typeof provider === 'string' ? provider.trim() : ''
-	if (prov && text.toLowerCase().startsWith(`${prov.toLowerCase()}/`)) {
-		text = text.slice(prov.length + 1)
-	}
-	return text
-}
-
-/**
- * @param {number} seconds
- * @return {string}
- */
-function formatSpan(seconds) {
-	const s = Math.max(0, Math.round(seconds))
-	if (s >= 86400) {
-		const days = Math.floor(s / 86400)
-		const hours = Math.round((s % 86400) / 3600)
-		return hours > 0 ? `${days}d ${hours}h` : `${days}d`
-	}
-	if (s >= 3600) {
-		const hours = Math.floor(s / 3600)
-		const minutes = Math.round((s % 3600) / 60)
-		return minutes > 0 ? `${hours}h ${minutes}m` : `${hours}h`
-	}
-	if (s >= 60) {
-		return `${Math.round(s / 60)}m`
-	}
-	return `${s}s`
-}
-
-/**
- * @param {*} value
- * @return {number}
- */
-function listCount(value) {
-	if (Array.isArray(value)) {
-		return value.length
-	}
-	const n = finiteNumber(value)
-	if (n == null || n < 0) {
-		return 0
-	}
-	return Math.round(n)
-}
-
-/**
- * Today's counts. A lane with only zeros stays quiet.
- *
- * @param {object} lane
- * @return {string}
- */
-function countLine(lane) {
-	const specs = [
-		['built', 'built'],
-		['failed', 'failed'],
-		['gate_pass', 'gate pass'],
-		['gate_fix', 'fix'],
-	]
-	const parts = []
-	let any = false
-	for (const [key, label] of specs) {
-		if (!Object.prototype.hasOwnProperty.call(lane, key)) {
-			continue
-		}
-		const n = finiteNumber(lane[key])
-		if (n == null || n < 0) {
-			continue
-		}
-		const shown = Math.round(n)
-		if (shown > 0) {
-			any = true
-		}
-		parts.push(`${shown} ${label}`)
-	}
-	return any ? parts.join(' · ') : ''
-}
-
-/**
- * @param {*} value
- * @return {Array<{id: string, state: string}>}
- */
-function pairList(value) {
-	if (!Array.isArray(value)) {
-		return []
-	}
-	const out = []
-	for (const row of value) {
-		if (!row || typeof row !== 'object' || Array.isArray(row)) {
-			continue
-		}
-		const id = typeof row.id === 'string' ? row.id.trim() : ''
-		const state = typeof row.state === 'string' ? row.state.trim() : ''
-		if (!id && !state) {
-			continue
-		}
-		out.push({ id, state })
-	}
-	return out
-}
-
-/**
- * Cooldowns whose remaining_s is greater than 0. Names render as "nvidia 4m".
- *
- * @param {*} list
- * @return {string}
- */
-function cooldownText(list) {
-	if (!Array.isArray(list)) {
-		return ''
-	}
-	const names = []
-	let count = 0
-	for (const row of list) {
-		if (!row || typeof row !== 'object' || Array.isArray(row)) {
-			continue
-		}
-		const remaining = finiteNumber(row.remaining_s)
-		if (remaining == null || remaining <= 0) {
-			continue
-		}
-		count += 1
-		const name = firstText(row.id, row.provider, row.name)
-		if (name) {
-			names.push(`${name} ${formatSpan(remaining)}`)
-		}
-	}
-	if (!count) {
-		return ''
-	}
-	const head = count === 1 ? '1 cooldown' : `${count} cooldowns`
-	return names.length ? `${head} · ${names.join(' · ')}` : head
-}
-
-/**
- * @param {*} digest
- * @return {string}
- */
-function digestLine(digest) {
-	if (typeof digest === 'string') {
-		return digest.trim()
-	}
-	if (!digest || typeof digest !== 'object' || Array.isArray(digest)) {
-		return ''
-	}
-	const line = typeof digest.line === 'string' ? digest.line.trim() : ''
-	const at = typeof digest.at === 'string' ? digest.at.trim() : ''
-	if (line && at) {
-		return `${line} · ${at}`
-	}
-	return line || at
-}
-
-/**
- * @param {*} catalog
- * @return {object|null}
- */
-function catalogView(catalog) {
-	if (!catalog || typeof catalog !== 'object' || Array.isArray(catalog)) {
-		return null
-	}
-	const age = finiteNumber(catalog.age_s)
-	return {
-		newCount: listCount(catalog.new),
-		deadCount: listCount(catalog.dead),
-		disabledCount: listCount(catalog.disabled),
-		proposedCount: listCount(catalog.proposed),
-		age: age == null ? '' : formatSpan(Math.max(0, age)),
-	}
-}
-
-/**
- * Read-only free-tier panel. The busy/total/OR line is the FT4 header chip.
- * A missing freetier object hides the section. No start or stop controls.
- *
- * @param {object|null} board
- * @param {object} [header] headerInfo() result
- * @return {object}
- */
-function buildFreePanel(board, header) {
-	const empty = {
-		show: false,
-		freeLine: '',
-		orText: '',
-		summary: '',
-		cooldownLabel: '',
-		lanes: [],
-		catalog: null,
-		escalations: [],
-		holds: [],
-		digest: '',
-		severity: 'ok',
-		defaultOpen: true,
-	}
-	const ft = board && board.freetier
-	if (!ft || typeof ft !== 'object' || Array.isArray(ft)) {
-		return empty
-	}
-	const orRemaining = finiteNumber(ft.or_remaining)
-	const orLimit = finiteNumber(ft.or_limit)
-	const fallbackOr = orRemaining == null || orLimit == null
-		? 'OR —'
-		: `OR ${orRemaining}/${orLimit}`
-
-	let laneBusy = 0
-	let laneTotal = 0
-	let hotLane = false
-	const lanes = []
-	const rawLanes = Array.isArray(ft.lanes) ? ft.lanes : []
-	rawLanes.forEach((lane, index) => {
-		if (!lane || typeof lane !== 'object' || Array.isArray(lane)) {
-			return
-		}
-		const status = laneStatus(lane.status)
-		if (laneIsEnabled(lane)) {
-			laneTotal += 1
-		}
-		if (status === 'building' || status === 'reviewing') {
-			laneBusy += 1
-		}
-		if (FREE_HOT.has(status)) {
-			hotLane = true
-		}
-		const id = firstText(lane.id, lane.lane)
-		if (!id) {
-			return
-		}
-		const trial = lane.trial === true
-		lanes.push({
-			key: `${id}-${index}`,
-			id,
-			model: shortModel(lane.model, lane.provider),
-			badge: trial ? 'trial' : 'promoted',
-			status,
-			statusClass: FREE_WARN.has(status) ? 'nc-tower-chip--warn' : '',
-			job: typeof lane.job === 'string' ? lane.job.trim() : '',
-			counts: countLine(lane),
-		})
-	})
-
-	const headerLine = header && typeof header.freeLine === 'string' ? header.freeLine : ''
-	const headerOr = header && typeof header.orText === 'string' ? header.orText : ''
-	const freeLine = headerLine || `Free ${laneBusy}/${laneTotal} busy · ${fallbackOr}`
-	const orText = headerOr || fallbackOr
-	const cooling = cooldownText(ft.cooldowns)
-	const summary = cooling ? `${freeLine} · ${cooling}` : freeLine
-	const catalog = catalogView(ft.catalog)
-	const escalations = pairList(ft.escalations)
-	const holds = pairList(ft.holds)
-	const catalogHot = catalog != null && (catalog.deadCount > 0 || catalog.disabledCount > 0)
-	const attention = hotLane || catalogHot || escalations.length > 0 || holds.length > 0
-	const warn = lanes.some((lane) => lane.status === 'disabled' || lane.status === 'dead')
-		|| catalogHot
-		|| escalations.length > 0
-		|| holds.length > 0
-
-	return {
-		show: true,
-		freeLine,
-		orText,
-		summary,
-		cooldownLabel: cooling,
-		lanes,
-		catalog,
-		escalations,
-		holds,
-		digest: digestLine(ft.digest),
-		severity: warn ? 'warn' : 'ok',
-		// Building, reviewing, disabled, or dead lanes, plus escalations and holds, start open.
-		defaultOpen: attention,
-	}
-}
-
-/**
- * Work board. Polls the schema-1 view-model every 30 seconds.
+ * Work board. Polls the schema-1 view-model every 30 seconds (+/- 2 s).
  * Controls only request a command. The runner re-checks before it runs one.
  * Dialog drafts and pending flags are keyed by item id (trap 8).
  */
@@ -619,19 +280,30 @@ export default {
 	name: 'Work',
 	components: {
 		FreeLanesPanel,
+		HeldMergeBatches,
 		NcLoadingIcon,
 		NcNoteCard,
 		NcTowerIcon,
+		RunningNow,
 		Section,
 		SeverityDot,
 		StatusBanner,
 		WorkControlDialog,
+		FreeRouteStrip,
+		NeedsYou,
 		WorkHeader,
+		WorkNextUp,
+		WorkQueueTab,
+		WorkStatusBar,
+		WorkShell,
+		AccountTiles,
 		WorkUsagePanel,
 	},
 	data() {
 		return {
 			loading: true,
+			busy: false,
+			fetchedAt: null,
 			error: '',
 			board: null,
 			phone: typeof window !== 'undefined' && window.innerWidth < 600,
@@ -641,20 +313,68 @@ export default {
 			dialog: null,
 			outcomes: {},
 			pending: {},
-			orderDrafts: {},
-			dragId: '',
-			dragQueue: '',
 		}
 	},
 	computed: {
+		updatedMs() {
+			const board = this.sourceBoard
+			const generated = board && typeof board.generated_at === 'string' ? Date.parse(board.generated_at) : NaN
+			return Number.isFinite(generated) ? generated : this.fetchedAt
+		},
+		commandsToCheck() {
+			return Object.values(this.outcomes).filter((line) => this.awaitingResult(line.scopeId)
+				&& (line.state !== 'requested' || !this.pending[line.scopeId]))
+		},
 		header() {
-			return headerInfo(this.board, Date.now())
+			const info = headerInfo(this.board, Date.now())
+			if (!info || !Array.isArray(info.queueChips)) {
+				return info
+			}
+			// r2 ruling: the Work page does not promote the retired FU queue.
+			return {
+				...info,
+				queueChips: withoutRetiredFuChips(info.queueChips),
+			}
+		},
+		/** Detail tabs owned by WorkShell. This slice registers Queue. */
+		detailTabs() {
+			return [{ id: 'queue', label: 'Queue' }]
+		},
+		nextModel() {
+			return nextUp(this.sourceBoard)
+		},
+		queueModel() {
+			return queueTab(this.sourceBoard)
 		},
 		freePanel() {
-			return buildFreePanel(this.sourceBoard, this.header)
+			return buildFreePanel(this.sourceBoard, this.header, Date.now())
+		},
+		heldMergeModel() {
+			return heldBatchesModel(this.sourceBoard)
 		},
 		sections() {
 			return buildSections(this.board, Date.now())
+		},
+		needsYou() {
+			return needsYouRows(this.board, Date.now())
+		},
+		verdict() {
+			return verdictFor(this.needsYou)
+		},
+		/** The board with the page filters applied to the Running now cards. */
+		runningBoard() {
+			const board = this.sourceBoard
+			if (!board || !Array.isArray(board.items)) {
+				return board
+			}
+			let items = board.items
+			if (this.filters.builder) {
+				items = items.filter((item) => item && toRow(item).builderLine === this.filters.builder)
+			}
+			if (this.filters.problemsOnly) {
+				items = items.filter((item) => item && item.stage === 'stalled')
+			}
+			return { ...board, items }
 		},
 		sourceBoard() {
 			const board = this.board
@@ -687,23 +407,13 @@ export default {
 		queuedMore() {
 			return this.filtered('queued').length > 5 && !this.showAllQueued
 		},
-		queues() {
-			const board = this.sourceBoard
-			if (!board || !Array.isArray(board.queues)) {
-				return []
-			}
-			return board.queues.filter((queue) => queue && typeof queue.id === 'string' && queue.id)
-		},
-		queuesWithRows() {
-			return this.queues.filter((queue) => Array.isArray(queue.rows))
-		},
 		sectionList() {
 			return [
 				{
 					id: 'work-needs',
 					name: 'needsSarge',
 					title: 'Needs Sarge',
-					severity: this.sections.needsSarge.length ? 'warn' : 'ok',
+					severity: this.sections.needsSarge.some((row) => row.severity === 'crit') ? 'crit' : 'warn',
 					defaultOpen: true,
 				},
 				{
@@ -750,7 +460,7 @@ export default {
 	},
 	created() {
 		this.poller = new Poller()
-		this.poller.add('board', () => this.load(), POLL_MS)
+		this.poller.add('work-summary', () => this.load(), POLL_MS, { jitterMs: POLL_JITTER_MS, single: true })
 		this.poller.start()
 	},
 	mounted() {
@@ -766,24 +476,36 @@ export default {
 		}
 	},
 	methods: {
+		/** Manual refresh: shares the poller's single in-flight slot. */
+		refresh() {
+			if (this.busy) {
+				return Promise.resolve()
+			}
+			return this.poller.refresh('work-summary')
+		},
 		async load() {
+			this.busy = true
 			try {
 				const body = await fetchBoard()
 				if (this._isDestroyed) {
 					return
 				}
 				this.board = body
+				this.fetchedAt = Date.now()
 				this.error = ''
 				this.$emit('problem-count', headerInfo(body, Date.now()).problemCount)
+				this.$emit('needs-sarge-count', this.sections.needsSarge.length)
 			} catch (err) {
 				if (this._isDestroyed) {
 					return
 				}
 				this.error = err && err.message ? err.message : 'Could not load the work board'
 				this.$emit('problem-count', 0)
+				this.$emit('needs-sarge-count', null)
 			} finally {
 				if (!this._isDestroyed) {
 					this.loading = false
+					this.busy = false
 				}
 			}
 		},
@@ -839,6 +561,16 @@ export default {
 		toggleDetails(id) {
 			this.$set(this.openDetails, id, !this.openDetails[id])
 		},
+		itemUsage(row) {
+			return [
+				row.family && `Family ${row.family}`,
+				row.effort && `Effort ${row.effort}`,
+				row.account && `Account ${row.account}`,
+				row.cost !== undefined && `Cost ${money(row.cost)}`,
+				row.tokens && row.tokens.in != null && `${row.tokens.in} input tokens`,
+				row.tokens && row.tokens.out != null && `${row.tokens.out} output tokens`,
+			].filter(Boolean).join(' · ')
+		},
 		/**
 		 * @param {object} row card
 		 * @return {string}
@@ -871,8 +603,10 @@ export default {
 		 * @return {string}
 		 */
 		percentLabel(row) {
-			const n = Number(row.percent)
-			const body = Number.isFinite(n) ? `${Math.round(n)}%` : '—'
+			if (row.percent == null) {
+				return '—'
+			}
+			const body = `${Math.round(row.percent)}%`
 			if (row.percentKind === 'est') {
 				return `~${body} est.`
 			}
@@ -954,14 +688,20 @@ export default {
 			const hash = check && typeof check.commit === 'string' ? check.commit : ''
 			return commitUrl(hash, this.repoFor(row))
 		},
-		queueControlState,
-		rowStarted,
 		/**
 		 * @param {string} scopeId
 		 * @return {boolean}
 		 */
 		isPending(scopeId) {
-			return this.pending[scopeId] === true
+			return this.pending[scopeId] === true || this.awaitingResult(scopeId)
+		},
+		/**
+		 * @param {string} scopeId
+		 * @return {boolean}
+		 */
+		awaitingResult(scopeId) {
+			const line = this.outcomes[scopeId]
+			return Boolean(line && line.commandId && line.state !== 'done' && line.state !== 'refused')
 		},
 		/**
 		 * @param {string} id item, ask, or queue id
@@ -1008,9 +748,6 @@ export default {
 			if (stage === 'queued' || stage === 'held') {
 				actions.push({ verb: 'move_builder', label: 'Move builder', scopeId: `move:${row.id}` })
 			}
-			if (deployVersion(item)) {
-				actions.push({ verb: 'approve_deploy', label: 'Approve deploy', scopeId: `deploy:${row.id}` })
-			}
 			return actions
 		},
 		/**
@@ -1020,63 +757,6 @@ export default {
 		showUndo(id) {
 			const line = this.outcomes[`ack:${id}`]
 			return Boolean(line && (line.state === 'requested' || line.state === 'done'))
-		},
-		/**
-		 * @param {object} queue
-		 * @return {Array<string>}
-		 */
-		baselineIds(queue) {
-			if (!queue || !Array.isArray(queue.rows)) {
-				return []
-			}
-			return queue.rows.filter((row) => row && row.id && !rowStarted(row)).map((row) => row.id)
-		},
-		/**
-		 * Draft order for this queue only. A refresh that changes the waiting
-		 * set drops the draft instead of applying it to a different row set.
-		 *
-		 * @param {object} queue
-		 * @return {Array<string>}
-		 */
-		draftIds(queue) {
-			const base = this.baselineIds(queue)
-			const draft = this.orderDrafts[queue.id]
-			if (!Array.isArray(draft)) {
-				return base
-			}
-			if (draft.length !== base.length || draft.some((id) => !base.includes(id))) {
-				return base
-			}
-			return draft
-		},
-		/**
-		 * @param {object} queue
-		 * @param {string} id
-		 * @return {number}
-		 */
-		waitingIndex(queue, id) {
-			return this.draftIds(queue).indexOf(id)
-		},
-		/**
-		 * @param {object} queue
-		 * @return {Array<object>}
-		 */
-		orderRows(queue) {
-			const rows = Array.isArray(queue.rows) ? queue.rows.filter((row) => row && row.id) : []
-			const started = rows.filter((row) => rowStarted(row))
-			const byId = {}
-			for (const row of rows) {
-				if (!rowStarted(row)) {
-					byId[row.id] = row
-				}
-			}
-			const waiting = []
-			for (const id of this.draftIds(queue)) {
-				if (byId[id]) {
-					waiting.push(byId[id])
-				}
-			}
-			return started.concat(waiting)
 		},
 		/**
 		 * @param {object} action
@@ -1116,60 +796,24 @@ export default {
 			})
 		},
 		/**
-		 * @param {object} queue
+		 * Detail / Free route is owned by the WP-U0 switch (`?view=&tab=`).
+		 * Until that shell lands this sets the URL and tells the parent.
 		 */
-		openPause(queue) {
-			const message = pauseMessage(queue)
-			this.openDialog({
-				kind: 'pause',
-				verb: 'fu_queue_pause',
-				scopeId: `fu_queue_pause:${queue.id}`,
-				itemId: queue.id,
-				title: 'Pause FU queue',
-				message,
-				confirmLabel: 'Pause',
-				bucket: 'queue',
-			})
+		openFreeRoute() {
+			this.goTo('detail', 'free')
 		},
 		/**
-		 * @param {object} queue
+		 * Read-only rows (STOP, pushdeploy, alerts) go to Detail, Ship tab.
 		 */
-		openResume(queue) {
-			const message = resumeMessage(queue)
-			this.openDialog({
-				kind: 'resume',
-				verb: 'fu_queue_resume',
-				scopeId: `fu_queue_resume:${queue.id}`,
-				itemId: queue.id,
-				title: 'Start runner',
-				message,
-				confirmLabel: 'Start runner',
-				bucket: 'queue',
-			})
+		openDetail(row) {
+			this.goTo('detail', row && (row.kind === 'stop' || row.kind === 'pushdeploy') ? 'ship' : 'pipeline')
 		},
-		/**
-		 * @param {object} queue
-		 */
-		openReorder(queue) {
-			if (this.isPending(`reorder:${queue.id}`)) {
-				return
-			}
-			const oldIds = this.baselineIds(queue)
-			const newIds = this.draftIds(queue).slice()
-			this.openDialog({
-				kind: 'reorder',
-				verb: 'reorder_queue',
-				scopeId: `reorder:${queue.id}`,
-				itemId: queue.id,
-				title: 'Save order',
-				message: 'Save this order?',
-				confirmLabel: 'Save order',
-				lines: orderLines(oldIds, newIds),
-				oldText: oldIds.join(', '),
-				newText: newIds.join(', '),
-				order: newIds,
-				bucket: 'queue',
-			})
+		goTo(view, tab) {
+			const params = new URLSearchParams(window.location.search)
+			params.set('view', view)
+			params.set('tab', tab)
+			window.history.pushState(null, '', `${window.location.pathname}?${params.toString()}`)
+			this.$emit('navigate', { view, tab })
 		},
 		/**
 		 * @param {object} ask
@@ -1267,23 +911,6 @@ export default {
 					usageText: targetUsageText(this.sourceBoard, builderId),
 					bucket: 'item',
 				})
-				return
-			}
-			if (verb === 'approve_deploy') {
-				const version = deployVersion(item)
-				this.openDialog({
-					kind: 'deploy',
-					verb,
-					scopeId: `deploy:${row.id}`,
-					itemId: row.id,
-					title: 'Approve deploy',
-					message: row.title,
-					confirmLabel: 'Approve deploy',
-					version,
-					phrase: deployPhrase(version),
-					typed: '',
-					bucket: 'item',
-				})
 			}
 		},
 		/**
@@ -1340,47 +967,6 @@ export default {
 			}
 		},
 		/**
-		 * @param {object} queue
-		 * @param {string} id
-		 * @param {number} delta
-		 */
-		onStep(queue, id, delta) {
-			const row = (queue.rows || []).find((item) => item && item.id === id)
-			if (!row || rowStarted(row)) {
-				return
-			}
-			this.$set(this.orderDrafts, queue.id, stepWaitingId(this.draftIds(queue), id, delta))
-		},
-		/**
-		 * @param {object} queue
-		 * @param {object} row
-		 * @param {Event} event
-		 */
-		onDragStart(queue, row, event) {
-			if (rowStarted(row)) {
-				if (event) {
-					event.preventDefault()
-				}
-				return
-			}
-			this.dragId = row.id
-			this.dragQueue = queue.id
-		},
-		/**
-		 * @param {object} queue
-		 * @param {object} row
-		 */
-		onDrop(queue, row) {
-			const fromId = this.dragId
-			const fromQueue = this.dragQueue
-			this.dragId = ''
-			this.dragQueue = ''
-			if (!fromId || fromQueue !== queue.id || rowStarted(row)) {
-				return
-			}
-			this.$set(this.orderDrafts, queue.id, moveWaitingId(this.draftIds(queue), fromId, row.id))
-		},
-		/**
 		 * @param {object} dialog
 		 * @return {object}
 		 */
@@ -1394,36 +980,61 @@ export default {
 			if (dialog.verb === 'move_builder') {
 				return { row: dialog.itemId, builder: dialog.builderId }
 			}
-			if (dialog.verb === 'approve_deploy') {
-				return { item: dialog.itemId, version: dialog.version }
-			}
 			if (dialog.verb === 'answer_needs_sarge') {
 				return { id: dialog.itemId }
-			}
-			if (dialog.verb === 'reorder_queue') {
-				return { queue: dialog.itemId, order: dialog.order.slice() }
 			}
 			if (dialog.verb === 'stop_job') {
 				return { item: dialog.itemId }
 			}
-			if (dialog.verb === 'fu_queue_pause' || dialog.verb === 'fu_queue_resume') {
-				return { queue: dialog.itemId }
-			}
 			return {}
 		},
 		/**
-		 * @param {string} scopeId
-		 * @param {string} itemId
+		 * @param {object} spec
 		 * @param {{state: string, text: string}} formatted
+		 * @param {string} [commandId]
+		 * @return {object}
 		 */
-		record(scopeId, itemId, formatted, bucket) {
-			this.$set(this.outcomes, scopeId, {
-				scopeId,
-				itemId,
-				bucket: bucket || 'item',
-				state: formatted.state,
-				text: formatted.text,
-			})
+		record(spec, formatted, commandId = '') {
+			const { scopeId, itemId, verb, bucket = 'item' } = spec
+			const line = { scopeId, itemId, verb, bucket, commandId, ...formatted }
+			this.$set(this.outcomes, scopeId, line)
+			return line
+		},
+		/**
+		 * @param {object} command
+		 * @param {object} status
+		 */
+		recordCommandStatus(command, status) {
+			if (!this._isDestroyed && this.outcomes[command.scopeId] === command) {
+				this.record(command, formatOutcome(status, command.verb), command.commandId)
+			}
+		},
+		/**
+		 * @param {object} spec
+		 * @param {string} commandId
+		 * @return {Promise<void>}
+		 */
+		async trackCommand(spec, commandId) {
+			const command = this.record(spec, { state: 'requested', text: 'requested' }, commandId)
+			this.recordCommandStatus(command, await pollCommand(commandId))
+		},
+		/**
+		 * @param {object} command
+		 * @return {Promise<void>}
+		 */
+		async checkCommand(command) {
+			const { scopeId, commandId } = command
+			if (this.pending[scopeId] || this.outcomes[scopeId] !== command || !this.awaitingResult(scopeId)) {
+				return
+			}
+			this.$set(this.pending, scopeId, true)
+			try {
+				this.recordCommandStatus(command, await commandStatus(commandId))
+			} finally {
+				if (!this._isDestroyed) {
+					this.$delete(this.pending, scopeId)
+				}
+			}
 		},
 		/**
 		 * @param {object} spec
@@ -1436,13 +1047,14 @@ export default {
 			this.$set(this.pending, spec.scopeId, true)
 			try {
 				const sent = await requestCommand(spec)
-				if (!sent.id) {
-					this.record(spec.scopeId, spec.itemId, formatOutcome(sent, spec.verb), spec.bucket)
+				if (this._isDestroyed) {
 					return
 				}
-				this.record(spec.scopeId, spec.itemId, { state: 'requested', text: 'requested' }, spec.bucket)
-				const status = await pollCommand(sent.id)
-				this.record(spec.scopeId, spec.itemId, formatOutcome(status, spec.verb), spec.bucket)
+				if (!sent.id) {
+					this.record(spec, formatOutcome(sent, spec.verb))
+					return
+				}
+				await this.trackCommand(spec, sent.id)
 			} finally {
 				if (!this._isDestroyed) {
 					this.$delete(this.pending, spec.scopeId)
@@ -1458,9 +1070,7 @@ export default {
 				return
 			}
 			const scopeId = dialog.scopeId
-			const itemId = dialog.itemId
 			const verb = dialog.verb
-			const bucket = dialog.bucket || 'item'
 			this.$set(this.pending, scopeId, true)
 			let confirmText = typeof dialog.message === 'string' ? dialog.message : ''
 			let reason
@@ -1473,8 +1083,6 @@ export default {
 				confirmText = dialog.answer
 			} else if (verb === 'mark_grade' && typeof dialog.note === 'string' && dialog.note.trim()) {
 				note = dialog.note.trim()
-			} else if (verb === 'approve_deploy') {
-				confirmText = dialog.typed
 			}
 			try {
 				const sent = await requestCommand({
@@ -1485,22 +1093,21 @@ export default {
 					note,
 					idempotencyKey: dialog.idempotencyKey,
 				})
+				if (this._isDestroyed) {
+					return
+				}
 				if (!sent.id) {
 					const formatted = formatOutcome(sent, verb)
-					this.record(scopeId, itemId, formatted, bucket)
-					if (this.dialog && this.dialog.scopeId === scopeId) {
-						this.$set(this.dialog, 'error', formatted.text)
+					this.record(dialog, formatted)
+					if (this.dialog === dialog) {
+						this.$set(dialog, 'error', formatted.text)
 					}
 					return
 				}
-				this.record(scopeId, itemId, { state: 'requested', text: 'requested' }, bucket)
-				if (this.dialog && this.dialog.scopeId === scopeId) {
+				if (this.dialog === dialog) {
 					this.dialog = null
 				}
-				const status = await pollCommand(sent.id)
-				if (!this._isDestroyed) {
-					this.record(scopeId, itemId, formatOutcome(status, verb), bucket)
-				}
+				await this.trackCommand(dialog, sent.id)
 			} finally {
 				if (!this._isDestroyed) {
 					this.$delete(this.pending, scopeId)

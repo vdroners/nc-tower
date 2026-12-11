@@ -100,6 +100,8 @@ return [
     ['name' => 'tower#workboard', 'url' => '/tower/workboard', 'verb' => 'GET'],
     ['name' => 'tower#workboardCommand', 'url' => '/tower/workboard/command', 'verb' => 'POST'],
     ['name' => 'tower#workboardCommandStatus', 'url' => '/tower/workboard/command/{id}', 'verb' => 'GET'],
+    ['name' => 'tower#workboardPreview', 'url' => '/tower/workboard/preview', 'verb' => 'GET'],
+    ['name' => 'tower#workboardAudit', 'url' => '/tower/workboard/audit', 'verb' => 'GET'],
     ['name' => 'tower#opsInboxArchiveStale', 'url' => '/tower/ops-inbox/archive-stale', 'verb' => 'POST'],
     ['name' => 'tower#opsAudit', 'url' => '/tower/audit', 'verb' => 'GET'],
     ['name' => 'tower#backupInventory', 'url' => '/tower/backup', 'verb' => 'GET'],

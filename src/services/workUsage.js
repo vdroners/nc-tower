@@ -12,12 +12,23 @@
  * or red, and a back-off in flight is amber. This module never builds HTML.
  */
 
+import { formatReset } from './workboard.js'
+
+const PROVIDER_LABEL = Object.freeze({
+	'claude-p1': 'Claude p1',
+	'claude-p2': 'Claude p2',
+	grok: 'SuperGrok',
+	codex: 'Codex',
+	cursor: 'Cursor',
+})
+
 /** provider_health.py state names -> the levels SeverityDot accepts. */
 const PROVIDER_LEVEL = Object.freeze({
 	green: 'ok',
 	amber: 'warn',
 	red: 'crit',
 	unknown: 'idle',
+	stale: 'idle',
 })
 
 const UNKNOWN = '—'
@@ -110,7 +121,7 @@ function detailLabel(count, singular, plural) {
  * @param {object} raw provider entry from the board
  * @return {object|null} null when the row has no provider id
  */
-function providerRow(raw) {
+function providerRow(raw, stale) {
 	const source = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {}
 	const id = lineOrNull(source.id)
 	if (!id) {
@@ -124,18 +135,27 @@ function providerRow(raw) {
 	const backoffS = intOrNull(source.backoff_s)
 	// provider_health.py writes backoff_now. The sidecar allowlist keeps
 	// backoff_s. Either field, when present, means a back-off is in flight.
-	const backoffNow = source.backoff_now === true || (backoffS != null && backoffS > 0)
+	const blockedReason = lineOrNull(source.blocked_reason)
+	const backoffNow = source.backoff_now === true || Boolean(blockedReason) || (backoffS != null && backoffS > 0)
 	let state = 'unknown'
 	if (runs != null && ok != null && runs > 0) {
 		const ratio = ok / runs
 		state = ratio >= 0.6 ? 'green' : (ratio >= 0.3 ? 'amber' : 'red')
 	}
-	if (backoffNow && state !== 'amber') {
+	if (Object.prototype.hasOwnProperty.call(PROVIDER_LEVEL, source.state)) {
+		state = source.state
+	}
+	if (stale || state === 'stale') {
+		state = 'stale'
+	} else if (backoffNow) {
 		state = 'amber'
 	}
 	const lastSuccess = lineOrNull(source.last_success)
 	return {
 		id,
+		label: PROVIDER_LABEL[id] || id,
+		blockedReason,
+		resetText: formatReset(source.reset_at),
 		runs,
 		ok,
 		rateLimits,
@@ -160,19 +180,68 @@ function providerRow(raw) {
  * @param {object|null|undefined} board
  * @return {Array<object>}
  */
-export function providerRows(board) {
+export function providerRows(board, stale = false) {
 	const src = asBoard(board)
 	if (!src || !Array.isArray(src.providers)) {
 		return []
 	}
 	const rows = []
 	for (const raw of src.providers) {
-		const row = providerRow(raw)
+		const row = providerRow(raw, stale)
 		if (row) {
 			rows.push(row)
 		}
 	}
 	return rows
+}
+
+function profileRows(claude, boardStale) {
+	if (!claude || !claude.profiles) {
+		return []
+	}
+	return ['p1', 'p2'].map((id) => {
+		const profile = claude.profiles[id] || {}
+		const resets = profile.resets || {}
+		const windows = [
+			{ label: '5 h', value: profile.five_hour, reset: formatReset(resets.five_hour) },
+			{ label: 'Weekly', value: profile.seven_day, reset: formatReset(resets.seven_day) },
+		].map(({ label, value, reset }) => ({
+			label, reset, percent: Number.isFinite(value) && value >= 0 && value <= 1 ? value * 100 : null,
+		}))
+		const hasReading = windows.some((window) => window.percent != null) || Boolean(profile.read_at)
+		return {
+			id,
+			windows,
+			state: !hasReading ? 'Unknown' : (boardStale || profile.stale === true ? 'Stale' : ''),
+			holdUntil: profile.on_hold === true ? formatReset(profile.hold_until) : null,
+			age: Number.isFinite(profile.age_s) && profile.age_s >= 0 ? Math.floor(profile.age_s / 60) : null,
+		}
+	})
+}
+
+function poolRows(pools, boardStale) {
+	if (!Array.isArray(pools)) {
+		return []
+	}
+	return pools.flatMap((pool) => {
+		switch (pool && pool.id) {
+		case 'cursor-pool': {
+			const value = Number.isFinite(pool.pct) ? `${pool.pct}%` : UNKNOWN
+			const reset = formatReset(pool.resets)
+			const state = boardStale || pool.stale === true ? 'Stale' : null
+			return [{ id: pool.id, text: [`Cursor ${value}`, reset && `resets ${reset}`, state].filter(Boolean).join(' · ') }]
+		}
+		case 'composer-trial':
+			return [{ id: pool.id, text: `Composer trial ${intOrNull(pool.count) ?? UNKNOWN}/${intOrNull(pool.limit) ?? UNKNOWN}` }]
+		case 'grok-paid-wait': {
+			const since = formatReset(pool.since)
+			const text = ['SuperGrok blocked', pool.reason, since && `since ${since}`].filter(Boolean).join(' · ')
+			return [{ id: pool.id, text }]
+		}
+		default:
+			return []
+		}
+	})
 }
 
 /**
@@ -324,15 +393,21 @@ export function sliceRows(board) {
  * @param {object|null|undefined} board
  * @return {object} panel state; `any` is false when the board carries no usage data
  */
-export function usagePanel(board) {
-	const providers = providerRows(board)
+export function usagePanel(board, stale = false) {
+	const src = asBoard(board)
+	const profiles = profileRows(src && src.claude, stale)
+	const pools = poolRows(src && src.pools, stale)
+	const providers = providerRows(src, stale)
 	const ledger = ledgerInfo(board)
 	const slices = sliceRows(board)
 	const known = slices.map((row) => row.toMerge).filter((value) => value != null)
 	const toMergeTotal = known.length ? known.reduce((sum, value) => sum + value, 0) : null
 	const hasLedger = ledger.today != null || ledger.week != null
 		|| ledger.saved != null || ledger.basis != null || ledger.partial
+		|| Boolean(src && src.ledger && ['today_usd', 'week_usd'].some((key) => Object.prototype.hasOwnProperty.call(src.ledger, key)))
 	return {
+		profiles,
+		pools,
 		providers,
 		ledger,
 		slices,
@@ -341,7 +416,7 @@ export function usagePanel(board) {
 		hasProviders: providers.length > 0,
 		hasLedger,
 		hasSlices: slices.length > 0,
-		any: providers.length > 0 || hasLedger || slices.length > 0,
+		any: profiles.length > 0 || pools.length > 0 || providers.length > 0 || hasLedger || slices.length > 0,
 	}
 }
 

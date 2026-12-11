@@ -3,10 +3,13 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import math
 import re
 import time
 from datetime import datetime, timezone
+from itertools import islice, zip_longest
 from pathlib import Path
 from typing import Any
 
@@ -154,7 +157,7 @@ def _is_bool(v: Any) -> bool:
 
 
 def _is_num(v: Any) -> bool:
-    return type(v) in (int, float)
+    return _is_int(v) or (type(v) is float and math.isfinite(v))
 
 
 def _is_num01(v: Any) -> bool:
@@ -268,7 +271,7 @@ def _sanitize_str_map(v: Any, field_name: str | None = None) -> dict[str, str] |
     return out
 
 
-def _sanitize_claude(obj: dict[str, Any]) -> dict[str, Any]:
+def _sanitize_claude_reading(obj: dict[str, Any]) -> dict[str, Any]:
     out = {}
     # five_hour: nullable num01
     if "five_hour" in obj:
@@ -300,21 +303,65 @@ def _sanitize_claude(obj: dict[str, Any]) -> dict[str, Any]:
         v = _sanitize_nullable_str(obj["source"], "source")
         if v is not _DROP:
             out["source"] = v
+    if (stale := _sanitize_bool(obj.get("stale"))) is not None:
+        out["stale"] = stale
+    return out
+
+
+def _sanitize_claude(obj: dict[str, Any]) -> dict[str, Any]:
+    out = _sanitize_claude_reading(obj)
+    profiles = obj.get("profiles")
+    if isinstance(profiles, dict):
+        out["profiles"] = {}
+        for name in ("p1", "p2"):
+            profile = profiles.get(name)
+            if not isinstance(profile, dict):
+                continue
+            reading = _sanitize_claude_reading(profile)
+            if (status := _sanitize_str(profile.get("status"), "status")) is not None:
+                reading["status"] = status
+            if "overage" in profile and (overage := _sanitize_nullable_bool(profile["overage"])) is not _DROP:
+                reading["overage"] = overage
+            if name == "p1":
+                if "hold_until" in profile and (until := _sanitize_nullable_str(profile["hold_until"], "hold_until")) is not _DROP:
+                    reading["hold_until"] = until
+                if (on_hold := _sanitize_bool(profile.get("on_hold"))) is not None:
+                    reading["on_hold"] = on_hold
+            out["profiles"][name] = reading
     return out
 
 
 def _sanitize_slots(obj: dict[str, Any]) -> dict[str, Any]:
     out = {}
-    # used: int
-    if "used" in obj:
-        v = _sanitize_int(obj["used"])
-        if v is not None:
-            out["used"] = v
-    # max: int
-    if "max" in obj:
-        v = _sanitize_int(obj["max"])
-        if v is not None:
-            out["max"] = v
+    for key in ("used", "max", "builders_used", "builders_max", "reviews", "merge_tests",
+                "free_lanes_running", "paid_slots_used"):
+        value = _sanitize_int(obj.get(key))
+        if value is not None and value >= 0:
+            out[key] = value
+    return out
+
+
+def _sanitize_pool(obj: dict[str, Any]) -> dict[str, Any] | None:
+    pool = obj.get("id")
+    if pool not in ("cursor-pool", "composer-trial", "grok-paid-wait"):
+        return None
+    out = {"id": pool}
+    if pool == "cursor-pool":
+        pct = obj.get("pct")
+        out["pct"] = pct if _is_num(pct) and 0 <= pct <= 100 else None
+        if (stale := _sanitize_bool(obj.get("stale"))) is not None:
+            out["stale"] = stale
+        fields = ("resets",)
+    elif pool == "composer-trial":
+        for key in ("count", "limit"):
+            value = obj.get(key)
+            out[key] = value if _is_int(value) and value >= 0 else None
+        fields = ()
+    else:
+        fields = ("reason", "since")
+    for key in fields:
+        value = obj.get(key)
+        out[key] = mask_secrets(value, key)[:200] if isinstance(value, str) else None
     return out
 
 
@@ -418,12 +465,30 @@ def _sanitize_item(obj: dict[str, Any]) -> dict[str, Any]:
     for key in (
         "id", "builder", "builder_label", "model", "provider", "branch", "stage",
         "problem", "reason", "percent_kind", "now", "started_at", "queue",
-        "verdict", "title", "why", "run_id", "usage", "version"
+        "verdict", "title", "why", "run_id", "usage", "version", "family", "effort", "account",
+        "ended_at", "builder_family", "reviewer_family", "ladder_step"
     ):
         if key in obj:
             v = _sanitize_nullable_str(obj[key], key)
             if v is not _DROP:
                 out[key] = v
+    if "profile" in obj and obj["profile"] in (None, "p1", "p2"):
+        out["profile"] = obj["profile"]
+    if "cost_usd" in obj:
+        cost = _sanitize_nullable_num(obj["cost_usd"])
+        if cost is None or (cost is not _DROP and 0 <= cost < float("inf")):
+            out["cost_usd"] = cost
+    if "review_age_s" in obj:
+        age = _sanitize_nullable_int(obj["review_age_s"])
+        if age is None or (age is not _DROP and age >= 0):
+            out["review_age_s"] = age
+    if isinstance(obj.get("tokens"), dict):
+        out["tokens"] = {}
+        for key in ("in", "out"):
+            if key in obj["tokens"]:
+                count = _sanitize_nullable_int(obj["tokens"][key])
+                if count is None or (count is not _DROP and count >= 0):
+                    out["tokens"][key] = count
     # percent: nullable num
     if "percent" in obj:
         v = _sanitize_nullable_num(obj["percent"])
@@ -444,6 +509,11 @@ def _sanitize_item(obj: dict[str, Any]) -> dict[str, Any]:
         v = _sanitize_nullable_int(obj["last_activity_s"])
         if v is not _DROP:
             out["last_activity_s"] = v
+    # superseded: nullable bool (WP-D2, lets the UI auto-collapse)
+    if "superseded" in obj:
+        v = _sanitize_nullable_bool(obj["superseded"])
+        if v is not _DROP:
+            out["superseded"] = v
     # graded: nullable bool
     if "graded" in obj:
         v = _sanitize_nullable_bool(obj["graded"])
@@ -471,11 +541,15 @@ def _sanitize_provider(obj: dict[str, Any]) -> dict[str, Any]:
             v = _sanitize_nullable_int(obj[key])
             if v is not _DROP:
                 out[key] = v
-    # last_success: nullable str
-    if "last_success" in obj:
-        v = _sanitize_nullable_str(obj["last_success"], "last_success")
-        if v is not _DROP:
-            out["last_success"] = v
+    for key in ("last_success", "reset_at", "blocked_reason"):
+        if key in obj:
+            value = _sanitize_nullable_str(obj[key], key)
+            if value is not _DROP:
+                out[key] = value[:200] if value is not None else None
+    if obj.get("state") in ("green", "amber", "red", "unknown", "stale"):
+        out["state"] = obj["state"]
+    if (backoff := _sanitize_bool(obj.get("backoff_now"))) is not None:
+        out["backoff_now"] = backoff
     return out
 
 
@@ -496,6 +570,13 @@ def _sanitize_needs_sarge(obj: dict[str, Any]) -> dict[str, Any]:
                 if key == "via" and v is not None and v not in ("board", "chat"):
                     continue
                 out[key] = v
+    if obj.get("severity") in ("warn", "error"):
+        out["severity"] = obj["severity"]
+    for key in ("text", "since"):
+        if key in obj:
+            value = _sanitize_nullable_str(obj[key], key)
+            if value is not _DROP:
+                out[key] = value[:200] if value is not None else None
     # option_index: nullable int
     if "option_index" in obj:
         v = _sanitize_nullable_int(obj["option_index"])
@@ -618,12 +699,14 @@ def _sanitize_freetier_ref(obj: dict[str, Any]) -> dict[str, Any]:
 
 def _sanitize_freetier_digest(obj: dict[str, Any]) -> dict[str, Any]:
     out: dict[str, Any] = {}
-    # at, line: str
-    for key in ("at", "line"):
-        if key in obj:
-            v = _sanitize_str(obj[key], key)
-            if v is not None:
-                out[key] = v
+    if "at" in obj:
+        at = _sanitize_str(obj["at"], "at")
+        if at is not None:
+            out["at"] = at
+    if "line" in obj:
+        line = _sanitize_nullable_str(obj["line"], "line")
+        if line is not _DROP:
+            out["line"] = line
     return out
 
 
@@ -680,6 +763,34 @@ def _sanitize_freetier(obj: dict[str, Any]) -> dict[str, Any]:
             for item in obj["holds"][:500]
             if isinstance(item, dict)
         ]
+    if isinstance(obj.get("daemon"), dict):
+        daemon = obj["daemon"]
+        out["daemon"] = {}
+        for key in ("alive", "pid_alive"):
+            if key in daemon:
+                value = _sanitize_nullable_bool(daemon[key])
+                if value is not _DROP:
+                    out["daemon"][key] = value
+        if "since" in daemon:
+            since = _sanitize_nullable_str(daemon["since"], "since")
+            if since is not _DROP:
+                out["daemon"]["since"] = since
+    if isinstance(obj.get("jobtools"), dict):
+        out["jobtools"] = {}
+        for key in ("wakegate", "pregate", "poll_precheck"):
+            tool = obj["jobtools"].get(key)
+            if not isinstance(tool, dict):
+                continue
+            clean = {}
+            if "present" in tool:
+                present = _sanitize_nullable_bool(tool["present"])
+                if present is not _DROP:
+                    clean["present"] = present
+            if "age_s" in tool:
+                age = _sanitize_nullable_int(tool["age_s"])
+                if age is None or (age is not _DROP and age >= 0):
+                    clean["age_s"] = age
+            out["jobtools"][key] = clean
     # digest: {at, line} or null; other types dropped
     if "digest" in obj:
         digest = obj["digest"]
@@ -687,6 +798,291 @@ def _sanitize_freetier(obj: dict[str, Any]) -> dict[str, Any]:
             out["digest"] = None
         elif isinstance(digest, dict):
             out["digest"] = _sanitize_freetier_digest(digest)
+    _sanitize_blocks(obj, FREETIER_BLOCK_SPECS, out)
+    return out
+
+
+# ---------------------------------------------------------------------------
+# WP-D5: allowlist specs for the D1-D4 collector blocks.
+#
+# A spec is a type tag or a nested structure:
+#   "s" str, "ns" nullable str, "i" int, "ni" nullable int, "n" num,
+#   "nn" nullable num, "b" bool, "nb" nullable bool,
+#   "w" nullable "when" (ISO string or epoch seconds, WT-7), "sl" str list,
+#   "im" map of str -> int, "sha" 40-hex git SHA or null,
+#   ("e", {values}) enum (anything else is dropped),
+#   ("l", spec, cap) list, ("o", {key: spec}) object.
+# Unknown keys are dropped; a wrong type drops the key; a bad enum value is
+# dropped (never passed through). A new collector field needs a spec entry here.
+# ---------------------------------------------------------------------------
+
+_SHA40_RE = re.compile(r"[0-9a-f]{40}")
+
+TESTING_STATES = frozenset({"testing", "probation", "probe_pending", "timeout", "disabled"})
+HANDOFF_ACTIONS = frozenset({"wait", "handoff"})
+OVERAGE_STATES = frozenset({"never", "off", "on", "expiring"})
+ACCOUNT_STATES = frozenset({"ok", "warn", "crit", "idle", "unknown", "green", "amber", "red", "stale"})
+
+_DISTANCE = ("o", {"to_ranked": "ni", "to_timeout": "ni", "to_disabled": "ni"})
+_NEXT_RESET = ("o", {"provider": "ns", "until": "w", "remaining_s": "ni", "source": "ns"})
+
+FREETIER_BLOCK_SPECS: dict[str, Any] = {
+    "tiers": ("l", ("o", {"lane": "ns", "rank": "ni", "rate": "nn", "passes": "ni", "jobs": "jm",
+                          "model": "ns", "enabled": "nb", "status": "ns"}), 500),
+    "cascade": ("l", ("o", {"t": "w", "event": "ns", "action": "ns", "lane": "ns", "job": "ns",
+                            "kind": "ns", "reset_s": "nn", "source": "ns", "reason": "ns"}), 50),
+    "timeouts": ("l", ("o", {"lane": "ns", "until": "w", "remaining_s": "ni", "probe_pending": "nb",
+                             "disabled": "nb", "consec_fail": "ni", "last_kind": "ns"}), 500),
+    "testing": ("l", ("o", {
+        "lane": "ns", "model": "ns", "state": ("e", TESTING_STATES),
+        "jobs_done": "ni", "jobs_target": "ni", "passes": "ni", "fails": "ni",
+        "distance": _DISTANCE, "probe_pending": "nb", "probe_job": "ns",
+        "timeout_until": "w", "consec_fail": "ni", "consec_ok": "ni", "timeouts_in_7d": "ni",
+    }), 500),
+    "summary": ("o", {
+        "active": "ni", "testing": "ni", "timeout": "ni", "next_reset": _NEXT_RESET,
+        "top_ranked": ("o", {"lane": "ns", "model": "ns", "rate": "nn"}),
+    }),
+    "ladder": ("o", {
+        "rungs": ("l", ("o", {"lane": "ns", "model": "ns", "rank": "ni", "status": "ns"}), 200),
+        "jobs": ("l", ("o", {
+            "id": "ns", "lane": "ns",
+            "handoffs": ("l", ("o", {"from": "ns", "to": "ns", "action": ("e", HANDOFF_ACTIONS),
+                                     "reason": "ns", "t": "w"}), 50),
+        }), 100),
+    }),
+    "resets": ("l", ("o", {"provider": "ns", "model": "ns", "key": "ns", "provider_model": "ns",
+                           "kind": "ns", "until": "w", "remaining_s": "ni", "source": "ns"}), 500),
+    "queue": ("o", {
+        "counts": "im",
+        "next": ("l", ("o", {"id": "ns", "state": "ns", "reason": "ns", "lane": "ns"}), 10),
+    }),
+}
+
+ACCOUNT_SPEC = ("o", {
+    "id": "s", "label": "ns", "plan": "ns", "state": ("e", ACCOUNT_STATES),
+    "concurrency": ("o", {"used": "ni", "max": "ni"}),
+    "windows": ("l", ("o", {"label": "ns", "pct": "nn", "resets_at": "w", "source": "ns", "stale": "nb"}), 10),
+    "overage": ("o", {"capable": "nb", "state": ("e", OVERAGE_STATES), "until": "w", "remaining_s": "ni"}),
+    "usage": ("o", {"pct": "nn", "jobs": "ni", "tokens": "ni", "overage_usd": "nn"}),
+    "cost": ("o", {"today_usd": "nn", "week_usd": "nn", "overage_usd": "nn", "estimate_usd": "nn",
+                   "estimate_label": ("e", {"estimate"}), "basis": "ns", "as_of": "ns"}),
+    "tokens": ("o", {"in": "ni", "out": "ni", "total": "ni"}),
+    "jobs": ("o", {"today": "ni", "ok": "ni", "failed": "ni"}),
+})
+
+PUSHDEPLOY_SPEC = ("o", {
+    "enabled": "nb", "last_run": "w", "last_run_age_s": "nn", "last_result": "ns",
+    # head: full SHA of main (WP-S1 fix R1). 40 lowercase hex or null; else dropped.
+    "repos": ("m", ("o", {"ahead": "ni", "head": "sha"}), 20),
+    "flags": ("m", "nn", 50),
+    "blocked_since": ("m", "nn", 50),
+    "log_tail": "sl", "last_backup": "ns",
+})
+
+# ALF-28 TU-hook. Additive allowlist so a later GET keeps the blocks collect
+# attaches after sanitize_workboard. Unknown shapes are dropped, not invented.
+_ROUTE_SPEC = ("o", {
+    "id": "s", "label": "s",
+    "kind": ("e", {"paid", "free"}),
+    "state": ("e", {"ok", "warn", "crit", "unknown", "paused"}),
+    "used_text": "ns", "limit_text": "ns", "as_of_text": "ns",
+    "stale": "b", "reason": "ns", "cost_text": "ns", "runs_today": "ni",
+})
+_GRADE_SPEC = ("o", {
+    "id": "s", "model": "ns", "provider": "ns", "grade": "ns",
+    "success_text": "ns", "verdict_text": "ns", "last_error": "ns",
+    "probation": "b", "disabled": "b", "attempts": "ni", "built": "ni",
+    "disabled_reason": "ns",
+})
+_HOLD_JOB_SPEC = ("o", {
+    "id": "s", "state": "ns", "title": "ns", "branch": "ns", "repo": "ns",
+    "gate_verdict": "ns", "gate_by": "ns", "area": "ns", "updated": "ns",
+})
+_HOLD_BATCH_SPEC = ("o", {
+    "id": "s", "label": "ns", "ready": "b", "ready_n": "ni", "total_n": "ni",
+    "progress_text": "ns", "repos": ("l", "ns", 40),
+    "jobs": ("l", _HOLD_JOB_SPEC, 200),
+})
+_REASON_GROUP_SPEC = ("o", {
+    "cause": "s", "label": "ns", "count": "ni",
+    "jobs": ("l", "ns", 200), "oldest_age_text": "ns", "newest_age_text": "ns",
+    "next_step": "ns",
+    # Explicit list cap. "sl" is hardcoded at 50 and is the wrong tool here.
+    "review_paths": ("l", "ns", 40),
+})
+_COST_BUCKET_SPEC = ("o", {"cost": "nn", "runs": "ni", "costed_runs": "ni", "wall_s": "ni"})
+_CLI_COST_SPEC = ("o", {
+    "label": "s", "uncosted_runs": "ni",
+    "routes": ("m", ("o", {"today": _COST_BUCKET_SPEC, "week": _COST_BUCKET_SPEC}), 16),
+})
+
+TOP_LEVEL_BLOCK_SPECS: dict[str, Any] = {
+    "accounts": ("l", ACCOUNT_SPEC, 20),
+    "pushdeploy": PUSHDEPLOY_SPEC,
+    "routes": ("l", _ROUTE_SPEC, 40),
+    "grades": ("l", _GRADE_SPEC, 200),
+    "held_batches": ("o", {
+        "as_of": "ns",
+        "batches": ("l", _HOLD_BATCH_SPEC, 40),
+        "ungrouped": ("l", _HOLD_JOB_SPEC, 200),
+    }),
+    "reason_groups": ("l", _REASON_GROUP_SPEC, 40),
+    "cli_cost": _CLI_COST_SPEC,
+}
+
+_SIMPLE_SPEC = {
+    "s": _sanitize_str, "i": _sanitize_int, "n": _sanitize_num, "b": _sanitize_bool,
+}
+_NULLABLE_SPEC = {
+    "ns": _sanitize_nullable_str, "ni": _sanitize_nullable_int,
+    "nn": _sanitize_nullable_num, "nb": _sanitize_nullable_bool,
+}
+
+
+def _san_spec(spec: Any, v: Any, key: str | None = None) -> Any:
+    """Apply one spec to one value. Returns _DROP when the value does not fit."""
+    if isinstance(spec, str):
+        if spec in _SIMPLE_SPEC:
+            fn = _SIMPLE_SPEC[spec]
+            out = fn(v, key) if spec == "s" else fn(v)
+            return _DROP if out is None else out
+        if spec in _NULLABLE_SPEC:
+            fn = _NULLABLE_SPEC[spec]
+            return fn(v, key) if spec == "ns" else fn(v)
+        if spec == "w":  # ISO string or epoch seconds
+            if v is None or _is_num(v):
+                return v
+            return _sanitize_nullable_str(v, key)
+        if spec == "jm":  # int count, or a short list of pass/fail flags
+            if v is None or _is_int(v):
+                return v
+            if isinstance(v, list):
+                return [x if (_is_bool(x) or _is_int(x)) else mask_secrets(x, key)
+                        for x in v[:20] if _is_bool(x) or _is_int(x) or isinstance(x, str)]
+            return _DROP
+        if spec == "sl":
+            if not isinstance(v, list):
+                return _DROP
+            return [mask_secrets(x, key) for x in v[:50] if isinstance(x, str)]
+        if spec == "sha":  # git object name: 40 lowercase hex, or null
+            if v is None:
+                return None
+            if isinstance(v, str) and _SHA40_RE.fullmatch(v):
+                return v
+            return _DROP
+        if spec == "im":
+            if not isinstance(v, dict):
+                return _DROP
+            return {mask_secrets(k, key): n for k, n in list(v.items())[:50]
+                    if isinstance(k, str) and _is_int(n) and mask_secrets(k, key) == k}
+        return _DROP
+    kind = spec[0]
+    if kind == "e":
+        return v if isinstance(v, str) and v in spec[1] else _DROP
+    if kind == "l":
+        if not isinstance(v, list):
+            return _DROP
+        out_list = []
+        for row in v[: spec[2]]:
+            cleaned = _san_spec(spec[1], row, key)
+            if cleaned is not _DROP:
+                out_list.append(cleaned)
+        return out_list
+    if kind == "m":  # map of short str -> spec
+        if not isinstance(v, dict):
+            return _DROP
+        out_map: dict[str, Any] = {}
+        for k, item in list(v.items())[: spec[2]]:
+            if not isinstance(k, str) or mask_secrets(k, key) != k:
+                continue
+            cleaned = _san_spec(spec[1], item, key)
+            if cleaned is not _DROP:
+                out_map[k[:60]] = cleaned
+        return out_map
+    if kind == "o":
+        if not isinstance(v, dict):
+            return _DROP
+        out_obj: dict[str, Any] = {}
+        for field, sub in spec[1].items():
+            if field in v:
+                cleaned = _san_spec(sub, v[field], field)
+                if cleaned is not _DROP:
+                    out_obj[field] = cleaned
+        return out_obj
+    return _DROP
+
+
+def _sanitize_blocks(raw: dict[str, Any], specs: dict[str, Any], out: dict[str, Any]) -> None:
+    for name, spec in specs.items():
+        if name in raw:
+            cleaned = _san_spec(spec, raw[name], name)
+            if cleaned is not _DROP:
+                out[name] = cleaned
+
+
+def _sanitize_str_fields(obj: dict[str, Any], keys: tuple[str, ...], limit: int = 200) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for key in keys:
+        if key in obj:
+            v = _sanitize_nullable_str(obj[key], key)
+            if v is not _DROP:
+                out[key] = v[:limit] if v is not None else None
+    return out
+
+
+def _sanitize_count_map(v: Any, field_name: str) -> dict[str, int]:
+    if not isinstance(v, dict):
+        return {}
+    return {
+        k[:40]: n for k, n in list(v.items())[:40]
+        if isinstance(k, str) and _is_int(n) and mask_secrets(k, field_name) == k
+    }
+
+
+def _sanitize_pipeline(obj: dict[str, Any]) -> dict[str, Any]:
+    """Allowlist for the optional WP-D2 pipeline block. Unknown keys are dropped."""
+    out: dict[str, Any] = {}
+    counts = obj.get("counts")
+    if isinstance(counts, dict):
+        clean_counts = {
+            "by_status": _sanitize_count_map(counts.get("by_status"), "by_status"),
+            "by_builder": _sanitize_count_map(counts.get("by_builder"), "by_builder"),
+        }
+        total = counts.get("total")
+        if _is_int(total) and total >= 0:
+            clean_counts["total"] = total
+        out["counts"] = clean_counts
+    if isinstance(obj.get("in_flight"), list):
+        out["in_flight"] = [_sanitize_str_fields(r, ("id", "kind", "builder", "model", "next"), 80)
+                            for r in obj["in_flight"][:100] if isinstance(r, dict)]
+    if isinstance(obj.get("items"), list):
+        items = []
+        for r in obj["items"][:100]:
+            if not isinstance(r, dict):
+                continue
+            row = _sanitize_str_fields(r, ("id", "status", "type", "builder", "builder_family", "model",
+                                           "reviewer", "reviewer_family", "verdict", "verdict_at", "ended_at"), 80)
+            if isinstance(r.get("superseded"), bool):
+                row["superseded"] = r["superseded"]
+            if _is_int(r.get("step")):
+                row["step"] = r["step"]
+            elif isinstance(r.get("step"), str):
+                row["step"] = _sanitize_str(r["step"], "step")
+            items.append(row)
+        out["items"] = items
+    return out
+
+
+def _sanitize_triage(obj: dict[str, Any]) -> dict[str, Any]:
+    """Allowlist for the optional WP-D2 triage block (flags + digest rows)."""
+    out: dict[str, Any] = {}
+    if isinstance(obj.get("flags"), list):
+        out["flags"] = [_sanitize_str_fields(r, ("kind", "id", "since", "reason"))
+                        for r in obj["flags"][:50] if isinstance(r, dict)]
+    if isinstance(obj.get("digest"), list):
+        out["digest"] = [_sanitize_str_fields(r, ("ts", "job", "tool", "status", "level", "reason", "next"))
+                         for r in obj["digest"][:30] if isinstance(r, dict)]
     return out
 
 
@@ -721,6 +1117,10 @@ def sanitize_workboard(raw: dict[str, Any]) -> dict[str, Any]:
     if "queues" in raw and isinstance(raw["queues"], list):
         cleaned["queues"] = [_sanitize_queue(q) for q in raw["queues"][:500] if isinstance(q, dict)]
 
+    if "pools" in raw and isinstance(raw["pools"], list):
+        cleaned["pools"] = [pool for row in raw["pools"][:20]
+                            if isinstance(row, dict) and (pool := _sanitize_pool(row)) is not None]
+
     # items: list[obj]
     if "items" in raw and isinstance(raw["items"], list):
         cleaned["items"] = [_sanitize_item(i) for i in raw["items"][:500] if isinstance(i, dict)]
@@ -740,6 +1140,14 @@ def sanitize_workboard(raw: dict[str, Any]) -> dict[str, Any]:
     # freetier: optional obj. Schema stays 1. Unknown keys are dropped.
     if "freetier" in raw and isinstance(raw["freetier"], dict):
         cleaned["freetier"] = _sanitize_freetier(raw["freetier"])
+
+    # WP-D3/D2/D4 blocks: accounts, pipeline, triage, pushdeploy (all optional).
+    _sanitize_blocks(raw, TOP_LEVEL_BLOCK_SPECS, cleaned)
+    # pipeline/triage follow the D2 collector shape (counts.total, in_flight, items, digest rows).
+    if isinstance(raw.get("pipeline"), dict):
+        cleaned["pipeline"] = _sanitize_pipeline(raw["pipeline"])
+    if isinstance(raw.get("triage"), dict):
+        cleaned["triage"] = _sanitize_triage(raw["triage"])
 
     return cleaned
 
@@ -916,3 +1324,268 @@ def load_workboard(path: str | Path, state_dir: str | Path | None = None) -> dic
         "age_s": age_s,
         "stale": stale,
     }
+
+
+# ---------------------------------------------------------------------------
+# WP-D5: sliced views, ETag and 304.
+# ---------------------------------------------------------------------------
+
+VIEWS = ("summary", "pipeline", "freeroute", "queue", "ship", "digest", "accounts")
+PIPELINE_DEFAULT_LIMIT = 100
+PIPELINE_MAX_LIMIT = 500
+SUMMARY_MAX_BYTES = 60 * 1024
+_RUNNING_STAGES = frozenset({"building", "reviewing", "gating", "merging", "running", "fixing", "testing",
+                              "gate", "merge_test", "verifying"})
+_WAITING_STAGES = frozenset({"queued", "pending", "waiting", "held", "paid_wait"})
+_PROBLEM_STAGE_SET = frozenset({"failed", "fix_needed", "stalled", "orphaned"})
+_ITEM_SLIM_DROP = ("attempts", "checklist")
+_RETIRED_QUEUE_IDS = frozenset({"fu", "queue", "fu-queue"})
+_STAGE_PARAM = re.compile(r"[a-z0-9_.-]{1,40}")  # used with fullmatch: `$` would accept a trailing newline
+
+
+class ViewError(ValueError):
+    """Bad view or view parameter. The HTTP layer maps this to 400."""
+
+
+def _slim_item(item: dict[str, Any]) -> dict[str, Any]:
+    return {k: v for k, v in item.items() if k not in _ITEM_SLIM_DROP}
+
+
+def _pick(src: dict[str, Any], keys: tuple[str, ...]) -> dict[str, Any]:
+    return {k: src[k] for k in keys if k in src}
+
+
+def _freetier_pick(data: dict[str, Any], keys: tuple[str, ...]) -> dict[str, Any] | None:
+    ft = data.get("freetier")
+    if not isinstance(ft, dict):
+        return None
+    picked = _pick(ft, keys)
+    return picked or None
+
+
+def validate_view_params(view: str | None, params: dict[str, Any]) -> None:
+    """Raise ViewError for any key or value outside the whitelist. Needs no board."""
+    if view is None:
+        if params:
+            raise ViewError("params need a view")
+        return
+    if view not in VIEWS:
+        raise ViewError("unknown view")
+    allowed = {"stage", "limit", "cursor"} if view == "pipeline" else set()
+    for key, value in params.items():
+        if key not in allowed or not isinstance(value, str):
+            raise ViewError("unknown parameter")
+        if key == "stage" and not _STAGE_PARAM.fullmatch(value):
+            raise ViewError("bad stage")
+        if key in ("limit", "cursor"):
+            if not re.fullmatch(r"[0-9]{1,7}", value):
+                raise ViewError("bad limit or cursor")
+            n = int(value)
+            if (key == "limit" and not 1 <= n <= PIPELINE_MAX_LIMIT) or (key == "cursor" and n > 1000000):
+                raise ViewError("bad limit or cursor")
+
+
+_RETIRED_NEEDS_IDS = frozenset({"fu-queue-stopped"})
+
+
+def _closes_ask(n: dict[str, Any]) -> bool:
+    """An answer or withdraw event, or an ask row already carrying its closure."""
+    if n.get("type") in ("answer", "withdraw"):
+        return True
+    if n.get("answer") is not None or n.get("answered_at"):
+        return True
+    if n.get("withdrawn_at") or n.get("withdraw_reason"):
+        return True
+    return isinstance(n.get("source"), str) and "withdraw" in n["source"].lower()
+
+
+def _open_needs_sarge(rows: Any) -> list[dict[str, Any]]:
+    """Open asks and alerts only. Closures are resolved by id BEFORE any cap."""
+    events = [n for n in rows if isinstance(n, dict)] if isinstance(rows, list) else []
+    closed = {str(n["id"]) for n in events if n.get("id") is not None and _closes_ask(n)}
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for n in events:
+        if n.get("type") not in (None, "ask") or _closes_ask(n):
+            continue
+        if n.get("type") is None:
+            has_ask_fields = any(n.get(key) is not None for key in ("question", "options", "asked_at"))
+            has_alert_text = bool((n.get("text") or "").strip())
+            if not has_ask_fields and not has_alert_text:
+                continue
+        nid = None if n.get("id") is None else str(n["id"])
+        if nid is not None and (nid in closed or nid in seen or nid in _RETIRED_NEEDS_IDS):
+            continue
+        if nid is not None:
+            seen.add(nid)
+        out.append(n)
+    return out
+
+
+def slice_workboard(data: dict[str, Any], view: str, params: dict[str, str] | None = None) -> dict[str, Any]:
+    """Slice a sanitized board. Raises ViewError on an unknown view or bad param."""
+    params = params or {}
+    if view not in VIEWS:
+        raise ViewError("unknown view")
+    out: dict[str, Any] = _pick(data, ("schema", "generated_at", "collector"))
+    items = data.get("items") if isinstance(data.get("items"), list) else []
+
+    def put(key: str, value: Any) -> None:
+        if value is not None:
+            out[key] = value
+
+    if view == "summary":
+        for key in ("claude", "slots", "accounts"):
+            put(key, data.get(key))
+        out["running"] = [_slim_item(i) for i in items if i.get("stage") in _RUNNING_STAGES][:20]
+        out["attention"] = [
+            _slim_item(i) for i in items
+            if i.get("stage") in _PROBLEM_STAGE_SET or i.get("problem") or (i.get("claimed_unverified") or 0) > 0
+        ][:20]
+        out["needs_sarge"] = _open_needs_sarge(data.get("needs_sarge"))[:10]
+        out["item_count"] = len(items)
+        tri = data.get("triage")
+        if isinstance(tri, dict):
+            put("triage", _pick(tri, ("flags",)) or None)
+        pd = data.get("pushdeploy")
+        if isinstance(pd, dict):
+            put("pushdeploy", _pick(pd, ("enabled", "last_run", "last_result", "blocked_since", "repos", "flags")))
+        free_next = []
+        ft = data.get("freetier")
+        if isinstance(ft, dict):
+            queue = ft.get("queue")
+            if isinstance(queue, dict):
+                free_next = queue.get("next", [])
+            digest = ft.get("digest")
+            if isinstance(digest, dict):
+                out["today"] = digest
+            if isinstance(ft.get("summary"), dict):
+                out["freetier"] = {"summary": ft["summary"]}
+        pipe = data.get("pipeline")
+        jobadvance = [
+            dict(_pick(i, ("id", "builder")), stage=i["status"])
+            for i in pipe.get("items", []) if i.get("status") in _WAITING_STAGES
+        ] if isinstance(pipe, dict) else []
+        waiting = [_slim_item(i) for i in items if i.get("stage") in _WAITING_STAGES]
+        next_rows = (row for group in zip_longest(free_next, jobadvance, waiting)
+                     for row in group if row is not None)
+        out["next"] = list(islice(next_rows, 5))
+    elif view == "pipeline":
+        stage = params.get("stage") or ""
+        if stage and not _STAGE_PARAM.fullmatch(stage):
+            raise ViewError("bad stage")
+        try:
+            limit = int(params.get("limit") or PIPELINE_DEFAULT_LIMIT)
+            cursor = int(params.get("cursor") or 0)
+        except ValueError as exc:
+            raise ViewError("bad limit or cursor") from exc
+        if limit < 1 or cursor < 0:
+            raise ViewError("bad limit or cursor")
+        limit = min(limit, PIPELINE_MAX_LIMIT)
+        end = cursor + limit
+        rows = [i for i in items if not stage or i.get("stage") == stage]
+        out["items"] = rows[cursor:end]
+        total = len(rows)
+        pipe = data.get("pipeline")
+        if isinstance(pipe, dict) and "items" in pipe:
+            detail_rows = [i for i in pipe["items"] if not stage or i.get("status") == stage]
+            # The shared page starts with board rows, followed by jobadvance rows.
+            detail_start = max(0, cursor - total)
+            detail_end = max(0, end - total)
+            pipe = {**pipe, "items": detail_rows[detail_start:detail_end]}
+            total += len(detail_rows)
+        put("pipeline", pipe)
+        out["total"] = total
+        out["next_cursor"] = str(end) if end < total else None
+        tri = data.get("triage")
+        if isinstance(tri, dict):
+            put("triage", _pick(tri, ("flags",)) or None)
+    elif view == "freeroute":
+        put("freetier", _freetier_pick(data, (
+            "generated_at", "tiers", "testing", "ladder", "cascade", "timeouts", "resets", "catalog",
+            "or_remaining", "or_limit", "or_floor", "paused", "cooldowns", "summary")))
+    elif view == "queue":
+        put("queues", [q for q in (data.get("queues") or [])
+                       if isinstance(q, dict) and q.get("id") not in _RETIRED_QUEUE_IDS] or None)
+        put("pools", data.get("pools"))
+        put("freetier", _freetier_pick(data, ("queue", "holds", "escalations")))
+        pipe = data.get("pipeline")
+        if isinstance(pipe, dict):
+            detail = _pick(pipe, ("counts", "in_flight"))
+            if "items" in pipe:
+                detail["items"] = [i for i in pipe["items"] if i.get("status") in _WAITING_STAGES]
+            put("pipeline", detail)
+    elif view == "ship":
+        put("pushdeploy", data.get("pushdeploy"))
+        tri = data.get("triage")
+        if isinstance(tri, dict):
+            put("triage", _pick(tri, ("flags",)) or None)
+    elif view == "digest":
+        tri = data.get("triage")
+        if isinstance(tri, dict):
+            put("triage", _pick(tri, ("digest",)) or None)
+        put("freetier", _freetier_pick(data, ("digest",)))
+    elif view == "accounts":
+        for key in ("accounts", "providers", "pools", "claude", "ledger"):
+            put(key, data.get(key))
+    return out
+
+
+def workboard_etag(data: dict[str, Any], stale: bool, view: str, params: dict[str, str]) -> str:
+    """Weak ETag from generated_at, the view and its params, and the stale flag.
+
+    age_s is deliberately left out so an unchanged board keeps one tag; the UI
+    derives "updated Ns ago" from generated_at. stale is in the tag so the
+    stale banner can still flip.
+    """
+    gen = data.get("generated_at")
+    if not isinstance(gen, str):
+        gen = hashlib.sha1(json.dumps(data, sort_keys=True, default=str).encode()).hexdigest()
+    key = json.dumps([gen, view, sorted(params.items()), bool(stale)])
+    return 'W/"' + hashlib.sha1(key.encode()).hexdigest()[:20] + '"'
+
+
+def _etag_matches(header: str | None, etag: str) -> bool:
+    if not header:
+        return False
+    bare = etag[2:] if etag.startswith("W/") else etag
+    for part in header.split(","):
+        part = part.strip()
+        if part == "*" or (part[2:] if part.startswith("W/") else part) == bare:
+            return True
+    return False
+
+
+def load_workboard_view(
+    path: str | Path,
+    view: str | None = None,
+    params: dict[str, str] | None = None,
+    if_none_match: str | None = None,
+    state_dir: str | Path | None = None,
+) -> tuple[int, dict[str, Any] | None, dict[str, str]]:
+    """Return (status, payload, headers). 200, 304 (payload None) or 400.
+
+    view None is the unsliced schema-1 document (Home tile, nav badge); it
+    keeps the exact load_workboard shape and gets an ETag too.
+    """
+    params = dict(params or {})
+    try:
+        validate_view_params(view, params)
+    except ViewError as exc:
+        return 400, {"ok": False, "error": "bad_view", "reason": str(exc)}, {}
+    res = load_workboard(path, state_dir)
+    if not res.get("ok"):
+        return 200, res, {}
+    try:
+        body = res["data"] if view is None else slice_workboard(res["data"], view, params)
+    except ViewError as exc:
+        return 400, {"ok": False, "error": "bad_view", "reason": str(exc)}, {}
+    etag = workboard_etag(res["data"], bool(res.get("stale")), view or "", params if view else {})
+    headers = {"ETag": etag}
+    if _etag_matches(if_none_match, etag):
+        return 304, None, headers
+    payload = dict(res)
+    payload["data"] = body
+    if view is not None:
+        payload["view"] = view
+    return 200, payload, headers

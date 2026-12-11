@@ -160,30 +160,36 @@ def parse_lsusb(text: str) -> list[dict[str, Any]]:
 
 
 def parse_mdstat(text: str) -> dict[str, Any]:
+    report = text.strip()
+    if not report:
+        return {"arrays": [], "degraded": None, "raw_present": False}
+
     arrays = []
-    degraded = False
-    for line in text.splitlines():
-        m = re.match(r"^(md\d+)\s*:\s*(\S+)\s+(\S+)\s+(.*)$", line.strip())
-        if not m:
+    # Each array header starts at column one, with its status lines indented.
+    for block in re.split(r"\n(?=\S)", report):
+        header, _, details = block.partition("\n")
+        match = re.match(r"^(md\d+)\s*:\s*(\S+)\s+(\S+)\s+(.*)$", header)
+        if not match:
             continue
-        devices = re.findall(r"(\w+)\[\d+\](?:\((\w)\))?", m.group(4))
-        members = [{"name": n, "flag": f or None} for n, f in devices]
-        if any(mem.get("flag") in {"F", "S"} for mem in members):
-            degraded = True
-        if "[_" in m.group(4) or re.search(r"\[\d+/\d+\]", text[text.find(line) : text.find(line) + 200] if False else ""):
-            pass
+        name, state, level, member_text = match.groups()
+        members = [
+            {"name": device, "flag": flag or None}
+            for device, flag in re.findall(r"(\w+)\[\d+\](?:\((\w)\))?", member_text)
+        ]
+        # (S) is a spare. (F) and missing slots in the member bitmap signal degradation.
+        degraded = any(member["flag"] == "F" for member in members) or bool(
+            re.search(r"\[[U_]*_[U_]*\]", details)
+        )
         arrays.append(
             {
-                "name": m.group(1),
-                "state": m.group(2),
-                "level": m.group(3),
+                "name": name,
+                "state": state,
+                "level": level,
                 "members": members,
+                "degraded": degraded,
             }
         )
-    # Detect [U_] degraded patterns in following lines
-    if re.search(r"\[[U_]+\]", text) and "_" in text:
-        degraded = True
-    return {"arrays": arrays, "degraded": degraded, "raw_present": bool(text.strip())}
+    return {"arrays": arrays, "degraded": any(array["degraded"] for array in arrays), "raw_present": True}
 
 
 def parse_ss_tlnp(text: str) -> list[dict[str, Any]]:
@@ -440,11 +446,7 @@ def collect_storage(
     else:
         tree = {"unavailable": True, "reason": lsblk.get("stderr") or "lsblk_missing", "blockdevices": []}
 
-    mdstat_text = _read_text(Path("/proc/mdstat"))
-    if not mdstat_text:
-        # try hostproc
-        pass
-    raid = parse_mdstat(mdstat_text)
+    raid = parse_mdstat(_read_text(Path("/proc/mdstat")))
 
     nvme_temps: list[dict[str, Any]] = []
     ctl = smartctl

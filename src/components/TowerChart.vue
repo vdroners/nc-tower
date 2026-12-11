@@ -82,8 +82,10 @@ export default {
 	},
 	mounted() {
 		this.render()
+		this.watchTheme()
 	},
 	beforeDestroy() {
+		this.stopWatchingTheme()
 		if (this.chart) {
 			this.chart.destroy()
 			this.chart = null
@@ -93,6 +95,26 @@ export default {
 		themeColour(name, fallback) {
 			const value = getComputedStyle(document.documentElement).getPropertyValue(name).trim()
 			return value || fallback
+		},
+		/**
+		 * A dataset colour may arrive as a CSS custom property
+		 * (`var(--color-warning)`), which chart.js cannot paint: the token is
+		 * resolved against the document so the canvas gets a concrete value.
+		 *
+		 * @param {string|null|undefined} value supplied colour or var() token
+		 * @param {string} fallback used when nothing was supplied
+		 * @return {string} colour chart.js can paint
+		 */
+		canvasColour(value, fallback) {
+			if (value == null || value === '') {
+				return fallback
+			}
+			const raw = String(value).trim()
+			const token = raw.match(/^var\((--[\w-]+)(?:,[^)]*)?\)$/)
+			if (token) {
+				return this.themeColour(token[1], fallback)
+			}
+			return raw
 		},
 		render() {
 			const canvas = this.$refs.canvas
@@ -120,13 +142,17 @@ export default {
 					fill: false,
 					...set,
 				}
-				// A second series with no colour of its own would be invisible
-				// against the first; nudge it rather than repeat the primary.
-				if (index > 0 && !set.borderColor && !set.backgroundColor) {
-					merged.borderColor = text
-					merged.backgroundColor = text
-				}
-				return merged
+				const supplied = set || {}
+				// A series that names only a fill paints its own border in that
+				// fill, so a warning series never ends up ringed in the brand
+				// colour. A second series with no colour of its own would be
+				// invisible against the first; nudge it rather than repeat the
+				// primary.
+				const border = this.canvasColour(
+					supplied.borderColor != null && supplied.borderColor !== '' ? supplied.borderColor : supplied.backgroundColor,
+					index > 0 ? text : primary,
+				)
+				return { ...merged, borderColor: border, backgroundColor: this.canvasColour(supplied.backgroundColor, border) }
 			})
 
 			this.chart = new Chart(canvas.getContext('2d'), {
@@ -161,6 +187,32 @@ export default {
 					},
 				},
 			})
+		},
+		/**
+		 * Theming swaps attributes on <html> while the colours live in CSS
+		 * custom properties, so a painted chart keeps the palette it was born
+		 * with until something re-reads them. Re-render on that change.
+		 *
+		 * @return {void}
+		 */
+		watchTheme() {
+			if (typeof MutationObserver === 'undefined' || typeof document === 'undefined' || !document.documentElement) {
+				return
+			}
+			this.themeObserver = new MutationObserver(() => this.render())
+			this.themeObserver.observe(document.documentElement, {
+				attributes: true,
+				attributeFilter: ['data-theme', 'data-theme-dark', 'class'],
+			})
+		},
+		/**
+		 * @return {void}
+		 */
+		stopWatchingTheme() {
+			if (this.themeObserver) {
+				this.themeObserver.disconnect()
+				this.themeObserver = null
+			}
 		},
 	},
 }

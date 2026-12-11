@@ -61,6 +61,127 @@
 import NcTowerIcon from './NcTowerIcon.vue'
 
 /**
+ * Typed comparators for table columns. The default "auto" keeps the historic
+ * behaviour (numeric when both sides parse as a decimal prefix, string
+ * otherwise), which is what plain text columns want but wrong for values that
+ * merely start with digits.
+ *
+ * - version: 1.9 < 1.10 (component-wise, numeric where both parts are numbers)
+ * - epoch:   raw seconds, millis, or an ISO timestamp. Two dates in one year
+ *            still order by the instant, not by the shared year prefix.
+ * - ip:      dotted-quad octet by octet, so 10.0.0.9 < 10.0.0.10
+ * - bytes:   "521.91 GB" sorts by the real byte count, not the leading digits
+ */
+const IPV4_RE = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?:\/\d+)?$/
+const BYTE_UNITS = { B: 1, KB: 1024, MB: 1024 ** 2, GB: 1024 ** 3, TB: 1024 ** 4, PB: 1024 ** 5 }
+
+/**
+ * @param {string} value dotted-quad address, possibly with a prefix length
+ * @return {number[]|null} the four octets, or null when not an IPv4 address
+ */
+function ipOctets(value) {
+	const match = IPV4_RE.exec(String(value ?? '').trim())
+	return match ? match.slice(1, 5).map(Number) : null
+}
+
+/**
+ * @param {string} value human size such as "521.91 GB"
+ * @return {number|null} the byte count, or null when not a size
+ */
+function byteValue(value) {
+	const match = /^([\d.]+)\s*([KMGTPE]?i?B)$/i.exec(String(value ?? '').trim())
+	if (!match) {
+		return null
+	}
+	const unit = match[2].toUpperCase().replace('I', '')
+	return Number(match[1]) * (BYTE_UNITS[unit] ?? 1)
+}
+
+/**
+ * @param {string} value version string such as "1.10"
+ * @return {Array<number|string>} comparable parts
+ */
+function versionParts(value) {
+	return String(value ?? '').split('.').map((part) => (/^\d+$/.test(part) ? Number(part) : part))
+}
+
+/**
+ * Log lines store ISO timestamps ("2026-01-15T08:00:00+00:00"). Session
+ * rows store epoch seconds. Both have to compare as instants. A bare
+ * Number() of an ISO string is NaN, and parseFloat of one is only the year.
+ *
+ * @param {unknown} value epoch seconds, epoch millis, or an ISO timestamp
+ * @return {number|null} a number on that value's own scale, or null
+ */
+function epochValue(value) {
+	if (typeof value === 'number') {
+		return Number.isFinite(value) ? value : null
+	}
+	if (value == null || value === '') {
+		return null
+	}
+	const text = String(value).trim()
+	if (/^-?\d+(?:\.\d+)?$/.test(text)) {
+		return Number(text)
+	}
+	const parsed = Date.parse(text)
+	return Number.isNaN(parsed) ? null : parsed
+}
+
+const comparators = {
+	auto(left, right) {
+		const bothNumeric = !Number.isNaN(parseFloat(left)) && !Number.isNaN(parseFloat(right))
+		if (bothNumeric) {
+			return parseFloat(left) - parseFloat(right)
+		}
+		return String(left ?? '').localeCompare(String(right ?? ''))
+	},
+	version(left, right) {
+		const a = versionParts(left)
+		const b = versionParts(right)
+		for (let i = 0; i < Math.max(a.length, b.length); i++) {
+			const x = a[i]
+			const y = b[i]
+			if (x == null) return -1
+			if (y == null) return 1
+			if (x === y) continue
+			return typeof x === 'number' && typeof y === 'number'
+				? x - y
+				: String(x).localeCompare(String(y))
+		}
+		return 0
+	},
+	epoch(left, right) {
+		const a = epochValue(left)
+		const b = epochValue(right)
+		if (a != null && b != null) {
+			return a - b
+		}
+		return String(left ?? '').localeCompare(String(right ?? ''))
+	},
+	ip(left, right) {
+		const a = ipOctets(left)
+		const b = ipOctets(right)
+		if (a && b) {
+			for (let i = 0; i < 4; i++) {
+				if (a[i] !== b[i]) return a[i] - b[i]
+			}
+			return 0
+		}
+		// Fall back to text so mixed columns still order deterministically.
+		return String(left ?? '').localeCompare(String(right ?? ''))
+	},
+	bytes(left, right) {
+		const a = byteValue(left)
+		const b = byteValue(right)
+		if (a != null && b != null) {
+			return a - b
+		}
+		return String(left ?? '').localeCompare(String(right ?? ''))
+	},
+}
+
+/**
  * One markup, two layouts: a real table on desktop, and below 720 px each row
  * reflows into a stacked card with the column label rendered from data-label.
  * Duplicating the markup per breakpoint is what makes responsive tables rot.
@@ -119,16 +240,9 @@ export default {
 			// do not compare as strings, so used sorts on used_bytes.
 			const col = this.columns.find((c) => c.key === this.sortKey)
 			const key = col?.sortBy || this.sortKey
+			const compare = comparators[col?.sortType || 'auto']
 			const direction = this.sortAsc ? 1 : -1
-			return [...this.rows].sort((a, b) => {
-				const left = a[key]
-				const right = b[key]
-				const bothNumeric = !Number.isNaN(parseFloat(left)) && !Number.isNaN(parseFloat(right))
-				if (bothNumeric) {
-					return (parseFloat(left) - parseFloat(right)) * direction
-				}
-				return String(left ?? '').localeCompare(String(right ?? '')) * direction
-			})
+			return [...this.rows].sort((a, b) => compare(a[key], b[key]) * direction)
 		},
 	},
 	methods: {

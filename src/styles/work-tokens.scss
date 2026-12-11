@@ -1,0 +1,19 @@
+// Work page design tokens (WP-U0).
+// Nextcloud theme variables only (WT-9): no hex colours, so light, dark and
+// high-contrast themes all follow. Later slices @use this partial.
+
+$work-ok: var(--color-success);
+$work-warn: var(--color-warning);
+$work-crit: var(--color-error);
+$work-muted: var(--color-text-maxcontrast);
+$work-text: var(--color-main-text);
+$work-surface: var(--color-main-background);
+$work-surface-alt: var(--color-background-hover);
+$work-border: var(--color-border);
+$work-accent: var(--color-primary-element);
+$work-accent-text: var(--color-primary-element-text);
+
+$work-radius: var(--border-radius, 4px);
+$work-radius-pill: var(--border-radius-pill, 999px);
+$work-gap: 12px;
+$work-gap-small: 6px;
