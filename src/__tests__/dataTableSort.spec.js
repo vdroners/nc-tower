@@ -184,9 +184,12 @@ describe('DataTable sort regressions (ALF-51 P2-TWR-SORT fix r2)', () => {
 		expect(bodyColumn(vm, 'version')).toEqual(['1.2.2', '1.2.10-rc.1'])
 	})
 
-	it('F3: untyped two-part versions sort by segment, 1.2 before 1.11', async () => {
+	// Fix r3: a two-part value is ambiguous (0.5 vs 0.12 is a decimal), so
+	// segment order needs the column to say it holds versions. Ops "Installed"
+	// declares sortType: 'version' (see dataTableViewColumns.spec.js).
+	it('F3: version-typed two-part versions sort by segment, 1.2 before 1.11', async () => {
 		const vm = mount({
-			columns: [{ key: 'old_version', label: 'Installed' }],
+			columns: [{ key: 'old_version', label: 'Installed', sortType: 'version' }],
 			rows: [{ old_version: '1.11' }, { old_version: '1.2' }],
 			defaultSort: 'old_version',
 		})

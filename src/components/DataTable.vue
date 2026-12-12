@@ -93,7 +93,52 @@ function compareVersion(left, right) {
 	if (preA === preB) return 0
 	if (preA === '') return -1
 	if (preB === '') return 1
-	return preA < preB ? -1 : 1
+	return comparePrerelease(preA, preB)
+}
+
+/**
+ * Semver prerelease precedence: dot-separated identifiers compared left to
+ * right, numerically when both are numeric ("beta.2" < "beta.10"), a numeric
+ * identifier before an alphanumeric one, and a shorter list first when every
+ * shared identifier is equal ("alpha" < "alpha.1").
+ *
+ * @param {string} left prerelease without the leading "-"
+ * @param {string} right prerelease without the leading "-"
+ * @return {number} negative when left sorts before right
+ */
+function comparePrerelease(left, right) {
+	const a = left.split('.')
+	const b = right.split('.')
+	for (let i = 0; i < Math.max(a.length, b.length); i++) {
+		if (a[i] == null) return -1
+		if (b[i] == null) return 1
+		if (a[i] === b[i]) continue
+		const numA = /^\d+$/.test(a[i])
+		const numB = /^\d+$/.test(b[i])
+		if (numA && numB) return Number(a[i]) - Number(b[i])
+		if (numA) return -1
+		if (numB) return 1
+		return a[i] < b[i] ? -1 : 1
+	}
+	return 0
+}
+
+/**
+ * A string that can only be a version: dotted digits with at least three
+ * segments, a "v" prefix, or a "-prerelease" suffix. "1.2.3", "v1.2" and
+ * "1.2-rc.1" qualify; "0.5" and "1.11" do not, since they read as decimals.
+ *
+ * @param {string} text cell value as text
+ * @return {boolean} true when the value is unambiguously a version
+ */
+function isUnambiguousVersion(text) {
+	const match = /^(v?)\d+((?:\.\d+)+)(-[0-9A-Za-z.-]+)?$/.exec(text)
+	if (!match) {
+		return false
+	}
+	const [, prefix, dotted, pre] = match
+	const dots = dotted.length - dotted.replace(/\./g, '').length
+	return prefix === 'v' || pre !== undefined || dots >= 2
 }
 
 /**
@@ -103,9 +148,14 @@ function compareVersion(left, right) {
  * that used to fall through to a string compare are now compared properly:
  *
  * - dotted version strings ("1.10.0" vs "1.2.0"): compared segment by
- *   segment, numerically when both segments are numeric ("1.10" > "1.2").
+ *   segment, numerically when both segments are numeric ("1.10.0" > "1.2.0").
  *   A prerelease suffix ("-rc.1") sorts after the bare release of the same
  *   version, matching how the tower lists candidate builds as newer.
+ *   Only unambiguous versions qualify here: three or more segments, a "v"
+ *   prefix, or a prerelease suffix. A two-part string such as "0.5" or
+ *   "1.11" is just as likely a decimal (CPU %, watts), so untyped columns
+ *   keep comparing it as a number. Columns that hold two-part versions must
+ *   declare sortType: 'version'. JS numbers never take the version path.
  * - ISO-8601 timestamps with a zone offset ("2026-12-02T11:02:03+00:00"):
  *   compared as instants (Date.parse), so a later clock time on an earlier
  *   day no longer wins over string order.
@@ -119,8 +169,7 @@ function compareCell(a, b) {
 	const sa = String(a ?? '')
 	const sb = String(b ?? '')
 
-	const versionRe = /^v?\d+(\.\d+)+(-[0-9A-Za-z.-]+)?$/
-	if (versionRe.test(sa) && versionRe.test(sb)) {
+	if (typeof a !== 'number' && typeof b !== 'number' && isUnambiguousVersion(sa) && isUnambiguousVersion(sb)) {
 		return compareVersion(sa, sb)
 	}
 
