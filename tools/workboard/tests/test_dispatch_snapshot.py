@@ -137,6 +137,24 @@ class DispatchSnapshotTest(unittest.TestCase):
         self.assertNotIn("eta", json.dumps(block).lower())
         self.assertEqual(block["inputs"], {"chains": False, "tick_state": True, "held": False})
 
+    def test_finished_rows_awaiting_land_stay_in_merging(self):
+        jobs = [row("m", status="finished"), row("rev-m", kind="review", status="finished")]
+        tick = {"obs": {"m": {"state": "review_pass"}}, "land_seen": {"m": "awaiting_sarge_grant"}}
+        s = by_id(self.snap(jobs, tick=tick))["m"]
+        self.assertEqual(s["column"], "merging")
+        self.assertEqual(s["land"]["state"], "awaiting_sarge_grant")
+
+    def test_finished_handback_ready_without_land_stays_in_merging(self):
+        jobs = [row("hb", status="finished")]
+        s = by_id(self.snap(jobs, tick={"obs": {"hb": {"state": "handback_ready"}}}))["hb"]
+        self.assertEqual(s["column"], "merging")
+
+    def test_held_json_job_key(self):
+        held = {"held": [{"job": "h", "stage": "build", "kind": "hold_tag", "reason": "hold_tag manual"}]}
+        s = by_id(self.snap([row("h")], held=held))["h"]
+        self.assertEqual(s["column"], "held")
+        self.assertIn("hold_tag manual", s["waiting"]["text"])
+
     def test_terminal_only_slice_hidden_and_failed_tail_is_held(self):
         jobs = [row("done", status="finished"), row("bad", status="failed", fail_reason="boom")]
         got = by_id(self.snap(jobs))

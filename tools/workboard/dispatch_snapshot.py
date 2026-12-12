@@ -87,7 +87,7 @@ def _held_entries(held):
     items = held.get("held") if isinstance(held, dict) else None
     for ent in items if isinstance(items, list) else []:
         if isinstance(ent, dict):
-            key = ent.get("slice") or ent.get("name") or ent.get("id")
+            key = ent.get("job") or ent.get("slice") or ent.get("name") or ent.get("id")
             if isinstance(key, str):
                 out[slice_of(key)] = ent
     return out
@@ -212,7 +212,7 @@ def build_slices(queue, chains, tick, held, now_text=""):
         obs = (obs_map.get(sid) or {}).get("state") if isinstance(obs_map.get(sid), dict) else None
         land = land_map.get(sid) if isinstance(land_map.get(sid), str) else None
         col = _column(srows, newest, obs, land, held_map.get(sid))
-        if col not in ("landed", "held") and all(r.get("status") in TERMINAL for r in srows):
+        if col not in ("landed", "held", "merging") and all(r.get("status") in TERMINAL for r in srows):
             continue
         if col == "held" and all(r.get("status") in TERMINAL for r in srows) and obs not in ("parked", "ladder_failed") \
                 and sid not in held_map:

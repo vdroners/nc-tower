@@ -6,7 +6,7 @@
 - `tools/workboard/tests/test_dispatch_snapshot.py` (new): 13 tests.
 
 ## Column rule (written in the module docstring and named in the test)
-First match wins: landed, held, merging, fix, review, building, queued. Slices whose rows are all finished, cancelled or superseded (and not landed) are left out.
+First match wins: landed, held, merging, fix, review, building, queued. Slices whose rows are all finished, cancelled or superseded are left out unless the column is landed, held or merging (fix round 1).
 
 ## Done-when checks
 - Seven columns by the written rule: `test_column_rule_first_match_wins_over_seven_columns`, `test_landed_beats_held_and_merging`.
@@ -24,5 +24,5 @@ Read-only run against the live ~/claude-jobs: 222 slices (review 70, held 61, la
 ## Notes and limits
 - No `max_round` and no policy read: the ladder limit is policy.yaml, which is not in this slice's inputs.
 - `waiting` kinds produced: dep, not_before, hold_manual, hold_text, hold_tag, grant, requirements, usage_gate, ladder_stop, failed, none. The `lane_hold`, `slot` and `conflict` kinds are not produced yet.
-- The held.json entry shape is assumed (`slice`/`name`/`id` plus `reason`/`text`). The file is empty on the live system, so that path is covered only by the fixture-free default.
+- held.json entries are keyed on `job` (as written by `dsp/engine.py` `held_summary`); `slice`/`name`/`id` are still accepted. Reason comes from `reason`/`text`.
 - Size: 3 source files, about 270 lines excluding tests.
