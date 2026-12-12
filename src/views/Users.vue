@@ -159,7 +159,7 @@ export default {
 			notify: { open: false, who: '', group: false, message: '' },
 			edit: {
 				open: false, loading: false, busy: false, uid: '', displayname: '', email: '',
-				quota: '', groups: '', password: '', admingroups: [], managerids: '', used: '',
+				quota: '', groups: '', password: '', admingroups: [], used: '',
 			},
 			confirm: { open: false, title: '', message: '', confirmLabel: 'Confirm', phrase: '', danger: false },
 			pendingAction: null,
@@ -259,7 +259,7 @@ export default {
 		async openEdit(row) {
 			this.edit = {
 				open: true, loading: true, busy: false, uid: row.uid, displayname: '', email: '',
-				quota: '', groups: '', password: '', admingroups: [], managerids: '', used: '',
+				quota: '', groups: '', password: '', admingroups: [], used: '',
 			}
 			try {
 				// edituser wraps its payload in a single-element array.
@@ -274,7 +274,6 @@ export default {
 					quota: user.quota || '',
 					groups: (user.groups || []).join(', '),
 					admingroups: user.admingroups || [],
-					managerids: user.managerids || '',
 					used: user.used || '',
 				})
 			} catch (error) {
@@ -296,7 +295,9 @@ export default {
 					groups: this.edit.groups.split(',').map((g) => g.trim()).filter(Boolean),
 					admingroups: this.edit.admingroups,
 					quota: this.edit.quota,
-					managerids: this.edit.managerids,
+					// No managerids: this dialog has no manager field, and
+					// /edituser only returns the first manager uid. saveuser
+					// leaves the stored manager list alone when it is absent.
 				})
 				this.assertOk(result, `Could not save ${this.edit.uid}`)
 				showSuccess(`Saved ${this.edit.uid}`)
