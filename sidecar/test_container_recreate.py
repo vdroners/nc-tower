@@ -17,6 +17,10 @@ import app
 
 NAME = "fixture-app"
 OLD_ID = "0123456789ab" + "c" * 52
+# flw2-tw-orphan: a stopped `<id12>_<name>` leftover, and a container whose
+# id does not start with the prefix in its name.
+ORPHAN_ID = "abcdef012345" + "7" * 52
+WRONG_PREFIX_ID = "9" * 12 + "8" * 52
 # A local image and a network that share the container's name
 # (`docker run --name nginx nginx`). A network id is 64 hex, like a container id.
 IMAGE_ID = "sha256:" + "e" * 64
@@ -152,6 +156,19 @@ class FakeDocker:
             return _ok(cid + "\n")
         if verb == "compose":
             return self._compose()
+        if verb == "ps":
+            rows = [
+                {
+                    "ID": cid,
+                    "Names": row["name"],
+                    "State": "running" if row["running"] else "exited",
+                    "Status": "Up 1 minute" if row["running"] else "Exited (0) just now",
+                    "Labels": ",".join(f"{k}={v}" for k, v in row["labels"].items()),
+                    "Image": "fixture:1",
+                }
+                for cid, row in self.containers.items()
+            ]
+            return _ok("\n".join(json.dumps(r) for r in rows))
         if verb == "pull":
             return _ok()
         return _fail(f"unexpected verb {verb}")
@@ -161,6 +178,9 @@ class FakeDocker:
         mode = self.compose_mode
         if mode == "refuse":
             return _fail("compose config invalid")
+        if mode == "timeout":
+            # Killed by the 240 s timeout: no exit code, state untouched.
+            return {"exit": None, "error": "timeout", "stdout": "", "stderr": ""}
         if mode == "create_fail_modern":
             # Compose >= 2.20 creates the new container first; old stays up.
             return _fail("create failed")
@@ -527,6 +547,94 @@ class ComposeRecreateTests(RecreateHarness):
         self.assertFalse(result["ok"])
         self.assertEqual(result["error"], "replacement_failed_previous_down")
         self.assertFalse(result["previous_running"])
+
+    # -- flw2-tw-orphan: clean up the `<id12>_<name>` a failed Compose
+    # recreate renames the old container to and then strands. --
+    def seed_orphan(self, cid=ORPHAN_ID, orphan_name="abcdef012345_" + NAME,
+                    running=False, labels=None):
+        self.docker.containers[cid] = {
+            "name": orphan_name,
+            "running": running,
+            "labels": dict(self.labels if labels is None else labels),
+        }
+        return cid
+
+    def test_failed_compose_removes_matching_stopped_orphan_and_keeps_previous(self):
+        orphan = self.seed_orphan()
+        self.docker.compose_mode = "create_fail_modern"
+        result = app.container_recreate(NAME)
+        self.assertFalse(result["ok"], result)
+        self.assertEqual(result["error"], "replacement_failed")
+        self.assertTrue(result["previous_running"])
+        self.assertEqual(self.docker.running_under_name(), OLD_ID)
+        self.assertIn(OLD_ID, self.docker.containers)
+        self.assertNotIn(orphan, self.docker.containers)
+        self.assertEqual(result["orphans_removed"], [orphan])
+        self.assertIn(["rm", orphan], self.docker.calls)
+        self.assertNotIn(["rm", "-f", orphan], self.docker.calls)
+        messages = [call[0][0] for call in app.audit.call_args_list]
+        self.assertTrue(any(orphan in m and "orphan_removed" in m for m in messages), messages)
+
+    def test_compose_timeout_removes_matching_stopped_orphan(self):
+        orphan = self.seed_orphan()
+        self.docker.compose_mode = "timeout"
+        result = app.container_recreate(NAME)
+        self.assertFalse(result["ok"], result)
+        self.assertTrue(result["previous_running"])
+        self.assertEqual(self.docker.running_under_name(), OLD_ID)
+        self.assertNotIn(orphan, self.docker.containers)
+        self.assertEqual(result["orphans_removed"], [orphan])
+
+    def test_orphan_whose_id_does_not_start_with_the_name_prefix_is_kept(self):
+        orphan = self.seed_orphan(cid=WRONG_PREFIX_ID)
+        self.docker.compose_mode = "create_fail_modern"
+        result = app.container_recreate(NAME)
+        self.assertFalse(result["ok"], result)
+        self.assertIn(orphan, self.docker.containers)
+        self.assertEqual(result["orphans_removed"], [])
+        self.assertNotIn(["rm", orphan], self.docker.calls)
+
+    def test_orphan_with_other_compose_labels_is_kept(self):
+        labels = dict(self.labels)
+        labels["com.docker.compose.service"] = "other"
+        orphan = self.seed_orphan(labels=labels)
+        self.docker.compose_mode = "create_fail_modern"
+        result = app.container_recreate(NAME)
+        self.assertFalse(result["ok"], result)
+        self.assertIn(orphan, self.docker.containers)
+        self.assertEqual(result["orphans_removed"], [])
+        self.assertNotIn(["rm", orphan], self.docker.calls)
+
+    def test_running_orphan_is_kept(self):
+        orphan = self.seed_orphan(running=True)
+        self.docker.compose_mode = "create_fail_modern"
+        result = app.container_recreate(NAME)
+        self.assertFalse(result["ok"], result)
+        self.assertIn(orphan, self.docker.containers)
+        self.assertEqual(result["orphans_removed"], [])
+        self.assertNotIn(["rm", orphan], self.docker.calls)
+
+    def test_failed_compose_restore_failure_never_removes_the_previous_container(self):
+        # Legacy Compose renamed the previous container aside to
+        # `<old-id12>_<name>`; when the rollback rename back fails it is
+        # still sitting under the orphan pattern and must be kept.
+        self.docker.compose_mode = "create_fail_legacy"
+        self.docker.fail.add("rename")
+        result = app.container_recreate(NAME)
+        self.assertFalse(result["ok"], result)
+        self.assertEqual(result["orphans_removed"], [])
+        self.assertIn(OLD_ID, self.docker.containers)
+        self.assertEqual(self.docker.containers[OLD_ID]["name"], f"{OLD_ID[:12]}_{NAME}")
+        self.assertNotIn(["rm", OLD_ID], self.docker.calls)
+
+    def test_successful_compose_never_looks_up_orphans(self):
+        orphan = self.seed_orphan()
+        result = app.container_recreate(NAME)
+        self.assertTrue(result["ok"], result)
+        self.assertIn(orphan, self.docker.containers)
+        self.assertNotIn("orphans_removed", result)
+        self.assertNotIn("ps", [call[0] for call in self.docker.calls])
+        self.assertNotIn(["rm", orphan], self.docker.calls)
 
 
 if __name__ == "__main__":

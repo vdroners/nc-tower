@@ -1542,12 +1542,115 @@ def _restore_previous(name: str, previous_id: str) -> bool:
     return True
 
 
-def _recreate_failed(name: str, previous_id: str, reason: str, detail: dict[str, Any]) -> dict[str, Any]:
+_COMPOSE_ORPHAN_RE = re.compile(r"([0-9a-f]{12})_(.+)")
+# The Compose labels a stranded `<id12>_<name>` orphan must carry to be
+# removed: the same project and service as the container being recreated.
+_COMPOSE_PROJECT_LABEL = "com.docker.compose.project"
+_COMPOSE_SERVICE_LABEL = "com.docker.compose.service"
+
+
+def _compose_labels(row: dict[str, Any]) -> dict[str, str]:
+    labels = row.get("Labels")
+    if isinstance(labels, dict):
+        return {str(key): str(value) for key, value in labels.items()}
+    if isinstance(labels, str):
+        parsed: dict[str, str] = {}
+        for part in labels.split(","):
+            if "=" in part:
+                key, value = part.split("=", 1)
+                parsed[key] = value
+        return parsed
+    return {}
+
+
+def _remove_compose_orphans(
+    name: str,
+    previous_id: str,
+    project: str | None,
+    service: str | None,
+) -> list[str]:
+    """Remove stopped `<id12>_<name>` Compose leftovers after a failed recreate.
+
+    Compose renames the old container to `<id12>_<name>` before creating its
+    replacement; when `up` fails or times out that renamed copy can be
+    stranded. It is removed only when the listing row, re-checked with a
+    container-typed inspect, agrees on every point: the name is exactly
+    `<12 hex>_<name>`, the id starts with those 12 hex characters, the
+    container is not running, and the Compose project/service labels match
+    the recreated container's. The previous container and whatever is now
+    under `name` are never touched, not even when they still sit under the
+    orphan pattern because the restore failed.
+    """
+    removed: list[str] = []
+    listing = _run([_docker_bin(), "ps", "-a", "--format", "{{json .}}"], timeout=25)
+    if listing["exit"] != 0:
+        audit(f"container recreate name={name} orphan_cleanup=list_failed exit={listing['exit']}")
+        return removed
+    for row in _json_lines(listing.get("stdout") or ""):
+        if not isinstance(row, dict):
+            continue
+        entry_name = str(row.get("Names") or row.get("Name") or "").lstrip("/")
+        match = _COMPOSE_ORPHAN_RE.fullmatch(entry_name)
+        if match is None or match.group(2) != name:
+            continue
+        prefix = match.group(1)
+        candidate_id = str(row.get("ID") or row.get("Id") or "")
+        if not candidate_id.startswith(prefix):
+            audit(f"container recreate name={name} orphan_refused id={candidate_id} reason=id_prefix_mismatch")
+            continue
+        if candidate_id == previous_id:
+            continue
+        labels = _compose_labels(row)
+        if project is None or service is None or labels.get(_COMPOSE_PROJECT_LABEL) != project or labels.get(_COMPOSE_SERVICE_LABEL) != service:
+            audit(f"container recreate name={name} orphan_refused id={candidate_id} reason=labels_mismatch")
+            continue
+        # A listing row is not proof: re-inspect by container-typed id
+        # lookup (never a plain by-name inspect) and re-agree every check.
+        verified, _error = _inspect_container_raw(candidate_id)
+        if verified is None or str(verified.get("Id") or "") != candidate_id:
+            audit(f"container recreate name={name} orphan_refused id={candidate_id} reason=inspect_mismatch")
+            continue
+        if str(verified.get("Name") or "").lstrip("/") != entry_name:
+            continue
+        state = verified.get("State") or {}
+        if state.get("Running") is True:
+            audit(f"container recreate name={name} orphan_refused id={candidate_id} reason=running")
+            continue
+        verified_labels = (verified.get("Config") or {}).get("Labels") or {}
+        if project is None or service is None or verified_labels.get(_COMPOSE_PROJECT_LABEL) != project or verified_labels.get(_COMPOSE_SERVICE_LABEL) != service:
+            audit(f"container recreate name={name} orphan_refused id={candidate_id} reason=labels_mismatch")
+            continue
+        current, _error = _inspect_container_only(name)
+        if current is not None and str(current.get("Id") or "") == candidate_id:
+            continue
+        dropped = _run([_docker_bin(), "rm", candidate_id], timeout=30)
+        if dropped["exit"] == 0:
+            removed.append(candidate_id)
+            audit(f"container recreate name={name} orphan_removed id={candidate_id} orphan={entry_name}")
+        else:
+            audit(f"container recreate name={name} orphan_remove_failed id={candidate_id} exit={dropped['exit']}")
+    return removed
+
+
+def _recreate_failed(
+    name: str,
+    previous_id: str,
+    reason: str,
+    detail: dict[str, Any],
+    compose_target: tuple[str, list[Path], str] | None = None,
+) -> dict[str, Any]:
     restored = _restore_previous(name, previous_id)
     audit(f"container recreate name={name} failed reason={reason} previous_running={restored}")
+    # Only a failed Compose recreate can strand a `<id12>_<name>` orphan:
+    # sweep after the previous container is restored (or confirmed gone),
+    # before reporting, so the failure response lists what was removed.
+    orphans_removed: list[str] = []
+    if compose_target is not None:
+        project, _files, service = compose_target
+        orphans_removed = _remove_compose_orphans(name, previous_id, project, service)
     # detail first: a run/compose result's own "error" (e.g. timeout) must
     # not mask the recreate outcome.
-    return {
+    result = {
         **detail,
         "ok": False,
         "name": name,
@@ -1556,6 +1659,9 @@ def _recreate_failed(name: str, previous_id: str, reason: str, detail: dict[str,
         "previous_running": restored,
         "previous_id": previous_id,
     }
+    if compose_target is not None:
+        result["orphans_removed"] = orphans_removed
+    return result
 
 
 def _reconstruct_run_args(name: str, inspect: dict[str, Any]) -> list[str]:
@@ -1669,7 +1775,7 @@ def container_recreate(name: str, pull: bool = False, overrides: dict[str, Any] 
         }
         reason = _replacement_running(name, previous_id) if result["exit"] == 0 else "compose_up_failed"
         if reason:
-            return _recreate_failed(name, previous_id, reason, detail)
+            return _recreate_failed(name, previous_id, reason, detail, compose_target)
         return {**detail, "ok": True, "name": name}
     if run_args is None:
         return {"ok": False, "error": "recreate_args_missing", "http": 500}
