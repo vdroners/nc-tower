@@ -37,6 +37,7 @@ import locks
 import nowdoing
 import percent
 import pipeline
+import dispatch_snapshot
 import progress
 import provider_health
 import queuestate
@@ -1937,6 +1938,18 @@ def _pipeline_json(path, cache):
     return cache.get(Path(path), load, namespace="pipeline-json")
 
 
+def _attach_dispatch(board, config):
+    """board.dispatch (TFS-13): read-only pipeline snapshot; absent when queue.json is unreadable."""
+    try:
+        block = dispatch_snapshot.build_dispatch(config.jobs_dir)
+    except Exception:
+        block = None
+    if block is not None:
+        board["dispatch"] = block
+    else:
+        board.pop("dispatch", None)
+
+
 def _attach_pipeline(board, config, cache, now):
     """Add the optional pipeline/triage blocks; a failure leaves them absent (WT-2)."""
     try:
@@ -2892,6 +2905,7 @@ def collect_board(config=None, now=None):
     # these blocks are attached after it. The sidecar allowlist keeps them on GET.
     _attach_tu_hooks(cleaned, config, ft_paths, cache, now, slots, claw_jobs, items)
     _attach_free_health(cleaned, config, cache)
+    _attach_dispatch(cleaned, config)
     return cleaned
 
 
