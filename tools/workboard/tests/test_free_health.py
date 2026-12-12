@@ -17,7 +17,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "sidecar"))
 import collect
 import free_health
-from workboard import sanitize_workboard
+from sidecar.workboard import sanitize_workboard
 
 LANE = {
     "lane": "fake-lane-a", "provider": "fakeprov", "model": "fakeprov/model-x", "enabled": True,
