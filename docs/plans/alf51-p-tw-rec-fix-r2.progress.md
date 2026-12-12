@@ -95,7 +95,7 @@ FAILED test_container_recreate.py::ComposeRecreateTests::test_compose_exit_zero_
 
 - Main is still `1a10836`. `git merge-base --is-ancestor main HEAD` gave exit 0, so no merge was needed.
 - `git diff --check main...HEAD`: clean (exit 0, no output).
-- `gitleaks git . --log-opts=main..HEAD --no-banner --redact=100`, run after `9d4a775`: exit 0, "4 commits scanned", "no leaks found". It was re-run after this file's commit; see "Final checks" below.
+- `gitleaks git . --log-opts=main..HEAD --no-banner --redact=100`, run after `9d4a775`: exit 0, "4 commits scanned", "no leaks found". Re-run after this file's first commit (`337e6e1`): exit 0, "5 commits scanned", "no leaks found". `git diff --check main...HEAD` was clean again, and `git merge-base --is-ancestor main HEAD` gave exit 0.
 - `git status --short`: clean after the final commit.
 
 ## Progress copies (trap 30)
