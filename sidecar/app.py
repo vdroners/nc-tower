@@ -1433,6 +1433,24 @@ def _inspect_container_raw(name: str) -> tuple[dict[str, Any] | None, str | None
         return None, "invalid_inspect_json"
 
 
+def _inspect_container_only(name: str) -> tuple[dict[str, Any] | None, str | None]:
+    """Inspect a container by name, never another object type.
+
+    A plain `docker inspect <name>` falls back to an image, network or
+    volume of that name when no container has it; during a recreate the
+    name is free while the previous container is renamed aside, so the
+    by-name lookups there must stay container-typed.
+    """
+    result = _run([_docker_bin(), "inspect", "--type", "container", name], timeout=20)
+    if result["exit"] != 0:
+        return None, result["stderr"] or "inspect_failed"
+    try:
+        rows = json.loads(result["stdout"])
+        return rows[0], None
+    except (json.JSONDecodeError, IndexError, TypeError):
+        return None, "invalid_inspect_json"
+
+
 _COMPOSE_PROJECT_RE = re.compile(r"[a-z0-9][a-z0-9_-]{0,62}")
 _COMPOSE_SERVICE_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,62}")
 # Seconds a replacement must stay up before the previous container is dropped.
@@ -1474,7 +1492,7 @@ def _compose_recreate_target(
 def _replacement_running(name: str, previous_id: str) -> str | None:
     """Return None when a new container (not the previous one) is up under name."""
     time.sleep(RECREATE_SETTLE_SECONDS)
-    current, _error = _inspect_container_raw(name)
+    current, _error = _inspect_container_only(name)
     if current is None:
         return "replacement_missing"
     if str(current.get("Id") or "") == previous_id:
@@ -1496,7 +1514,7 @@ def _restore_previous(name: str, previous_id: str) -> bool:
     if previous is None:
         audit(f"container recreate name={name} restore=previous_gone")
         return False
-    current, _error = _inspect_container_raw(name)
+    current, _error = _inspect_container_only(name)
     current_id = str((current or {}).get("Id") or "")
     if current_id and current_id != previous_id:
         removed = _run([_docker_bin(), "rm", "-f", current_id], timeout=30)

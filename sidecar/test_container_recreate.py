@@ -17,6 +17,18 @@ import app
 
 NAME = "fixture-app"
 OLD_ID = "0123456789ab" + "c" * 52
+# A local image and a network that share the container's name
+# (`docker run --name nginx nginx`). A network id is 64 hex, like a container id.
+IMAGE_ID = "sha256:" + "e" * 64
+NETWORK_ID = "f" * 64
+
+
+def _image_object() -> dict:
+    return {"Id": IMAGE_ID, "RepoTags": [f"{NAME}:latest"], "Config": {"Image": ""}}
+
+
+def _network_object() -> dict:
+    return {"Id": NETWORK_ID, "Name": NAME, "Driver": "bridge", "Scope": "local"}
 
 
 def _ok(stdout: str = "") -> dict:
@@ -35,6 +47,11 @@ class FakeDocker:
         self.containers: dict[str, dict] = {
             OLD_ID: {"name": NAME, "running": True, "labels": dict(self.labels)},
         }
+        # Non-container objects by name. A plain `docker inspect <name>` falls
+        # back to these when no container has the name (container, image,
+        # network, ...); `docker inspect --type container` never does.
+        self.images: dict[str, dict] = {}
+        self.networks: dict[str, dict] = {}
         self.calls: list[list[str]] = []
         self.fail: set[str] = set()
         self.new_running = True
@@ -71,9 +88,17 @@ class FakeDocker:
         if verb in self.fail:
             return _fail(f"{verb} failed")
         if verb == "inspect":
-            cid = self.find(args[1])
+            object_type = None
+            ref = args[1]
+            if args[1] == "--type":
+                object_type, ref = args[2], args[3]
+            cid = self.find(ref)
+            if cid is None and object_type is None:
+                fallback = self.images.get(ref) or self.networks.get(ref)
+                if fallback is not None:
+                    return _ok(json.dumps([fallback]))
             if cid is None:
-                return _fail("No such object")
+                return _fail("No such object" if object_type is None else f"No such container: {ref}")
             row = self.containers[cid]
             return _ok(json.dumps([{
                 "Id": cid,
@@ -140,6 +165,12 @@ class FakeDocker:
             self.containers[old]["running"] = False
             self.containers[old]["name"] = f"{old[:12]}_{NAME}"
             return _fail("create failed")
+        if mode == "exit0_no_container":
+            # Compose exits 0 but leaves nothing under the name: the old one
+            # is stopped and renamed aside, no replacement was created.
+            self.containers[old]["running"] = False
+            self.containers[old]["name"] = f"{old[:12]}_{NAME}"
+            return _ok()
         # Modern recreate: create under tmp, stop + remove old, rename, start.
         cid = self._new_id()
         self.containers[cid] = {"name": f"{old[:12]}_{NAME}x", "running": False, "labels": dict(self.labels)}
@@ -259,6 +290,39 @@ class ReconstructedRecreateTests(RecreateHarness):
         self.assertEqual(self.docker.verbs(), ["inspect"])
         self.assertEqual(self.docker.running_under_name(), OLD_ID)
 
+    # F1 (rev-alf51-p-tw-rec): while the previous container is renamed aside
+    # the name is free, so an untyped `docker inspect <name>` answers with an
+    # image or network of that name. The rollback must not try to remove it.
+    def assert_failed_run_restores_previous_despite_namesake(self, object_id: str):
+        self.docker.fail.add("run-create")
+        result = app.container_recreate(NAME)
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["error"], "replacement_failed", result)
+        self.assertTrue(result["previous_running"])
+        self.assertEqual(self.docker.running_under_name(), OLD_ID)
+        self.assertEqual(self.docker.containers[OLD_ID]["name"], NAME)
+        self.assertEqual([call for call in self.docker.calls if call[0] == "rm"], [])
+        self.assertNotIn(object_id, [arg for call in self.docker.calls for arg in call])
+
+    def test_failed_run_restores_previous_when_an_image_has_the_name(self):
+        self.docker.images[NAME] = _image_object()
+        self.assert_failed_run_restores_previous_despite_namesake(IMAGE_ID)
+
+    def test_failed_run_restores_previous_when_a_network_has_the_name(self):
+        self.docker.networks[NAME] = _network_object()
+        self.assert_failed_run_restores_previous_despite_namesake(NETWORK_ID)
+
+    def test_dead_replacement_is_still_removed_when_an_image_has_the_name(self):
+        # The container-typed lookup still finds a real failed replacement.
+        self.docker.images[NAME] = _image_object()
+        self.docker.new_running = False
+        result = app.container_recreate(NAME)
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["reason"], "replacement_not_running")
+        self.assertTrue(result["previous_running"])
+        self.assertEqual(self.docker.running_under_name(), OLD_ID)
+        self.assertEqual(list(self.docker.containers), [OLD_ID])
+
 
 class ComposeRecreateTests(RecreateHarness):
     """Compose-labelled containers: every config file, project and --no-deps."""
@@ -338,6 +402,20 @@ class ComposeRecreateTests(RecreateHarness):
         self.assertEqual(result["error"], "replacement_failed")
         self.assertTrue(result["previous_running"])
         self.assertEqual(self.docker.running_under_name(), OLD_ID)
+
+    def test_compose_exit_zero_without_container_is_missing_not_an_image(self):
+        # F1 note: with an image of the same name, an untyped inspect made
+        # this read as replacement_not_running and the rollback tried to rm
+        # the image id, leaving the previous container stopped aside.
+        self.docker.images[NAME] = _image_object()
+        self.docker.compose_mode = "exit0_no_container"
+        result = app.container_recreate(NAME)
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["reason"], "replacement_missing", result)
+        self.assertEqual(result["error"], "replacement_failed")
+        self.assertTrue(result["previous_running"])
+        self.assertEqual(self.docker.running_under_name(), OLD_ID)
+        self.assertEqual([call for call in self.docker.calls if call[0] == "rm"], [])
 
     def test_compose_start_failure_after_compose_removed_previous_is_reported(self):
         self.docker.compose_mode = "start_fail"
