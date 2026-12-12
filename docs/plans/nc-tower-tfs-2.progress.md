@@ -17,6 +17,10 @@ STARTED 2026-12-12T15:22:00-08:00  CAP 80
 - Tests must be run by the importer where node_modules is installed.
 
 - [x] TFS-2 — done (code complete; test execution blocked by sandbox, see above) — 4d2610c — turns≈20
+
+## Resume check (attempt 3, muse-ember, 2026-12-12)
+- Carried-over code re-verified by inspection against the components it wires into: `WorkShell.openTab`/`detailTabs` props expose `view`/`tab`/`openTab` to the slot; the strip emits `open-free` and renders only with a `freetier.summary` (the Work test supplies one); `FreeRouteLadder` renders `[data-component="free-route-ladder"]` rungs with `data-lane` for the spec's LADDER fixture shape; `parseViewState`/`cleanTab` keep `tab=ship|pipeline` tokens so the placeholder branch renders; no baseline spec asserts a Queue-only tab list. Spec syntax re-checked OK.
+- Test execution still blocked in this sandbox: `EACCES` reading the shared `/media/4TB/nc-tower/node_modules` vitest entry (and `.bin` dir), no in-repo `node_modules`, `npm install` forbidden. The importer must run `npx vitest run src/__tests__/freeRouteTab.spec.js` (and `src/__tests__/workView.spec.js`) where modules are installed, and take the harness screenshot to `docs/plans/assets/nc-tower-tfs-2/free-tab.png` (harness has no in-repo `node_modules` either).
 ## Found, not fixed
 - src/views/Work.vue:802 openFreeRoute previously only pushed the URL and emitted navigate; the shell tab never switched (fixed here as part of the slice).
 - src/services/workFreeRoute.js:8 comment says the ladder drawing is WP-U5b and mounts into the tab slot; FreeRouteTab now does that.
