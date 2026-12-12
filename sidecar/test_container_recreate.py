@@ -42,10 +42,11 @@ def _fail(stderr: str) -> dict:
 class FakeDocker:
     """Minimal Docker daemon model: containers keyed by id, each with a name."""
 
-    def __init__(self, labels: dict[str, str] | None = None):
+    def __init__(self, labels: dict[str, str] | None = None, name: str = NAME):
         self.labels = labels or {}
+        self.name = name
         self.containers: dict[str, dict] = {
-            OLD_ID: {"name": NAME, "running": True, "labels": dict(self.labels)},
+            OLD_ID: {"name": name, "running": True, "labels": dict(self.labels)},
         }
         # Non-container objects by name. A plain `docker inspect <name>` falls
         # back to these when no container has the name (container, image,
@@ -67,12 +68,15 @@ class FakeDocker:
                 return cid
         return None
 
+    def name_taken(self, name: str) -> bool:
+        return self.find(name) is not None
+
     def _new_id(self) -> str:
         self._seq += 1
         return f"{self._seq:012x}" + "d" * 52
 
     def running_under_name(self) -> str | None:
-        cid = self.find(NAME)
+        cid = self.find(self.name)
         if cid and self.containers[cid]["running"]:
             return cid
         return None
@@ -121,7 +125,7 @@ class FakeDocker:
             return _ok()
         if verb == "rename":
             cid = self.find(args[1])
-            if cid is None or self.find(args[2]) is not None:
+            if cid is None or self.name_taken(args[2]):
                 return _fail("rename conflict")
             self.containers[cid]["name"] = args[2]
             return _ok()
@@ -136,7 +140,7 @@ class FakeDocker:
             return _ok()
         if verb == "run":
             name = args[args.index("--name") + 1]
-            if self.find(name) is not None:
+            if self.name_taken(name):
                 return {"exit": 125, "stdout": "", "stderr": "Conflict. The container name is already in use"}
             if "run-create" in self.fail:
                 return {"exit": 125, "stdout": "", "stderr": "create failed"}
@@ -153,7 +157,7 @@ class FakeDocker:
         return _fail(f"unexpected verb {verb}")
 
     def _compose(self) -> dict:
-        old = self.find(NAME)
+        old = self.find(self.name)
         mode = self.compose_mode
         if mode == "refuse":
             return _fail("compose config invalid")
@@ -163,23 +167,62 @@ class FakeDocker:
         if mode == "create_fail_legacy":
             # Older Compose v2: stop old, rename it aside, then create fails.
             self.containers[old]["running"] = False
-            self.containers[old]["name"] = f"{old[:12]}_{NAME}"
+            self.containers[old]["name"] = f"{old[:12]}_{self.name}"
             return _fail("create failed")
         if mode == "exit0_no_container":
             # Compose exits 0 but leaves nothing under the name: the old one
             # is stopped and renamed aside, no replacement was created.
             self.containers[old]["running"] = False
-            self.containers[old]["name"] = f"{old[:12]}_{NAME}"
+            self.containers[old]["name"] = f"{old[:12]}_{self.name}"
             return _ok()
         # Modern recreate: create under tmp, stop + remove old, rename, start.
         cid = self._new_id()
-        self.containers[cid] = {"name": f"{old[:12]}_{NAME}x", "running": False, "labels": dict(self.labels)}
+        self.containers[cid] = {"name": f"{old[:12]}_{self.name}x", "running": False, "labels": dict(self.labels)}
         del self.containers[old]
-        self.containers[cid]["name"] = NAME
+        self.containers[cid]["name"] = self.name
         if mode == "start_fail":
             return _fail("start failed")
         self.containers[cid]["running"] = mode != "exit0_not_running"
         return _ok()
+
+
+# F1 (rev-alf51-p-tw-rec-fix-r1): a container whose name is hex-only, and an
+# unrelated running container whose id starts with that name.
+HEX_NAME = "db"
+UNRELATED_ID = HEX_NAME + "a" * 62
+
+
+class DaemonPrefixDocker(FakeDocker):
+    """Resolves a reference the way the daemon does, short id prefixes included.
+
+    The daemon tries the full id, then the exact name, then a unique id prefix
+    of any length, even with `--type container`. While the previous container
+    is renamed aside the hex-only name is free, so it resolves to the unrelated
+    container by id prefix. Name conflicts (`run --name`, `rename`) are by
+    exact name only, as in the daemon.
+    """
+
+    def __init__(self, labels: dict[str, str] | None = None):
+        super().__init__(labels, name=HEX_NAME)
+        self.containers[UNRELATED_ID] = {"name": "unrelated-service", "running": True, "labels": {}}
+
+    def find(self, ref: str) -> str | None:
+        if ref in self.containers:
+            return ref
+        for cid, row in self.containers.items():
+            if row["name"] == ref:
+                return cid
+        matches = [cid for cid in self.containers if cid.startswith(ref)]
+        return matches[0] if len(matches) == 1 else None
+
+    def name_taken(self, name: str) -> bool:
+        return any(row["name"] == name for row in self.containers.values())
+
+    def running_under_name(self) -> str | None:
+        for cid, row in self.containers.items():
+            if row["name"] == self.name and row["running"]:
+                return cid
+        return None
 
 
 class RecreateHarness(unittest.TestCase):
@@ -193,6 +236,16 @@ class RecreateHarness(unittest.TestCase):
         self.enterContext(mock.patch.object(app, "_image_allowed", return_value=True))
         self.enterContext(mock.patch.object(app, "audit"))
         self.enterContext(mock.patch.object(app.time, "sleep"))
+
+    def use_docker(self, docker: FakeDocker) -> FakeDocker:
+        self.docker = docker
+        self.enterContext(mock.patch.object(app, "_run", side_effect=docker))
+        return docker
+
+    def assert_unrelated_container_untouched(self, docker: FakeDocker):
+        self.assertIn(UNRELATED_ID, docker.containers)
+        self.assertEqual(docker.containers[UNRELATED_ID], {"name": "unrelated-service", "running": True, "labels": {}})
+        self.assertNotIn(UNRELATED_ID, [arg for call in docker.calls for arg in call])
 
 
 class ReconstructedRecreateTests(RecreateHarness):
@@ -323,6 +376,42 @@ class ReconstructedRecreateTests(RecreateHarness):
         self.assertEqual(self.docker.running_under_name(), OLD_ID)
         self.assertEqual(list(self.docker.containers), [OLD_ID])
 
+    # F1 (rev-alf51-p-tw-rec-fix-r1): `docker inspect --type container db`
+    # still resolves a unique id prefix while no container is named db.
+    def test_daemon_fake_resolves_a_free_hex_only_name_by_id_prefix(self):
+        docker = self.use_docker(DaemonPrefixDocker())
+        self.assertEqual(docker.find(HEX_NAME), OLD_ID)
+        docker.containers[OLD_ID]["name"] = "aside"
+        out = docker(["/fixture/docker", "inspect", "--type", "container", HEX_NAME])
+        self.assertEqual(json.loads(out["stdout"])[0]["Id"], UNRELATED_ID)
+        self.assertFalse(docker.name_taken(HEX_NAME))
+
+    def test_failed_run_never_removes_a_container_matching_the_hex_only_name_as_id_prefix(self):
+        docker = self.use_docker(DaemonPrefixDocker())
+        docker.fail.add("run-create")
+        result = app.container_recreate(HEX_NAME)
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["error"], "replacement_failed", result)
+        self.assertEqual(result["reason"], "replacement_run_failed")
+        self.assertTrue(result["previous_running"])
+        self.assert_unrelated_container_untouched(docker)
+        self.assertEqual(docker.containers[OLD_ID]["name"], HEX_NAME)
+        self.assertEqual(docker.running_under_name(), OLD_ID)
+        self.assertEqual([call for call in docker.calls if call[0] == "rm"], [])
+
+    def test_dead_replacement_is_still_removed_under_a_hex_only_name(self):
+        # Guard against over-correction: a replacement really named db is
+        # still found and removed; only the id-prefix match is ignored.
+        docker = self.use_docker(DaemonPrefixDocker())
+        docker.new_running = False
+        result = app.container_recreate(HEX_NAME)
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["reason"], "replacement_not_running", result)
+        self.assertTrue(result["previous_running"])
+        self.assert_unrelated_container_untouched(docker)
+        self.assertEqual(docker.running_under_name(), OLD_ID)
+        self.assertEqual(sorted(docker.containers), sorted([OLD_ID, UNRELATED_ID]))
+
 
 class ComposeRecreateTests(RecreateHarness):
     """Compose-labelled containers: every config file, project and --no-deps."""
@@ -416,6 +505,21 @@ class ComposeRecreateTests(RecreateHarness):
         self.assertTrue(result["previous_running"])
         self.assertEqual(self.docker.running_under_name(), OLD_ID)
         self.assertEqual([call for call in self.docker.calls if call[0] == "rm"], [])
+
+    def test_compose_exit_zero_without_container_ignores_a_hex_only_id_prefix_match(self):
+        # F1 (rev-alf51-p-tw-rec-fix-r1): nothing is named db after Compose
+        # exits 0, so the id-prefix match must not pass as the replacement.
+        docker = self.use_docker(DaemonPrefixDocker(self.labels))
+        docker.compose_mode = "exit0_no_container"
+        result = app.container_recreate(HEX_NAME)
+        self.assertIsNot(result["ok"], True)
+        self.assertEqual(result["reason"], "replacement_missing", result)
+        self.assertEqual(result["error"], "replacement_failed")
+        self.assertTrue(result["previous_running"])
+        self.assert_unrelated_container_untouched(docker)
+        self.assertEqual(docker.containers[OLD_ID]["name"], HEX_NAME)
+        self.assertEqual(docker.running_under_name(), OLD_ID)
+        self.assertEqual([call for call in docker.calls if call[0] == "rm"], [])
 
     def test_compose_start_failure_after_compose_removed_previous_is_reported(self):
         self.docker.compose_mode = "start_fail"

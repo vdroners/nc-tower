@@ -1440,15 +1440,23 @@ def _inspect_container_only(name: str) -> tuple[dict[str, Any] | None, str | Non
     volume of that name when no container has it; during a recreate the
     name is free while the previous container is renamed aside, so the
     by-name lookups there must stay container-typed.
+
+    `--type container` still resolves a unique container id prefix when no
+    container has the name, so a hex-only name (`db`) can answer with an
+    unrelated container. A row whose Name is not exactly `name` is treated
+    as nothing under the name.
     """
     result = _run([_docker_bin(), "inspect", "--type", "container", name], timeout=20)
     if result["exit"] != 0:
         return None, result["stderr"] or "inspect_failed"
     try:
         rows = json.loads(result["stdout"])
-        return rows[0], None
+        row = rows[0]
     except (json.JSONDecodeError, IndexError, TypeError):
         return None, "invalid_inspect_json"
+    if not isinstance(row, dict) or str(row.get("Name") or "").lstrip("/") != name:
+        return None, "name_mismatch"
+    return row, None
 
 
 _COMPOSE_PROJECT_RE = re.compile(r"[a-z0-9][a-z0-9_-]{0,62}")
