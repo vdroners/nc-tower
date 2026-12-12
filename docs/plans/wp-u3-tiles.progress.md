@@ -20,5 +20,8 @@ Spec run on base with the component, service and Work.vue wiring removed: red, `
 - Full `vitest run`: 314 passed, 1 failed. The failure, `workboardCommands.spec.js` "uses the same verb list as the runner allowlist", fails identically on unmodified base (305 passed, 1 failed); not touched here.
 - No eslint config in the repo, so lint was not run.
 
-## Not done (follow-on slice)
-AccountsDetail, provider-health ISO formatter, real/estimate cost figures on tiles, Detail Accounts tab, Approve/Revoke controls (need S2/S4 verbs). The tiles do not show today/week usage figures or estimates yet (plan item 5 lists them; deferred with the Detail slice).
+## Landed after this file was first written
+Real percent/jobs/tokens/dollars lines and the labelled "API-equivalent estimate: $X (estimate)" line on the Simple tiles, plus the "(old)" mark on stale overage, landed in 1495ecc (merged as c73ea61). Details: `wp-u3-tiles-fix-r1.progress.md`. The "Built" section above describes the first cut only; the tiles now also show these figures.
+
+## Not done (follow-on slices, S4 / later)
+AccountsDetail, provider-health ISO formatter, Detail Accounts tab, Approve/Revoke controls (need S2/S4 verbs).
