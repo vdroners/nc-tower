@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import Vue from 'vue'
 import DataTable from '../components/DataTable.vue'
 import Apps from '../views/Apps.vue'
+import Host from '../views/Host.vue'
 import Ops from '../views/Ops.vue'
 
 // The views are imported only to read their real column definitions from
@@ -69,6 +70,100 @@ async function clickHeader(vm, label) {
 
 const opsData = Ops.data.call({})
 const appsData = Apps.data.call({})
+const hostData = Host.data.call({})
+
+/**
+ * Every ordering of a list (Heap's algorithm), so a spec can feed the same
+ * rows in each order the API could return them.
+ *
+ * @param {Array} items list to permute
+ * @return {Array[]} all permutations
+ */
+function permutations(items) {
+	const out = []
+	const a = [...items]
+	const c = new Array(a.length).fill(0)
+	out.push([...a])
+	let i = 1
+	while (i < a.length) {
+		if (c[i] < i) {
+			const k = i % 2 ? c[i] : 0
+			;[a[k], a[i]] = [a[i], a[k]]
+			out.push([...a])
+			c[i]++
+			i = 1
+		} else {
+			c[i] = 0
+			i++
+		}
+	}
+	return out
+}
+
+// Shapes from `apt list --upgradable` on bookworm (sidecar/app.py): "+dfsg",
+// "~deb12u1", an epoch, letters inside a segment ("9.2p1", "2024b").
+// The first three form a cycle under the r3 comparator (1.9.2-1 < 1.10.0-1
+// numerically, 1.10.0-1 < 1.5+dfsg-1 and 1.5+dfsg-1 < 1.9.2-1 as text or
+// parseFloat), so the result used to depend on the input order.
+const APT_CYCLE = ['1.10.0-1', '1.9.2-1', '1.5+dfsg-1']
+const APT_INSTALLED_SORTED = [
+	'1.5+dfsg-1',
+	'1.9.2-1',
+	'1.10.0-1',
+	'3.0.15-1~deb12u1',
+	'9.2p1-2+deb12u3',
+	'10.42-2',
+	'2024b-0+deb12u1',
+	'1:1.2.13.dfsg-1',
+]
+// Debian revisions: "~" sorts before the bare revision, deb12u9 < deb12u10.
+const APT_AVAILABLE_SORTED = [
+	'2.36-9+deb12u9',
+	'2.36-9+deb12u10',
+	'3.0.15-1~deb12u1',
+	'3.0.15-1',
+	'5:27.3.1-1~debian.12~bookworm',
+]
+
+/**
+ * Mount a package table per input order, click a header, and collect the
+ * distinct rendered orders.
+ *
+ * @param {object[]} columns real view packageColumns
+ * @param {string} field old_version or new_version
+ * @param {string} label header to click
+ * @param {string[][]} orders input orders of the version values
+ * @return {Promise<Set<string>>} distinct rendered orders, JSON encoded
+ */
+async function renderedOrders(columns, field, label, orders) {
+	const seen = new Set()
+	for (const order of orders) {
+		const rows = order.map((version, i) => ({ name: `pkg${i}`, [field]: version }))
+		const vm = mount({ columns, rows })
+		await clickHeader(vm, label)
+		seen.add(JSON.stringify(bodyColumn(vm, field)))
+		vm.$destroy()
+		mounted.splice(mounted.indexOf(vm), 1)
+		document.body.innerHTML = ''
+	}
+	return seen
+}
+
+/**
+ * The input order as given, reversed, and every rotation of both.
+ *
+ * @param {string[]} list values
+ * @return {string[][]} input orders
+ */
+function rotations(list) {
+	const out = []
+	for (const base of [list, [...list].reverse()]) {
+		for (let i = 0; i < base.length; i++) {
+			out.push([...base.slice(i), ...base.slice(0, i)])
+		}
+	}
+	return out
+}
 
 describe('DataTable with real Ops columns (ALF-51 P2-TWR-SORT fix r3)', () => {
 	it('F1: sorts sub-1% container CPU (float cpu_pct) numerically', async () => {
@@ -149,3 +244,22 @@ describe('DataTable with real Apps columns (ALF-51 P2-TWR-SORT fix r3)', () => {
 		expect(bodyColumn(vm, 'updateVersion')).toEqual(['1.0.0', '1.0.0-beta', '1.0.0-beta.2', '1.0.0-beta.11'])
 	})
 })
+
+for (const [view, data] of [['Ops', opsData], ['Host', hostData]]) {
+	describe(`DataTable with real ${view} package columns and apt versions (ALF-51 P2-TWR-SORT fix r4)`, () => {
+		it('F1/F2: Installed gives one order for every input order of a former cycle', async () => {
+			const seen = await renderedOrders(data.packageColumns, 'old_version', 'Installed', permutations(APT_CYCLE))
+			expect([...seen]).toEqual([JSON.stringify(['1.5+dfsg-1', '1.9.2-1', '1.10.0-1'])])
+		})
+
+		it('F1/F2: Installed sorts apt versions (epoch, +dfsg, ~deb12u, letters) the same from any input order', async () => {
+			const seen = await renderedOrders(data.packageColumns, 'old_version', 'Installed', rotations(APT_INSTALLED_SORTED))
+			expect([...seen]).toEqual([JSON.stringify(APT_INSTALLED_SORTED)])
+		})
+
+		it('F1/F2: Available orders Debian revisions, ~ before the bare revision', async () => {
+			const seen = await renderedOrders(data.packageColumns, 'new_version', 'Available', rotations(APT_AVAILABLE_SORTED))
+			expect([...seen]).toEqual([JSON.stringify(APT_AVAILABLE_SORTED)])
+		})
+	})
+}
