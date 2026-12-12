@@ -1433,18 +1433,129 @@ def _inspect_container_raw(name: str) -> tuple[dict[str, Any] | None, str | None
         return None, "invalid_inspect_json"
 
 
-def _compose_recreate_target(inspect: dict[str, Any]) -> tuple[tuple[Path, str] | None, str | None]:
+def _inspect_container_only(name: str) -> tuple[dict[str, Any] | None, str | None]:
+    """Inspect a container by name, never another object type.
+
+    A plain `docker inspect <name>` falls back to an image, network or
+    volume of that name when no container has it; during a recreate the
+    name is free while the previous container is renamed aside, so the
+    by-name lookups there must stay container-typed.
+
+    `--type container` still resolves a unique container id prefix when no
+    container has the name, so a hex-only name (`db`) can answer with an
+    unrelated container. A row whose Name is not exactly `name` is treated
+    as nothing under the name.
+    """
+    result = _run([_docker_bin(), "inspect", "--type", "container", name], timeout=20)
+    if result["exit"] != 0:
+        return None, result["stderr"] or "inspect_failed"
+    try:
+        rows = json.loads(result["stdout"])
+        row = rows[0]
+    except (json.JSONDecodeError, IndexError, TypeError):
+        return None, "invalid_inspect_json"
+    if not isinstance(row, dict) or str(row.get("Name") or "").lstrip("/") != name:
+        return None, "name_mismatch"
+    return row, None
+
+
+_COMPOSE_PROJECT_RE = re.compile(r"[a-z0-9][a-z0-9_-]{0,62}")
+_COMPOSE_SERVICE_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,62}")
+# Seconds a replacement must stay up before the previous container is dropped.
+RECREATE_SETTLE_SECONDS = 3.0
+
+
+def _compose_recreate_target(
+    inspect: dict[str, Any],
+) -> tuple[tuple[str, list[Path], str] | None, str | None]:
+    """Return (project, every config file, service) from the Compose labels.
+
+    The container was built from the whole file set (base + overrides) in
+    one project; recreating it from only the first file, or under another
+    project name, would build a different container. Every file must be
+    pinned, or nothing runs.
+    """
     labels = (inspect.get("Config") or {}).get("Labels") or {}
     if not any(key.startswith("com.docker.compose.") for key in labels):
         return None, None
+    project = labels.get("com.docker.compose.project")
     service = labels.get("com.docker.compose.service")
     files = labels.get("com.docker.compose.project.config_files")
-    if not service or not files:
+    if not project or not service or not files:
         return None, "compose_metadata_incomplete"
-    resolved = _resolve_compose_file(files.split(",", 1)[0])
-    if resolved is None:
-        return None, "forbidden_or_missing_file"
-    return (resolved, service), None
+    if not _COMPOSE_PROJECT_RE.fullmatch(project) or not _COMPOSE_SERVICE_RE.fullmatch(service):
+        return None, "compose_metadata_invalid"
+    entries = [entry.strip() for entry in files.split(",")]
+    if any(not entry for entry in entries):
+        return None, "compose_metadata_invalid"
+    resolved: list[Path] = []
+    for entry in entries:
+        path = _resolve_compose_file(entry)
+        if path is None:
+            return None, "forbidden_or_missing_file"
+        resolved.append(path)
+    return (project, resolved, service), None
+
+
+def _replacement_running(name: str, previous_id: str) -> str | None:
+    """Return None when a new container (not the previous one) is up under name."""
+    time.sleep(RECREATE_SETTLE_SECONDS)
+    current, _error = _inspect_container_only(name)
+    if current is None:
+        return "replacement_missing"
+    if str(current.get("Id") or "") == previous_id:
+        return "replacement_not_created"
+    state = current.get("State") or {}
+    if state.get("Running") is not True or state.get("Restarting"):
+        return "replacement_not_running"
+    return None
+
+
+def _restore_previous(name: str, previous_id: str) -> bool:
+    """Bring the previous container back under its name. True when it runs.
+
+    A failed replacement under the name is removed only while the previous
+    container still exists; if Compose already removed the previous one, the
+    failed replacement is all that is left and is kept for the operator.
+    """
+    previous, _error = _inspect_container_raw(previous_id)
+    if previous is None:
+        audit(f"container recreate name={name} restore=previous_gone")
+        return False
+    current, _error = _inspect_container_only(name)
+    current_id = str((current or {}).get("Id") or "")
+    if current_id and current_id != previous_id:
+        removed = _run([_docker_bin(), "rm", "-f", current_id], timeout=30)
+        audit(f"container recreate name={name} restore=remove_failed_replacement exit={removed['exit']}")
+        if removed["exit"] != 0:
+            return False
+    if str(previous.get("Name") or "").lstrip("/") != name:
+        renamed = _run([_docker_bin(), "rename", previous_id, name], timeout=30)
+        audit(f"container recreate name={name} restore=rename exit={renamed['exit']}")
+        if renamed["exit"] != 0:
+            return False
+    if (previous.get("State") or {}).get("Running") is not True:
+        started = _run([_docker_bin(), "start", previous_id], timeout=75)
+        audit(f"container recreate name={name} restore=start exit={started['exit']}")
+        if started["exit"] != 0:
+            return False
+    return True
+
+
+def _recreate_failed(name: str, previous_id: str, reason: str, detail: dict[str, Any]) -> dict[str, Any]:
+    restored = _restore_previous(name, previous_id)
+    audit(f"container recreate name={name} failed reason={reason} previous_running={restored}")
+    # detail first: a run/compose result's own "error" (e.g. timeout) must
+    # not mask the recreate outcome.
+    return {
+        **detail,
+        "ok": False,
+        "name": name,
+        "error": "replacement_failed" if restored else "replacement_failed_previous_down",
+        "reason": reason,
+        "previous_running": restored,
+        "previous_id": previous_id,
+    }
 
 
 def _reconstruct_run_args(name: str, inspect: dict[str, Any]) -> list[str]:
@@ -1509,17 +1620,30 @@ def container_recreate(name: str, pull: bool = False, overrides: dict[str, Any] 
     inspect, error = _inspect_container_raw(name)
     if inspect is None:
         return {"ok": False, "error": error, "http": 404}
+    # Every rollback step addresses the previous container by id, so a
+    # recreate without one is refused before anything is touched.
+    previous_id = str(inspect.get("Id") or "")
+    if not re.fullmatch(r"[0-9a-f]{12,64}", previous_id):
+        audit(f"container recreate name={name} rejected=inspect_missing_id")
+        return {"ok": False, "error": "inspect_missing_id", "http": 502}
     overrides = overrides or {}
     has_overrides = any(
         overrides.get(key) not in (None, "", [], {})
         for key in ("env_set", "env_unset", "memory", "cpus", "restart_policy")
     )
     compose_target = None
+    run_args: list[str] | None = None
     if not has_overrides:
         compose_target, error = _compose_recreate_target(inspect)
         if error:
             audit(f"container recreate name={name} rejected={error}")
             return {"ok": False, "error": error, "http": 403}
+    if compose_target is None:
+        run_args = _reconstruct_run_args(name, inspect)
+        if has_overrides:
+            run_args, oerr = apply_recreate_overrides(run_args, overrides)
+            if oerr or run_args is None:
+                return {"ok": False, "error": oerr, "http": 400}
     if pull:
         image = str((inspect.get("Config") or {}).get("Image") or "")
         if not _image_allowed(image):
@@ -1528,42 +1652,62 @@ def container_recreate(name: str, pull: bool = False, overrides: dict[str, Any] 
         if pulled["exit"] != 0:
             return {"ok": False, "error": "pull_failed", "pull": pulled}
     if compose_target is not None:
-        compose_file, service = compose_target
-        argv = [_docker_bin(), "compose", "-f", str(compose_file), "up", "-d", "--force-recreate", service]
+        project, compose_files, service = compose_target
+        argv = [_docker_bin(), "compose", "-p", project]
+        for compose_file in compose_files:
+            argv += ["-f", str(compose_file)]
+        # --no-deps: recreate this one service, never its dependencies (trap 61).
+        argv += ["up", "-d", "--force-recreate", "--no-deps", service]
         result = _run(argv, timeout=240)
         audit(f"container recreate name={name} method=compose exit={result['exit']}")
-        return {
-            "ok": result["exit"] == 0,
-            "name": name,
+        detail = {
             "method": "compose",
-            "file": str(compose_file),
+            "project": project,
+            "files": [str(path) for path in compose_files],
             "service": service,
             **result,
         }
-    run_args = _reconstruct_run_args(name, inspect)
-    if has_overrides:
-        run_args, oerr = apply_recreate_overrides(run_args, overrides)
-        if oerr or run_args is None:
-            return {"ok": False, "error": oerr, "http": 400}
-    stop = _run([_docker_bin(), "stop", name], timeout=75)
+        reason = _replacement_running(name, previous_id) if result["exit"] == 0 else "compose_up_failed"
+        if reason:
+            return _recreate_failed(name, previous_id, reason, detail)
+        return {**detail, "ok": True, "name": name}
+    if run_args is None:
+        return {"ok": False, "error": "recreate_args_missing", "http": 500}
+    backup = f"{name}-nctower-prev-{previous_id[:12]}"
+    stop = _run([_docker_bin(), "stop", previous_id], timeout=75)
     if stop["exit"] != 0:
         audit(f"container recreate name={name} stop_failed")
         return {"ok": False, "error": "stop_failed", "detail": stop}
-    remove = _run([_docker_bin(), "rm", name], timeout=30)
-    if remove["exit"] != 0:
-        audit(f"container recreate name={name} remove_failed")
-        return {"ok": False, "error": "remove_failed", "detail": remove}
+    # Keep the previous container, stopped and renamed aside, until the
+    # replacement is proven running; only then is it removed.
+    moved = _run([_docker_bin(), "rename", previous_id, backup], timeout=30)
+    if moved["exit"] != 0:
+        restarted = _run([_docker_bin(), "start", previous_id], timeout=75)
+        audit(f"container recreate name={name} backup_rename_failed restart_exit={restarted['exit']}")
+        return {
+            "ok": False,
+            "name": name,
+            "error": "backup_rename_failed",
+            "previous_running": restarted["exit"] == 0,
+            "previous_id": previous_id,
+            "detail": moved,
+        }
     created = _run(run_args, timeout=120)
     audit(f"container recreate name={name} method=reconstructed exit={created['exit']} overrides={has_overrides}")
-    return {
-        "ok": created["exit"] == 0,
-        "name": name,
-        "method": "reconstructed",
-        "warning": "compose metadata unavailable; recreated from inspect subset"
+    detail = {"method": "reconstructed", **created}
+    reason = _replacement_running(name, previous_id) if created["exit"] == 0 else "replacement_run_failed"
+    if reason:
+        return _recreate_failed(name, previous_id, reason, detail)
+    warning = (
+        "compose metadata unavailable; recreated from inspect subset"
         if not has_overrides
-        else "recreated with operator overrides",
-        **created,
-    }
+        else "recreated with operator overrides"
+    )
+    dropped = _run([_docker_bin(), "rm", previous_id], timeout=30)
+    audit(f"container recreate name={name} previous_removed exit={dropped['exit']}")
+    if dropped["exit"] != 0:
+        warning += f"; previous container kept stopped as {backup}, remove it by hand"
+    return {**detail, "ok": True, "name": name, "warning": warning}
 
 
 def container_rename(name: str, new_name: str) -> dict[str, Any]:

@@ -7,6 +7,8 @@ from unittest import mock
 
 import app
 
+FIXTURE_ID = "f" * 64
+
 
 class StackAuthorizationTests(unittest.TestCase):
     def setUp(self):
@@ -79,26 +81,33 @@ class StackAuthorizationTests(unittest.TestCase):
         self.run_docker.assert_not_called()
 
     def test_recreate_without_compose_metadata_keeps_container_path(self):
-        inspect = {"Config": {"Image": "fixture"}}
+        inspect = {"Id": FIXTURE_ID, "Config": {"Image": "fixture"}}
         with (
             mock.patch.object(app, "_name_allowed", return_value=True),
             mock.patch.object(app, "_inspect_container_raw", return_value=(inspect, None)),
+            mock.patch.object(app, "_replacement_running", return_value=None),
         ):
             result = app.container_recreate("fixture")
         self.assertTrue(result["ok"])
         self.assertEqual(result["method"], "reconstructed")
-        self.assertEqual([call.args[0][1] for call in self.run_docker.call_args_list], ["stop", "rm", "run"])
+        # P-TWR-RECREATE: the previous container is renamed aside, never
+        # removed before the replacement runs (was stop, rm, run).
+        self.assertEqual(
+            [call.args[0][1] for call in self.run_docker.call_args_list], ["stop", "rename", "run", "rm"])
 
     def test_recreate_uses_pinned_file_and_service(self):
         with (
             mock.patch.object(app, "_name_allowed", return_value=True),
             mock.patch.object(app, "_inspect_container_raw", return_value=(self.inspect(self.pinned), None)),
+            mock.patch.object(app, "_replacement_running", return_value=None),
         ):
             result = app.container_recreate("fixture")
         self.assertTrue(result["ok"])
         self.assertEqual(result["method"], "compose")
+        # P-TWR-RECREATE: the labelled project and --no-deps (trap 61).
         self.run_docker.assert_called_once_with(
-            ["/fixture/docker", "compose", "-f", str(self.pinned), "up", "-d", "--force-recreate", "fixture"],
+            ["/fixture/docker", "compose", "-p", "fixture", "-f", str(self.pinned),
+             "up", "-d", "--force-recreate", "--no-deps", "fixture"],
             timeout=240,
         )
 
@@ -131,7 +140,8 @@ class StackAuthorizationTests(unittest.TestCase):
 
     @staticmethod
     def inspect(path):
-        return {"Config": {"Image": "fixture", "Labels": {
+        return {"Id": FIXTURE_ID, "Config": {"Image": "fixture", "Labels": {
+            "com.docker.compose.project": "fixture",
             "com.docker.compose.service": "fixture",
             "com.docker.compose.project.config_files": str(path),
         }}}
