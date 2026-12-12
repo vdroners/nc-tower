@@ -16,7 +16,7 @@ STARTED 2026-12-12T15:22:00-08:00  CAP 80
 - `npx vitest run src/__tests__/freeRouteTab.spec.js` could not run in this sandbox: no network (`EAI_AGAIN registry.npmjs.org`) and the shared `/media/4TB/nc-tower/node_modules` (which `vitest.config.cjs` expects) is permission-denied from the cbox sandbox. `npm install` is forbidden by the task. Spec syntax verified with `node --check` (as .mjs): OK.
 - Tests must be run by the importer where node_modules is installed.
 
-- [x] TFS-2 — done (code complete; test execution blocked by sandbox, see above) — pending commit — turns≈20
+- [x] TFS-2 — done (code complete; test execution blocked by sandbox, see above) — 4d2610c — turns≈20
 ## Found, not fixed
 - src/views/Work.vue:802 openFreeRoute previously only pushed the URL and emitted navigate; the shell tab never switched (fixed here as part of the slice).
 - src/services/workFreeRoute.js:8 comment says the ladder drawing is WP-U5b and mounts into the tab slot; FreeRouteTab now does that.
