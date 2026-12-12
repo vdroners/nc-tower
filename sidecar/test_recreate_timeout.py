@@ -15,11 +15,11 @@ class RecreateTimeoutTest(unittest.TestCase):
 
         php_content = php_path.read_text(encoding="utf-8")
 
-        # Sidecar worst case without pull:
-        # Reconstructed path: stop (75s) + rename (30s) + run (120s) + settle (3s) + rollback [rm (30s) + rename (30s) + start (75s)] = 363s
-        # (Or Compose path: 240s + 3s + 135s = 378s)
-        worst_case = 75 + 30 + 120 + 3 + 30 + 30 + 75  # 363s
-        required_timeout = worst_case + 30  # 393s
+        # Sidecar worst case without pull (Compose path):
+        # compose up (240s, line 1668) + settle (3s, line 1465) + rollback [rm -f (30s, line 1526) + rename (30s, line 1530) + start (75s, line 1535)] = 378s
+        # (Reconstructed path: stop 75s + rename 30s + run 120s + settle 3s + rollback 135s = 363s)
+        worst_case = 240 + 3 + 30 + 30 + 75  # 378s
+        required_timeout = worst_case + 30  # 408s
 
         # Find the recreate call timeout in TowerController.php
         match = re.search(

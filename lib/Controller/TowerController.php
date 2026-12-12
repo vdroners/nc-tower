@@ -21,8 +21,8 @@ use Psr\Log\LoggerInterface;
 class TowerController extends Controller {
 	// Covers systemd submission. The job runs independently of this request.
 	private const OPS_JOB_LAUNCH_TIMEOUT = 40;
-	// Sidecar recreate budget without pull: reconstructed path worst case 363s (stop 75s + rename 30s + run 120s + settle 3s + rollback 135s) + 30s margin
-	private const CONTAINER_RECREATE_TIMEOUT = 400;
+	// Sidecar recreate budget without pull: Compose path worst case 378s (compose up 240s + settle 3s + rollback 135s) + 30s margin
+	private const CONTAINER_RECREATE_TIMEOUT = 410;
 
 	public function __construct(
 		string $appName,
