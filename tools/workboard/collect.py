@@ -2094,7 +2094,7 @@ def _notify_files(directory, now):
             continue
         # The When line decides the cost window. mtime only bounds the read,
         # including a file written after the injected clock (tests, skew).
-        if abs(now - stamp) > _NOTIFY_LOOKBACK_S:
+        if now - stamp > _NOTIFY_LOOKBACK_S:
             continue
         found.append((stamp, entry))
     found.sort(key=lambda pair: pair[0], reverse=True)
