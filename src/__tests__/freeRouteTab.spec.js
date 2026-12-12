@@ -216,6 +216,16 @@ describe('Work view Free detail tab (TFS-2)', () => {
 		fetchBoard.mockResolvedValue(board79({ summary: SUMMARY }))
 	})
 
+	afterEach(() => {
+		for (const vm of mounted) {
+			vm.$destroy()
+			if (vm.$el && vm.$el.remove) vm.$el.remove()
+		}
+		mounted.length = 0
+		document.body.replaceChildren()
+		window.history.replaceState(null, '', '/apps/nc_tower/work')
+	})
+
 	it('opens the Free tab from the strip and shows the tier body', async () => {
 		const vm = await mountWork('/apps/nc_tower/work')
 		const strip = vm.$el.querySelector('[data-free-strip]')
@@ -223,7 +233,7 @@ describe('Work view Free detail tab (TFS-2)', () => {
 		strip.click()
 		await Vue.nextTick()
 		expect(window.location.search).toContain('tab=free')
-		const body = vm.$el.querySelector('[data-tab="free"]')
+		const body = vm.$el.querySelector('.nc-tower-freeroute[data-tab="free"]')
 		expect(body).not.toBeNull()
 		expect(body.querySelector('[data-testid="tiers-missing"]')).toBeNull()
 		expect(vm.$el.querySelector('.nc-tower-work-tabs__btn[data-tab="free"]').textContent.trim()).toBe('Free')
@@ -233,7 +243,7 @@ describe('Work view Free detail tab (TFS-2)', () => {
 	it('shows Not reported yet in the Free tab when the board has no freetier block', async () => {
 		fetchBoard.mockResolvedValue({ schema: 1, generated_at: new Date().toISOString(), slots: { used: 0, max: 3 }, items: [] })
 		const vm = await mountWork('/apps/nc_tower/work?view=detail&tab=free')
-		const body = vm.$el.querySelector('[data-tab="free"]')
+		const body = vm.$el.querySelector('.nc-tower-freeroute[data-tab="free"]')
 		expect(body).not.toBeNull()
 		expect(body.querySelector('[data-testid="freeroute-empty"]').textContent).toContain('Not reported yet')
 	})
@@ -244,7 +254,7 @@ describe('Work view Free detail tab (TFS-2)', () => {
 			expect(vm.$el.textContent).toContain('Not on this page yet')
 			expect(vm.$el.querySelector('.nc-tower-work-tabs__btn[data-tab="ship"]')).toBeNull()
 			expect(vm.$el.querySelector('.nc-tower-work-tabs__btn[data-tab="pipeline"]')).toBeNull()
-			expect(vm.$el.querySelector('[data-tab="free"]')).toBeNull()
+			expect(vm.$el.querySelector('.nc-tower-freeroute[data-tab="free"]')).toBeNull()
 		}
 	})
 
@@ -255,7 +265,7 @@ describe('Work view Free detail tab (TFS-2)', () => {
 		expect(queue.textContent).toContain('Queue')
 		vm.$el.querySelector('.nc-tower-work-tabs__btn[data-tab="free"]').click()
 		await Vue.nextTick()
-		expect(vm.$el.querySelector('[data-tab="free"]')).not.toBeNull()
+		expect(vm.$el.querySelector('.nc-tower-freeroute[data-tab="free"]')).not.toBeNull()
 		expect(vm.$el.querySelector('[data-tab-panel="queue"]')).toBeNull()
 	})
 })
