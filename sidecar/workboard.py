@@ -1013,6 +1013,66 @@ def _san_spec(spec: Any, v: Any, key: str | None = None) -> Any:
     return _DROP
 
 
+_FH_LANE_STR = ("lane", "provider", "model", "disabled_reason", "role", "cooldown_until", "last_success",
+                "model_origin", "switch_skip", "brief_cap_source")
+_FH_LANE_NUM = ("used_today", "limit_today", "provider_used_today", "provider_limit_today", "brief_cap")
+_FH_STAMP_STR = ("profile", "status", "source", "seen")
+_FH_STAMP_NUM = ("util_5h", "weekly", "age_min")
+_FH_AUTO_STR = ("reason", "checked")
+_FH_AUTO_NUM = ("rate", "n", "landed", "on_at", "off_below", "min_n")
+
+
+def _fh_pick(obj: dict[str, Any], strs: tuple[str, ...], nums: tuple[str, ...], bools: tuple[str, ...]) -> dict[str, Any]:
+    out = _sanitize_str_fields(obj, strs, 140)
+    for key in nums:
+        if key in obj:
+            v = _sanitize_nullable_num(obj[key])
+            if v is not _DROP:
+                out[key] = v
+    for key in bools:
+        if key in obj:
+            v = _sanitize_nullable_bool(obj[key])
+            if v is not _DROP:
+                out[key] = v
+    return out
+
+
+def _sanitize_free_health(raw: dict[str, Any]) -> dict[str, Any]:
+    """TFS-1 allowlist for board.free_health. Unknown keys are dropped."""
+    out = _sanitize_str_fields(raw, ("generated", "day"), 140)
+    v = _sanitize_num(raw.get("generated_epoch"))
+    if v is not None:
+        out["generated_epoch"] = v
+    if isinstance(raw.get("switches"), dict):
+        out["switches"] = _fh_pick(raw["switches"], (), (), ("skip_training_hosts", "allow_chinese_models"))
+    if isinstance(raw.get("auto_split"), dict):
+        out["auto_split"] = _fh_pick(raw["auto_split"], _FH_AUTO_STR, _FH_AUTO_NUM, ("enabled", "master"))
+    if isinstance(raw.get("retire_candidates"), list):
+        out["retire_candidates"] = [
+            (_sanitize_str(x, "retire")[:140] if isinstance(x, str) else
+             _fh_pick(x, ("lane", "model", "reason"), ("n", "rate"), ()))
+            for x in raw["retire_candidates"][:200] if isinstance(x, (str, dict))]
+    if isinstance(raw.get("claude_stamps"), list):
+        out["claude_stamps"] = [_fh_pick(x, _FH_STAMP_STR, _FH_STAMP_NUM, ("overage", "stale"))
+                                for x in raw["claude_stamps"][:10] if isinstance(x, dict)]
+    if isinstance(raw.get("lanes"), list):
+        lanes = []
+        for x in raw["lanes"][:200]:
+            if not isinstance(x, dict):
+                continue
+            row = _fh_pick(x, _FH_LANE_STR, _FH_LANE_NUM, ("enabled", "timeout_disabled"))
+            t = x.get("trains_on_prompts")
+            if isinstance(t, bool):
+                row["trains_on_prompts"] = t
+            elif isinstance(t, str):
+                row["trains_on_prompts"] = _sanitize_str(t, "trains_on_prompts")[:140]
+            if "hold" in x:
+                row["hold"] = _fh_pick(x["hold"], ("kind", "until", "reason"), (), ()) if isinstance(x["hold"], dict) else None
+            lanes.append(row)
+        out["lanes"] = lanes
+    return out
+
+
 def _sanitize_blocks(raw: dict[str, Any], specs: dict[str, Any], out: dict[str, Any]) -> None:
     for name, spec in specs.items():
         if name in raw:
@@ -1140,6 +1200,10 @@ def sanitize_workboard(raw: dict[str, Any]) -> dict[str, Any]:
     # freetier: optional obj. Schema stays 1. Unknown keys are dropped.
     if "freetier" in raw and isinstance(raw["freetier"], dict):
         cleaned["freetier"] = _sanitize_freetier(raw["freetier"])
+
+    # free_health (TFS-1): optional obj. Unknown keys are dropped.
+    if isinstance(raw.get("free_health"), dict):
+        cleaned["free_health"] = _sanitize_free_health(raw["free_health"])
 
     # WP-D3/D2/D4 blocks: accounts, pipeline, triage, pushdeploy (all optional).
     _sanitize_blocks(raw, TOP_LEVEL_BLOCK_SPECS, cleaned)
