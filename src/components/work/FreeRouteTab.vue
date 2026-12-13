@@ -2,8 +2,9 @@
 	<div class="nc-tower-freeroute" data-tab="free">
 		<p v-if="!panel.show" class="nc-tower-freeroute__empty" data-testid="freeroute-empty">Not reported yet</p>
 		<template v-else>
-			<!-- WP-U5b mounts the cascade ladder here; this slot stays empty in U5. -->
-			<div class="nc-tower-freeroute__ladder" data-ladder></div>
+			<div class="nc-tower-freeroute__ladder" data-ladder>
+				<FreeRouteLadder :ladder="ladder" />
+			</div>
 
 			<p class="nc-tower-freeroute__or">
 				<span class="nc-tower-chip">{{ panel.orText }}</span>
@@ -94,6 +95,7 @@
 
 <script>
 import { countdownText, freeRoutePanel, spanText } from '../../services/workFreeRoute.js'
+import FreeRouteLadder from './FreeRouteLadder.vue'
 import TestingProgress from './TestingProgress.vue'
 
 /**
@@ -103,12 +105,12 @@ import TestingProgress from './TestingProgress.vue'
  * the auto-merge feed, and the catalog / OR quota line. Read-only; it never
  * polls on its own — the page refreshes the board it is handed.
  *
- * The empty `data-ladder` region is the named mount point WP-U5b fills; this
- * tab renders cleanly with it empty.
+ * The `data-ladder` region mounts the cascade ladder (WP-U5b); with no
+ * ladder reported it renders nothing, never a made-up drawing.
  */
 export default {
 	name: 'FreeRouteTab',
-	components: { TestingProgress },
+	components: { FreeRouteLadder, TestingProgress },
 	props: {
 		board: {
 			type: Object,
@@ -145,6 +147,14 @@ export default {
 				? board.freetier
 				: (board.data && typeof board.data === 'object' ? board.data.freetier : null)
 			return direct && typeof direct === 'object' && !Array.isArray(direct) ? direct : null
+		},
+		/**
+		 * @return {object|null} the raw freetier.ladder block, or null
+		 */
+		ladder() {
+			const ft = this.freetier
+			const ladder = ft ? ft.ladder : null
+			return ladder && typeof ladder === 'object' && !Array.isArray(ladder) ? ladder : null
 		},
 		/**
 		 * @return {string} catalog age text, '' when unknown

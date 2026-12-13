@@ -1,7 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import Vue from 'vue'
 import FreeRouteTab from '../components/work/FreeRouteTab.vue'
+import Work from '../views/Work.vue'
 import { board79 } from './freeRouteFixtures.js'
+import { fetchBoard } from '../services/workboard.js'
+import axios from '@nextcloud/axios'
+
+vi.mock('@nextcloud/axios', () => ({ default: { post: vi.fn(), get: vi.fn() } }))
+vi.mock('@nextcloud/router', () => ({ generateUrl: (url) => url }))
+vi.mock('../services/workboard.js', async () => {
+	const actual = await vi.importActual('../services/workboard.js')
+	return { ...actual, fetchBoard: vi.fn() }
+})
 
 const mounted = []
 
@@ -26,6 +36,15 @@ function mountWithNow(component, props) {
 	}).$mount(el)
 	mounted.push(vm)
 	return vm
+}
+
+/** Cascade ladder block as freetier.ladder (WP-U5b fixture shape). */
+const LADDER = {
+	rungs: [
+		{ lane: 'flint', model: 'flint-v1', rank: 1, status: 'idle' },
+		{ lane: 'gemini', model: 'gemini-2.5', rank: 2, status: 'timeout', until: '2026-12-03T20:50:00-08:00' },
+	],
+	jobs: [{ id: 'ftq-wp-u5b', lane: 'flint', handoffs: [{ from: 'gemini', to: 'flint', action: 'handoff', reason: 'quota' }] }],
 }
 
 describe('FreeRouteTab (WP-U5)', () => {
@@ -129,12 +148,22 @@ describe('FreeRouteTab (WP-U5)', () => {
 		expect(vm.$el.querySelector('[data-ladder]')).toBeNull()
 	})
 
-	it('keeps the ladder slot present and empty for WP-U5b', () => {
+	it('keeps the ladder slot present and empty when no ladder is reported', () => {
 		const vm = mount(FreeRouteTab, { board: board79() })
 		const slot = vm.$el.querySelector('[data-ladder]')
 		expect(slot).not.toBeNull()
 		expect(slot.textContent.trim()).toBe('')
 		expect(slot.children.length).toBe(0)
+	})
+
+	it('mounts the cascade ladder into the data-ladder slot when reported', () => {
+		const vm = mount(FreeRouteTab, { board: board79({ ladder: LADDER }) })
+		const slot = vm.$el.querySelector('[data-ladder]')
+		expect(slot).not.toBeNull()
+		const ladder = slot.querySelector('[data-component="free-route-ladder"]')
+		expect(ladder).not.toBeNull()
+		expect(ladder.querySelector('.free-route-ladder__rung[data-lane="flint"]')).not.toBeNull()
+		expect(ladder.querySelector('.free-route-ladder__rung[data-lane="gemini"]')).not.toBeNull()
 	})
 
 	it('renders the cascade log, auto-merge feed, catalog line, and OR quota', () => {
@@ -147,6 +176,97 @@ describe('FreeRouteTab (WP-U5)', () => {
 		expect(feed.textContent).toContain('wb-299 · merged')
 		expect(vm.$el.querySelector('[data-testid="catalog"]').textContent).toContain('catalog: +2 new, 1 dead, 1 disabled, 3 proposed')
 		expect(vm.$el.querySelector('.nc-tower-freeroute__or').textContent).toContain('OR 750/1000')
+	})
+})
+
+/** @return {object} the mounted Work instance */
+function workOf(vm) {
+	let found = null
+	const walk = (node) => {
+		if (found || !node) return
+		if (node.$options && node.$options.name === 'Work') { found = node; return }
+		for (const child of node.$children || []) walk(child)
+	}
+	walk(vm)
+	return found
+}
+
+/** Mount Work and wait for its board load (same convention as workView.spec.js). */
+async function mountWork(url) {
+	window.history.replaceState(null, '', url)
+	const el = document.createElement('div')
+	document.body.appendChild(el)
+	const vm = new Vue({ render: (h) => h(Work) }).$mount(el)
+	mounted.push(vm)
+	await vi.waitFor(() => {
+		const work = workOf(vm)
+		if (!work || work.loading) throw new Error('still loading')
+	})
+	return vm
+}
+
+describe('Work view Free detail tab (TFS-2)', () => {
+	const SUMMARY = { active: 2, testing: 1, timeout: 0, next_reset: null, top_ranked: null }
+
+	beforeEach(() => {
+		vi.useRealTimers()
+		localStorage.clear()
+		window.history.replaceState(null, '', '/apps/nc_tower/work')
+		fetchBoard.mockReset()
+		fetchBoard.mockResolvedValue(board79({ summary: SUMMARY }))
+	})
+
+	afterEach(() => {
+		for (const vm of mounted) {
+			vm.$destroy()
+			if (vm.$el && vm.$el.remove) vm.$el.remove()
+		}
+		mounted.length = 0
+		document.body.replaceChildren()
+		window.history.replaceState(null, '', '/apps/nc_tower/work')
+	})
+
+	it('opens the Free tab from the strip and shows the tier body', async () => {
+		const vm = await mountWork('/apps/nc_tower/work')
+		const strip = vm.$el.querySelector('[data-free-strip]')
+		expect(strip).not.toBeNull()
+		strip.click()
+		await Vue.nextTick()
+		expect(window.location.search).toContain('tab=free')
+		const body = vm.$el.querySelector('.nc-tower-freeroute[data-tab="free"]')
+		expect(body).not.toBeNull()
+		expect(body.querySelector('[data-testid="tiers-missing"]')).toBeNull()
+		expect(vm.$el.querySelector('.nc-tower-work-tabs__btn[data-tab="free"]').textContent.trim()).toBe('Free')
+		expect(vm.$el.querySelector('[data-tab-panel="queue"]')).toBeNull()
+	})
+
+	it('shows Not reported yet in the Free tab when the board has no freetier block', async () => {
+		fetchBoard.mockResolvedValue({ schema: 1, generated_at: new Date().toISOString(), slots: { used: 0, max: 3 }, items: [] })
+		const vm = await mountWork('/apps/nc_tower/work?view=detail&tab=free')
+		const body = vm.$el.querySelector('.nc-tower-freeroute[data-tab="free"]')
+		expect(body).not.toBeNull()
+		expect(body.querySelector('[data-testid="freeroute-empty"]').textContent).toContain('Not reported yet')
+	})
+
+	it('shows the placeholder for tab=ship and tab=pipeline and registers neither tab', async () => {
+		for (const tab of ['ship', 'pipeline']) {
+			const vm = await mountWork(`/apps/nc_tower/work?view=detail&tab=${tab}`)
+			expect(vm.$el.textContent).toContain('Not on this page yet')
+			expect(vm.$el.querySelector('.nc-tower-work-tabs__btn[data-tab="ship"]')).toBeNull()
+			expect(vm.$el.querySelector('.nc-tower-work-tabs__btn[data-tab="pipeline"]')).toBeNull()
+			expect(vm.$el.querySelector('.nc-tower-freeroute[data-tab="free"]')).toBeNull()
+		}
+	})
+
+	it('still renders the Queue tab', async () => {
+		const vm = await mountWork('/apps/nc_tower/work?view=detail&tab=queue')
+		const queue = vm.$el.querySelector('[data-tab-panel="queue"]')
+		expect(queue).not.toBeNull()
+		expect(queue.textContent).toContain('Queue')
+		vm.$el.querySelector('.nc-tower-work-tabs__btn[data-tab="free"]').click()
+		await Vue.nextTick()
+		expect(vm.$el.querySelector('.nc-tower-freeroute[data-tab="free"]')).not.toBeNull()
+		expect(vm.$el.querySelector('[data-tab-panel="queue"]')).toBeNull()
 	})
 })
 

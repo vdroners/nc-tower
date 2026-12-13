@@ -28,8 +28,10 @@
 
 				<RunningNow :board="runningBoard" />
 
-				<WorkNextUp v-if="view !== 'detail' || tab !== 'queue'" :model="nextModel" @open-queue="openTab('queue')" />
+				<WorkNextUp v-if="view !== 'detail' || (tab !== 'queue' && tab !== 'free')" :model="nextModel" @open-queue="openTab('queue')" />
 				<WorkQueueTab v-if="view === 'detail' && tab === 'queue'" :model="queueModel" />
+				<FreeRouteTab v-else-if="view === 'detail' && tab === 'free'" :board="sourceBoard" />
+				<p v-else-if="view === 'detail' && (tab === 'ship' || tab === 'pipeline')" class="nc-tower-work-detail-placeholder">Not on this page yet</p>
 
 				<StatusBanner v-if="header.stale"
 					level="crit"
@@ -190,6 +192,7 @@ import FreeLanesPanel from '../components/work/FreeLanesPanel.vue'
 import HeldMergeBatches from '../components/work/HeldMergeBatches.vue'
 import WorkControlDialog from '../components/WorkControlDialog.vue'
 import FreeRouteStrip from '../components/work/FreeRouteStrip.vue'
+import FreeRouteTab from '../components/work/FreeRouteTab.vue'
 import NeedsYou from '../components/work/NeedsYou.vue'
 import RunningNow from '../components/work/RunningNow.vue'
 import WorkShell from '../components/work/WorkShell.vue'
@@ -290,6 +293,7 @@ export default {
 		StatusBanner,
 		WorkControlDialog,
 		FreeRouteStrip,
+		FreeRouteTab,
 		NeedsYou,
 		WorkHeader,
 		WorkNextUp,
@@ -336,9 +340,9 @@ export default {
 				queueChips: withoutRetiredFuChips(info.queueChips),
 			}
 		},
-		/** Detail tabs owned by WorkShell. This slice registers Queue. */
+		/** Detail tabs owned by WorkShell. This slice registers Free alongside Queue. */
 		detailTabs() {
-			return [{ id: 'queue', label: 'Queue' }]
+			return [{ id: 'queue', label: 'Queue' }, { id: 'free', label: 'Free' }]
 		},
 		nextModel() {
 			return nextUp(this.sourceBoard)
@@ -797,16 +801,26 @@ export default {
 		},
 		/**
 		 * Detail / Free route is owned by the WP-U0 switch (`?view=&tab=`).
-		 * Until that shell lands this sets the URL and tells the parent.
+		 * The strip opens the tab in the shell (rendered view follows) and
+		 * keeps the legacy `navigate` emit the parent was promised.
 		 */
 		openFreeRoute() {
+			const slot = this.$children.find((child) => child.$options.name === 'WorkShell')
+			if (slot && typeof slot.openTab === 'function') {
+				slot.openTab('free')
+			}
 			this.goTo('detail', 'free')
 		},
 		/**
 		 * Read-only rows (STOP, pushdeploy, alerts) go to Detail, Ship tab.
 		 */
 		openDetail(row) {
-			this.goTo('detail', row && (row.kind === 'stop' || row.kind === 'pushdeploy') ? 'ship' : 'pipeline')
+			const tab = row && (row.kind === 'stop' || row.kind === 'pushdeploy') ? 'ship' : 'pipeline'
+			const slot = this.$children.find((child) => child.$options.name === 'WorkShell')
+			if (slot && typeof slot.openTab === 'function') {
+				slot.openTab(tab)
+			}
+			this.goTo('detail', tab)
 		},
 		goTo(view, tab) {
 			const params = new URLSearchParams(window.location.search)
