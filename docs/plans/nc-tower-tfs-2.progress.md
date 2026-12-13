@@ -509,3 +509,7 @@ STATUS: PARTIAL
 - Test execution retried this attempt and still blocked in sandbox: no in-repo node_modules; node /media/4TB/nc-tower/node_modules/vitest/vitest.mjs -> EACCES permission denied opening shared mount under cbox (files mode 777 but directory/reading denied; head of vue/package.json also denied; .bin/vitest symlink unreadable); timeout npm view / npx vitest produced no output (no network in cbox, HOME/.npm has no cache); host node /home/vdroners/.nvm/... permission-denied inside cbox; system node is v18.19.1 with no vue/vitest/jsdom in /usr; npm install forbidden. Importer must run npx vitest run src/__tests__/freeRouteTab.spec.js (and src/__tests__/workView.spec.js as baseline) where modules are installed.
 - Harness screenshot still not taken in sandbox: harness vite.config.cjs hardcodes /tmp/wp-shot + live-checkout /media/4TB/nc-tower/vitest.config.cjs, axios-stub.js imports a board.json absent from this clone; docs/plans/assets/nc-tower-tfs-2/ absent. Expected when shot by importer: docs/plans/assets/nc-tower-tfs-2/free-tab.png. STATUS stays PARTIAL until spec runs green there and screenshot is taken.
 STATUS: PARTIAL
+
+## Fix round 1 (2026-12-12)
+Screenshot saved: docs/plans/assets/nc-tower-tfs-2/free-tab.png (see nc-tower-tfs-2-fix-r1.progress.md). Full vitest 34 files / 416 tests passed.
+STATUS: DONE
