@@ -349,3 +349,8 @@ STATUS: PARTIAL
 - Test execution retried this attempt and still blocked: node /media/4TB/nc-tower/node_modules/vitest/vitest.mjs -> EACCES permission denied opening shared mount under cbox (same as attempts 3-68); no in-repo node_modules; npm install forbidden, no network. Importer must run npx vitest run src/__tests__/freeRouteTab.spec.js (and src/__tests__/workView.spec.js baseline) where modules are installed.
 - Harness screenshot still not taken in sandbox (harness hardcodes live checkout + /tmp paths, missing board.json). Expected when shot by importer: docs/plans/assets/nc-tower-tfs-2/free-tab.png. STATUS stays PARTIAL until spec runs green there.
 STATUS: PARTIAL
+## Resume check (attempt 70, muse-ember-1.1, 2026-12-12)
+- Carried-over code re-verified at HEAD 967b97f by grep: Work.vue:344 detailTabs registers {id:'queue'} + {id:'free',label:'Free'}; line 33 renders FreeRouteTab for view=detail&tab=free; line 34 renders 'Not on this page yet' for tab=ship|pipeline (neither registered). FreeRouteTab.vue:6 mounts FreeRouteLadder :ladder inside [data-ladder]. Spec syntax OK (node --check as .mjs). No code change needed; tree clean before this note.
+- Test execution retried this attempt and still blocked: no in-repo node_modules; timeout 30 npx vitest produced no output (no network in cbox); npm install forbidden. Importer must run npx vitest run src/__tests__/freeRouteTab.spec.js (and workView.spec.js baseline) where modules are installed.
+- Harness screenshot still not taken in sandbox (harness hardcodes live checkout + /tmp paths, missing board.json). Expected: docs/plans/assets/nc-tower-tfs-2/free-tab.png. STATUS stays PARTIAL until spec runs green there.
+STATUS: PARTIAL
