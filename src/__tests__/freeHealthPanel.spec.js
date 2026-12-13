@@ -146,7 +146,12 @@ describe('Work view Free tab health (TFS-3)', () => {
 		})
 		// Not on the default (non-detail) view.
 		expect(vm.$el.querySelector('#work-free-health')).toBeNull()
-		vm.$el.querySelector('[data-free-strip]').click()
+		// Switch to the Detail view, then the Free tab. No free-route strip
+		// here: the fixture board carries no freetier summary, so the strip
+		// renders nothing and the shell's own switch and tabs drive the view.
+		vm.$el.querySelector('.nc-tower-work-switch__btn[data-view="detail"]').click()
+		await Vue.nextTick()
+		vm.$el.querySelector('.nc-tower-work-tabs__btn[data-tab="free"]').click()
 		await Vue.nextTick()
 		const body = vm.$el.querySelector('.nc-tower-freeroute[data-tab="free"]')
 		expect(body).not.toBeNull()
