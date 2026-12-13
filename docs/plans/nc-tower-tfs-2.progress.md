@@ -157,3 +157,8 @@ STATUS: PARTIAL
 - Test execution retried and still blocked: timeout 30 npx vitest run produced no output (no network in cbox); no in-repo node_modules (ls: No such file or directory); npm install forbidden. Importer must run npx vitest run src/__tests__/freeRouteTab.spec.js (and src/__tests__/workView.spec.js baseline) where modules are installed.
 - Harness screenshot still not taken in sandbox (harness hardcodes live checkout + /tmp paths, missing board.json). Expected: docs/plans/assets/nc-tower-tfs-2/free-tab.png. STATUS stays PARTIAL until spec runs green there.
 STATUS: PARTIAL
+
+## Resume check (attempt 31, muse-ember-1.1, 2026-12-12)
+- Carried-over code re-verified at HEAD 062cddf: Work.vue detailTabs registers free/Free, renders FreeRouteTab for view=detail&tab=free, Not on this page yet for tab=ship|pipeline (neither registered); FreeRouteTab mounts FreeRouteLadder in [data-ladder]. Spec syntax OK (node --check as .mjs, rc=0). No code change needed.
+- Test execution still blocked in sandbox: no in-repo node_modules, shared mount EACCES / npx no network (attempts 3-30 same). Importer must run npx vitest run src/__tests__/freeRouteTab.spec.js (and workView.spec.js baseline) where modules are installed, and take harness screenshot to docs/plans/assets/nc-tower-tfs-2/free-tab.png.
+STATUS: PARTIAL
