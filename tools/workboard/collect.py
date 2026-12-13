@@ -2759,6 +2759,18 @@ def _attach_tu_hooks(board, config, paths, cache, now, slots, claw_jobs, items):
         board["reason_groups"] = groups
 
 
+def _attach_free_health(board, config, cache):
+    """Add board['free_health'] from quota-health.json. Absent or non-object leaves the key off."""
+    def build():
+        import tools.workboard.free_health as free_health
+        path = config.home / "claw" / "freetier" / "reports" / "quota-health.json"
+        data = _load_ft_json(path, cache)
+        return free_health.build_free_health(data) if data is not None else None
+    block = _omit_on_error("free_health", build)
+    if isinstance(block, dict):
+        board["free_health"] = block
+
+
 def collect_board(config=None, now=None):
     config = config or Config.from_env()
     now = float(now if now is not None else datetime.now(timezone.utc).timestamp())
@@ -2879,6 +2891,7 @@ def collect_board(config=None, now=None):
     # Same constraint as accounts: sanitize_workboard drops unknown keys, so
     # these blocks are attached after it. The sidecar allowlist keeps them on GET.
     _attach_tu_hooks(cleaned, config, ft_paths, cache, now, slots, claw_jobs, items)
+    _attach_free_health(cleaned, config, cache)
     return cleaned
 
 
