@@ -21,6 +21,8 @@ use Psr\Log\LoggerInterface;
 class TowerController extends Controller {
 	// Covers systemd submission. The job runs independently of this request.
 	private const OPS_JOB_LAUNCH_TIMEOUT = 40;
+	// Sidecar recreate budget without pull: Compose path worst case 378s (compose up 240s + settle 3s + rollback 135s) + 30s margin
+	private const CONTAINER_RECREATE_TIMEOUT = 410;
 
 	public function __construct(
 		string $appName,
@@ -934,7 +936,7 @@ class TowerController extends Controller {
 				$payload[$key] = $body[$key];
 			}
 		}
-		return $this->requestJson('POST', '/containers/' . rawurlencode($name) . '/recreate', $payload, 180);
+		return $this->requestJson('POST', '/containers/' . rawurlencode($name) . '/recreate', $payload, self::CONTAINER_RECREATE_TIMEOUT);
 	}
 
 	/** CSRF required */
