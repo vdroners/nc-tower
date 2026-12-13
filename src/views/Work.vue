@@ -30,7 +30,10 @@
 
 				<WorkNextUp v-if="view !== 'detail' || (tab !== 'queue' && tab !== 'free')" :model="nextModel" @open-queue="openTab('queue')" />
 				<WorkQueueTab v-if="view === 'detail' && tab === 'queue'" :model="queueModel" />
-				<FreeRouteTab v-else-if="view === 'detail' && tab === 'free'" :board="sourceBoard" />
+				<template v-else-if="view === 'detail' && tab === 'free'">
+					<FreeHealthPanel :board="sourceBoard" />
+					<FreeRouteTab :board="sourceBoard" />
+				</template>
 				<p v-else-if="view === 'detail' && (tab === 'ship' || tab === 'pipeline')" class="nc-tower-work-detail-placeholder">Not on this page yet</p>
 
 				<StatusBanner v-if="header.stale"
@@ -188,6 +191,7 @@ import NcTowerIcon from '../components/NcTowerIcon.vue'
 import Section from '../components/Section.vue'
 import SeverityDot from '../components/SeverityDot.vue'
 import StatusBanner from '../components/StatusBanner.vue'
+import FreeHealthPanel from '../components/work/FreeHealthPanel.vue'
 import FreeLanesPanel from '../components/work/FreeLanesPanel.vue'
 import HeldMergeBatches from '../components/work/HeldMergeBatches.vue'
 import WorkControlDialog from '../components/WorkControlDialog.vue'
@@ -282,6 +286,7 @@ function writeFilters(value) {
 export default {
 	name: 'Work',
 	components: {
+		FreeHealthPanel,
 		FreeLanesPanel,
 		HeldMergeBatches,
 		NcLoadingIcon,
