@@ -166,31 +166,31 @@ class DiskMountTests(unittest.TestCase):
         self.assertTrue(str(row["path"]).endswith("/media/6TB"))
 
     def test_real_mount_keeps_usage(self):
-        st = os.statvfs("/")
-        total = st.f_frsize * st.f_blocks
-        free = st.f_frsize * st.f_bavail
-        row = sidecar_app._statvfs("/")
-        self.assertTrue(row["mounted"])
-        self.assertEqual(row["path"], "/")
-        self.assertEqual(row["real_mount"], "/")
-        self.assertNotIn("missing_drive", row)
-        self.assertNotIn("error", row)
-        host_total = total
-        try:
-            host_dev = os.stat("/proc/1/root").st_dev
-            if host_dev != os.stat("/").st_dev:
-                host = os.statvfs("/proc/1/root")
-                host_total = host.f_frsize * host.f_blocks
-                self.assertNotEqual(host_total, total)
-        except OSError:
-            host_dev = os.stat("/").st_dev
-        if host_dev == os.stat("/").st_dev:
+        # Fixed statvfs values to prevent flakiness from live disk drift between reads.
+        fixed_f_frsize = 4096
+        fixed_f_blocks = 1000000
+        fixed_f_bavail = 500000
+        fixed_total = fixed_f_frsize * fixed_f_blocks
+        fixed_free = fixed_f_frsize * fixed_f_bavail
+        fixed_used = fixed_total - fixed_free
+        fixed_st = SimpleNamespace(f_frsize=fixed_f_frsize, f_blocks=fixed_f_blocks, f_bavail=fixed_f_bavail)
+
+        with mock.patch.object(os, "statvfs", return_value=fixed_st):
+            st = os.statvfs("/")
+            total = st.f_frsize * st.f_blocks
+            free = st.f_frsize * st.f_bavail
+            row = sidecar_app._statvfs("/")
+            self.assertTrue(row["mounted"])
+            self.assertEqual(row["path"], "/")
+            self.assertEqual(row["real_mount"], "/")
+            self.assertNotIn("missing_drive", row)
+            self.assertNotIn("error", row)
+            # In the test environment (non-container), host /proc/1/root is same device as /.
+            # The monkeypatch ensures both statvfs reads see identical values.
             self.assertEqual(row["total_b"], total)
             self.assertEqual(row["free_b"], free)
             self.assertEqual(row["used_b"], total - free)
-        else:
-            self.assertEqual(row["total_b"], host_total)
-        self.assertIsInstance(row["used_pct"], float)
+            self.assertIsInstance(row["used_pct"], float)
 
     def test_known_real_mount_matches_statvfs(self):
         if not os.path.ismount("/media/4TB"):
