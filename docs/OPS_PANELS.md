@@ -69,6 +69,68 @@ Webmin and Portainer stay as optional second opinions under Tools ›
 - **Cleanup** runs `/ops/bin/webmin/docker-cleanup.sh prune` as a detached job
   (dangling images, stopped >7d, unused networks — never volumes).
 
+## Container recreate (sidecar)
+
+Recreate is done by the sidecar (`container_recreate` in `sidecar/app.py`).
+There are two methods. **Compose** is used when the container has Compose
+labels (`com.docker.compose.*`) and no override is requested: the sidecar
+reads the project, every config file, and the service from the labels and
+runs `compose up -d --force-recreate --no-deps <service>` for those files
+only. If that label metadata is incomplete, invalid, or points at a file
+that is not allowed, the recreate is refused before anything is touched.
+**Reconstructed `docker run`** is used when overrides are given (env,
+memory, CPU, restart policy) or there are no Compose labels: the sidecar
+rebuilds a `docker run -d --name <name> ...` command from the container's
+inspect data (restart policy, mounts, ports, devices, env, user, workdir,
+entrypoint/cmd), applies any overrides, and runs that.
+
+On the reconstructed path the previous container is stopped and renamed
+aside to `<name>-nctower-prev-<previous-id12>` and kept stopped there until
+the replacement is proven running; only then is the previous one removed.
+If that final removal fails, the recreate still succeeds but the response
+warns that the previous container is kept stopped under the backup name
+and must be removed by hand. The Compose path does not rename the previous
+container aside: Compose recreates it in place, so if Compose has already
+removed the previous container there is nothing to restore.
+
+After a replacement is created, the sidecar waits 3 seconds
+(`RECREATE_SETTLE_SECONDS`) and then inspects the name once. The check
+passes only if a container with a different id is running under that name
+(not restarting). It does not wait for Docker health checks.
+
+Failure reasons in the response: `replacement_missing` (no container under
+the name after the settle wait), `replacement_not_created` (the container
+under the name is still the previous one), and `replacement_not_running`
+(a new container is there but is not running, or is restarting). If the
+`compose up` or `docker run` itself fails, the reason is
+`compose_up_failed` or `replacement_run_failed` instead. In those cases the
+sidecar tries to bring the previous container back under its name and
+reports `error` as `replacement_failed` when that worked, or
+`replacement_failed_previous_down` when it did not. `previous_running`
+means exactly that: the previous container is running again under its
+name. If the previous container no longer exists (for example Compose
+already removed it), the failed replacement is left in place for the
+operator rather than deleted.
+
+Known limits:
+
+- A container started with `--rm` is deleted by `docker stop`, so renaming
+  it aside fails (`backup_rename_failed`); the sidecar then tries to
+  restart the previous container by id and reports what happened in
+  `previous_running`.
+- A Compose timeout can leave an orphan container named `<id12>_<name>`;
+  the sidecar does not sweep orphans (the Compose call has no
+  `--remove-orphans`).
+- The PHP proxy (`containerRecreate`) waits 180 s, but the sidecar allows
+  longer for its steps (Compose up to 240 s, an image pull up to 600 s),
+  so a slow recreate can outlive the PHP request even though the sidecar
+  finishes (or rolls back) afterwards.
+- Name lookups during a recreate are container-typed and exact:
+  `docker inspect --type container <name>` must return a row whose name is
+  exactly the requested name, otherwise it is treated as nothing under
+  that name (`name_mismatch`). A same-named image, network, or volume, or
+  a container matched only by an id prefix, never counts as the container.
+
 ## Cron
 
 - Root crontab is editable (full-text replace) after a typed confirmation.
