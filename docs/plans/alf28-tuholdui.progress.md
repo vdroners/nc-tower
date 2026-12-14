@@ -23,3 +23,5 @@ Test Files 4 passed (4); Tests 115 passed (115). happy-dom prints AbortError noi
 teardown; exit is clean. node_modules was symlinked from a sibling worktree (git-ignored).
 
 Commit sha: see `git log -1` on feat/tuholdui-png-rescue (recorded below).
+
+PNG commit sha: dcc6713
