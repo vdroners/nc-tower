@@ -37,6 +37,7 @@ import locks
 import nowdoing
 import percent
 import pipeline
+import dispatch_history
 import dispatch_snapshot
 import progress
 import provider_health
@@ -1939,12 +1940,16 @@ def _pipeline_json(path, cache):
 
 
 def _attach_dispatch(board, config):
-    """board.dispatch (TFS-13): read-only pipeline snapshot; absent when queue.json is unreadable."""
+    """board.dispatch (TFS-13/14): read-only pipeline snapshot plus needs/landed/alerts lists; absent when queue.json is unreadable."""
     try:
         block = dispatch_snapshot.build_dispatch(config.jobs_dir)
     except Exception:
         block = None
     if block is not None:
+        try:  # TFS-14: needs_sarge / landed / alerts; a failed read is "no reading", never zeros
+            block.update(dispatch_history.build_history(config.jobs_dir))
+        except Exception:
+            block.update({k: {"read": False, "items": None} for k in ("needs_sarge", "landed", "alerts")})
         board["dispatch"] = block
     else:
         board.pop("dispatch", None)
@@ -2782,6 +2787,38 @@ def _attach_free_health(board, config, cache):
     block = _omit_on_error("free_health", build)
     if isinstance(block, dict):
         board["free_health"] = block
+        _attach_free_reports(block, config, cache)
+
+
+def _report_names(reports):
+    """File names in the free-tier reports dir. Missing or blocked dir is an empty list."""
+    if not _freetier_allowed(reports) or not reports.is_dir():
+        return []
+    try:
+        return [p.name for p in reports.iterdir()]
+    except OSError:
+        return []
+
+
+def _attach_free_reports(block, config, cache):
+    """TFS-4: builder_order, bench and catalog inside free_health. Read only.
+
+    A missing bench or catalog file is None (UI: "no reading"), never a zeroed report.
+    """
+    def build():
+        import tools.workboard.free_reports as free_reports
+        ft = config.home / "claw" / "freetier"
+        reports = ft / "reports"
+        names = _report_names(reports)
+        out = {"builder_order": free_reports.build_builder_order(_load_ft_json(ft / "lanes.json", cache))}
+        for key, pattern, builder in (("bench", free_reports.BENCH_NAME, free_reports.build_bench),
+                                      ("catalog", free_reports.CATALOG_NAME, free_reports.build_catalog)):
+            name = free_reports.newest_report(names, pattern)
+            out[key] = builder(_load_ft_json(reports / name, cache), name) if name else None
+        return out
+    extra = _omit_on_error("free_reports", build)
+    if isinstance(extra, dict):
+        block.update(extra)
 
 
 def collect_board(config=None, now=None):
