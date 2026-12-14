@@ -1070,7 +1070,41 @@ def _sanitize_free_health(raw: dict[str, Any]) -> dict[str, Any]:
                 row["hold"] = _fh_pick(x["hold"], ("kind", "until", "reason"), (), ()) if isinstance(x["hold"], dict) else None
             lanes.append(row)
         out["lanes"] = lanes
+    _sanitize_free_reports(raw, out)
     return out
+
+
+def _fh_str_list(raw: Any, cap: int) -> list[str]:
+    return [_sanitize_str(x, "free_health")[:140] for x in raw[:cap] if isinstance(x, str)]
+
+
+def _sanitize_free_reports(raw: dict[str, Any], out: dict[str, Any]) -> None:
+    """TFS-4 allowlist: builder_order, bench, catalog. bench/catalog None stays None (no reading)."""
+    if "builder_order" in raw:
+        bo = raw["builder_order"]
+        out["builder_order"] = _fh_str_list(bo, 200) if isinstance(bo, list) else None
+    if "bench" in raw:
+        b = raw["bench"]
+        if isinstance(b, dict):
+            bench = _fh_pick(b, ("file", "date", "stamp"), (), ())
+            if isinstance(b.get("lanes"), list):
+                bench["lanes"] = [_fh_pick(x, ("lane",), ("passes", "runs", "wall_s", "cap"), ())
+                                  for x in b["lanes"][:200] if isinstance(x, dict)]
+            if isinstance(b.get("retire_candidates"), list):
+                bench["retire_candidates"] = _fh_str_list(b["retire_candidates"], 200)
+            out["bench"] = bench
+        else:
+            out["bench"] = None
+    if "catalog" in raw:
+        c = raw["catalog"]
+        if isinstance(c, dict):
+            cat = _fh_pick(c, ("file", "date", "generated_at"), ("count",), ("truncated",))
+            if isinstance(c.get("candidates"), list):
+                cat["candidates"] = [_fh_pick(x, ("provider", "model"), (), ())
+                                     for x in c["candidates"][:30] if isinstance(x, dict)]
+            out["catalog"] = cat
+        else:
+            out["catalog"] = None
 
 
 def _sanitize_blocks(raw: dict[str, Any], specs: dict[str, Any], out: dict[str, Any]) -> None:

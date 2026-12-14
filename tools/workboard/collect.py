@@ -2782,6 +2782,38 @@ def _attach_free_health(board, config, cache):
     block = _omit_on_error("free_health", build)
     if isinstance(block, dict):
         board["free_health"] = block
+        _attach_free_reports(block, config, cache)
+
+
+def _report_names(reports):
+    """File names in the free-tier reports dir. Missing or blocked dir is an empty list."""
+    if not _freetier_allowed(reports) or not reports.is_dir():
+        return []
+    try:
+        return [p.name for p in reports.iterdir()]
+    except OSError:
+        return []
+
+
+def _attach_free_reports(block, config, cache):
+    """TFS-4: builder_order, bench and catalog inside free_health. Read only.
+
+    A missing bench or catalog file is None (UI: "no reading"), never a zeroed report.
+    """
+    def build():
+        import tools.workboard.free_reports as free_reports
+        ft = config.home / "claw" / "freetier"
+        reports = ft / "reports"
+        names = _report_names(reports)
+        out = {"builder_order": free_reports.build_builder_order(_load_ft_json(ft / "lanes.json", cache))}
+        for key, pattern, builder in (("bench", free_reports.BENCH_NAME, free_reports.build_bench),
+                                      ("catalog", free_reports.CATALOG_NAME, free_reports.build_catalog)):
+            name = free_reports.newest_report(names, pattern)
+            out[key] = builder(_load_ft_json(reports / name, cache), name) if name else None
+        return out
+    extra = _omit_on_error("free_reports", build)
+    if isinstance(extra, dict):
+        block.update(extra)
 
 
 def collect_board(config=None, now=None):
