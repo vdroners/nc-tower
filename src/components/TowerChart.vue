@@ -130,6 +130,9 @@ export default {
 			const primary = this.themeColour('--color-primary-element', '#0082c9')
 
 			const datasets = this.datasets.map((set, index) => {
+				// Defaults first, caller's set spread last: a colour the caller
+				// picked (e.g. --color-error for a critical series) must win
+				// over the theme primary, so the default only fills gaps.
 				const merged = {
 					borderColor: primary,
 					backgroundColor: primary,

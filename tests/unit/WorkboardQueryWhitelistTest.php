@@ -86,6 +86,90 @@ namespace {
 	check('source: no optional service param seam (trap 70)',
 		strpos($src, '?TowerController $') === false);
 
+	// TFS-15. The four dispatch checks. The unsliced GET forwards the sidecar
+	// document, so a query key named dispatch is not a view and is refused.
+	$tail = 'TAILMARKER-END-OF-NOTE';
+	$note = substr(str_repeat('gate is waiting ', 400), 0, 5000 - strlen($tail)) . $tail;
+	$out = TowerController::whitelistDispatch([
+		'prompt' => 'do not forward',
+		'read_at' => 1765000000,
+		'read' => true,
+		'slices' => [[
+			'id' => 'nc-tower-tfs-15',
+			'column' => 'review',
+			'step' => ['name' => 'review', 'round' => 2, 'label' => 'Review r2', 'prompt' => 'no'],
+			'round' => 2,
+			'waiting' => ['kind' => 'grant', 'text' => 'awaiting Sarge grant'],
+			'priority' => 'front',
+			'repo' => 'nc-tower',
+			'branch' => 'feat/nc-tower-tfs-15-free',
+			'chain' => 'tfs',
+			'land' => ['state' => 'awaiting_sarge_grant', 'allow_sensitive_land' => true, 'prompt' => 'no'],
+			'free_rescue' => ['id' => 'ftq-1', 'at' => '2026-12-14 09:00:00', 'why' => 'replan failed'],
+			'self_review' => false,
+			'queue_pos' => ['pos' => 2, 'of' => 9],
+			'prompt' => 'do not copy the row body',
+		]],
+		'landed' => ['read' => true, 'items' => [[
+			'slice' => 'older', 'outcome' => 'landed', 'note' => $note, 'prompt' => 'no',
+		]], 'count' => 1, 'truncated' => false],
+		'alerts' => ['read' => true, 'items' => [[
+			'slice' => 'other', 'text' => 'see sk-FAKEFAKEFAKE1234 now', 'prompt' => 'no',
+		]]],
+		'needs_sarge' => ['read' => false, 'items' => null],
+	]);
+	check('dispatch unknown key is dropped',
+		!array_key_exists('prompt', $out)
+		&& !array_key_exists('prompt', $out['slices'][0])
+		&& !array_key_exists('prompt', $out['slices'][0]['step'])
+		&& !array_key_exists('prompt', $out['slices'][0]['land'])
+		&& !array_key_exists('prompt', $out['landed']['items'][0])
+		&& !array_key_exists('prompt', $out['alerts']['items'][0]));
+	$kept = $out['landed']['items'][0]['note'];
+	check('dispatch 5000-character note is cut',
+		strlen($note) === 5000 && $kept === substr($note, 0, 120) && strpos($kept, $tail) === false);
+	$masked = $out['alerts']['items'][0]['text'];
+	check('dispatch key-shaped value is masked',
+		strpos($masked, '[MASKED]') !== false && strpos($masked, 'sk-FAKE') === false && str_starts_with($masked, 'see '));
+	$row = $out['slices'][0];
+	check('dispatch known slice fields survive',
+		$row['id'] === 'nc-tower-tfs-15'
+		&& $row['column'] === 'review'
+		&& $row['step']['name'] === 'review'
+		&& $row['step']['round'] === 2
+		&& $row['step']['label'] === 'Review r2'
+		&& !array_key_exists('prompt', $row['step'])
+		&& $row['round'] === 2
+		&& $row['waiting'] === ['kind' => 'grant', 'text' => 'awaiting Sarge grant']
+		&& $row['priority'] === 'front'
+		&& $row['repo'] === 'nc-tower'
+		&& $row['branch'] === 'feat/nc-tower-tfs-15-free'
+		&& $row['free_rescue'] === ['id' => 'ftq-1', 'at' => '2026-12-14 09:00:00', 'why' => 'replan failed']
+		&& $row['self_review'] === false
+		&& $row['queue_pos'] === ['pos' => 2, 'of' => 9]
+		&& $row['land']['state'] === 'awaiting_sarge_grant'
+		&& $row['land']['allow_sensitive_land'] === true
+		&& $out['read_at'] === 1765000000
+		&& $out['read'] === true
+		&& $out['needs_sarge'] === ['read' => false, 'items' => null]);
+	$items = [];
+	for ($i = 0; $i < 60; $i++) {
+		$items[] = ['slice' => sprintf('s%02d', $i), 'prompt' => 'no'];
+	}
+	$capped = TowerController::whitelistDispatch(['landed' => ['read' => true, 'items' => $items, 'truncated' => false, 'count' => 60]]);
+	check('dispatch landed list is capped at 50',
+		count($capped['landed']['items']) === 50 && $capped['landed']['truncated'] === true && $capped['landed']['count'] === 60);
+	check('dispatch null list stays null',
+		TowerController::whitelistDispatch(['slices' => null, 'landed' => null]) === ['slices' => null, 'landed' => null]);
+	check('dispatch query key is not a view',
+		TowerController::workboardQuery(['dispatch' => '1']) === null
+		&& TowerController::workboardQuery([]) === '');
+	check('PHP does not read the queue file',
+		strpos($src, 'queue.json') === false && strpos($src, 'claude-jobs') === false);
+	$routes = (string) file_get_contents(__DIR__ . '/../../appinfo/routes.php');
+	check('no new dispatch route; existing workboard GET remains',
+		strpos($routes, 'dispatch') === false && strpos($routes, "'url' => '/tower/workboard'") !== false);
+
 	echo "---\n$pass passed, $fail failed\n";
 	exit($fail === 0 ? 0 : 1);
 }

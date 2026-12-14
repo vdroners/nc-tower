@@ -462,6 +462,246 @@ class TowerController extends Controller {
 	}
 
 	/**
+	 * View allowlist for board.dispatch. Drops keys this list does not name,
+	 * cuts long text, and masks a value shaped like a key. Null stays null
+	 * ("no reading"). An empty list stays empty ("none").
+	 *
+	 * workboard() does not call this. The sidecar already allowlists the block
+	 * on the unsliced GET, and rewriting that DataResponse would re-encode the
+	 * body under an ETag the sidecar computed. This method does not read the
+	 * queue file and does not add a route.
+	 *
+	 * @return array<string,mixed>|null
+	 */
+	public static function whitelistDispatch(mixed $block): mixed {
+		if ($block === null || !is_array($block) || array_is_list($block)) {
+			return null;
+		}
+		$out = self::dispatchApply($block, ['o', self::dispatchTopSpec()]);
+		if ($out === self::dispatchDrop() || !is_array($out)) {
+			return null;
+		}
+		if (isset($block['slices']) && is_array($block['slices']) && count($block['slices']) > 300) {
+			$out['truncated'] = true;
+		}
+		return $out;
+	}
+
+	private static function dispatchDrop(): object {
+		static $drop;
+		return $drop ??= new \stdClass();
+	}
+
+	/** @return array<string,mixed> */
+	private static function dispatchTopSpec(): array {
+		return [
+			'schema' => 'i',
+			'read_at' => 'ni',
+			'queue_mtime' => 'ni',
+			'read' => 'nb',
+			'count' => 'nn',
+			'truncated' => 'b',
+			'inputs' => ['o', ['chains' => 'nb', 'tick_state' => 'nb', 'held' => 'nb']],
+			'slices' => ['l', self::dispatchSliceSpec(), 300],
+			'needs_sarge' => ['r', self::dispatchNeedSpec(), 100],
+			'landed' => ['r', self::dispatchLandedSpec(), 50],
+			'alerts' => ['r', self::dispatchAlertSpec(), 100],
+		];
+	}
+
+	/** @return array{0:string,1:array<string,mixed>} */
+	private static function dispatchSliceSpec(): array {
+		return ['o', [
+			'id' => 's:80',
+			'column' => 'e:queued,building,review,fix,merging,landed,held',
+			'step' => ['o', ['name' => 's:20', 'label' => 's:40', 'round' => 'ni']],
+			'round' => 'ni',
+			'waiting' => ['o', ['kind' => 's:40', 'text' => 's:140']],
+			'priority' => 's:40',
+			'repo' => 's:60',
+			'branch' => 's:80',
+			'chain' => 's:60',
+			'land' => ['o', [
+				'state' => 's:40',
+				'allow_sensitive_land' => 'nb',
+				'allow_sensitive_land_by' => 's:80',
+				'requires' => 's:120',
+				'push_policy' => 's:20',
+			]],
+			'free_rescue' => ['o', ['id' => 's:80', 'at' => 's:32', 'time' => 's:32', 'why' => 's:120']],
+			'self_review' => 'nb',
+			'queue_pos' => ['o', ['pos' => 'ni', 'of' => 'ni', 'lane' => 's:40', 'role' => 's:40']],
+		]];
+	}
+
+	/** @return array{0:string,1:array<string,string>} */
+	private static function dispatchNeedSpec(): array {
+		return ['o', [
+			'id' => 's:100', 'kind' => 's:40', 'slice' => 's:80', 'branch' => 's:80',
+			'repo' => 's:60', 'since' => 's:32', 'detail' => 's:160',
+		]];
+	}
+
+	/** @return array{0:string,1:array<string,string>} */
+	private static function dispatchLandedSpec(): array {
+		return ['o', [
+			'slice' => 's:80', 'outcome' => 's:40', 'branch' => 's:80', 'repo' => 's:60',
+			'commit' => 's:40', 'ts' => 's:32', 'note' => 's:120',
+		]];
+	}
+
+	/** @return array{0:string,1:array<string,string>} */
+	private static function dispatchAlertSpec(): array {
+		return ['o', [
+			'id' => 's:100', 'kind' => 's:40', 'severity' => 's:40',
+			'slice' => 's:80', 'ts' => 's:32', 'text' => 's:160',
+		]];
+	}
+
+	private static function maskDispatchSecret(string $value): string {
+		$masked = preg_replace(
+			[
+				'/(?<![A-Za-z0-9_-])sk-[A-Za-z0-9_-]{4,}/',
+				'/(?<![A-Za-z0-9_-])xai-[A-Za-z0-9_-]{4,}/',
+				'/(?<![A-Za-z0-9_-])gh[po]_[A-Za-z0-9_]{8,}/',
+				'/(?<![A-Za-z0-9_-])AIza[A-Za-z0-9_-]{20,}/',
+				'/(?<![A-Za-z0-9_-])nvapi-[A-Za-z0-9_-]{8,}/',
+				'/(?i)bearer\s+\S+/',
+			],
+			'[MASKED]',
+			$value
+		);
+		return is_string($masked) ? $masked : $value;
+	}
+
+	private static function dispatchCut(string $value, int $cap): string {
+		if (function_exists('mb_substr')) {
+			return mb_substr($value, 0, $cap, 'UTF-8');
+		}
+		return substr($value, 0, $cap);
+	}
+
+	private static function dispatchApply(mixed $value, mixed $spec): mixed {
+		if ($spec === 'i') {
+			return is_int($value) ? $value : self::dispatchDrop();
+		}
+		if ($spec === 'ni') {
+			return $value === null || is_int($value) ? $value : self::dispatchDrop();
+		}
+		if ($spec === 'nn') {
+			return is_int($value) && $value >= 0 ? $value : self::dispatchDrop();
+		}
+		if ($spec === 'b') {
+			return is_bool($value) ? $value : self::dispatchDrop();
+		}
+		if ($spec === 'nb') {
+			return $value === null || is_bool($value) ? $value : self::dispatchDrop();
+		}
+		if (is_string($spec) && str_starts_with($spec, 's:')) {
+			if ($value === null) {
+				return null;
+			}
+			if (!is_string($value)) {
+				return self::dispatchDrop();
+			}
+			return self::dispatchCut(self::maskDispatchSecret($value), (int) substr($spec, 2));
+		}
+		if (is_string($spec) && str_starts_with($spec, 'e:')) {
+			$allowed = explode(',', substr($spec, 2));
+			return is_string($value) && in_array($value, $allowed, true) ? $value : self::dispatchDrop();
+		}
+		if (is_array($spec) && ($spec[0] ?? null) === 'o') {
+			if ($value === null) {
+				return null;
+			}
+			if (!is_array($value) || array_is_list($value)) {
+				return self::dispatchDrop();
+			}
+			$out = [];
+			foreach ($spec[1] as $key => $sub) {
+				if (!array_key_exists($key, $value)) {
+					continue;
+				}
+				$cleaned = self::dispatchApply($value[$key], $sub);
+				if ($cleaned === self::dispatchDrop()) {
+					continue;
+				}
+				if ($cleaned === [] && is_array($sub) && ($sub[0] ?? null) === 'o') {
+					continue;
+				}
+				$out[$key] = $cleaned;
+			}
+			return $out;
+		}
+		if (is_array($spec) && ($spec[0] ?? null) === 'l') {
+			if ($value === null) {
+				return null;
+			}
+			if (!is_array($value) || !array_is_list($value)) {
+				return self::dispatchDrop();
+			}
+			$cap = (int) $spec[2];
+			$out = [];
+			$seen = 0;
+			foreach ($value as $row) {
+				if ($seen >= $cap) {
+					break;
+				}
+				$seen++;
+				$cleaned = self::dispatchApply($row, $spec[1]);
+				if ($cleaned === self::dispatchDrop() || $cleaned === [] || $cleaned === null) {
+					continue;
+				}
+				$out[] = $cleaned;
+			}
+			return $out;
+		}
+		if (is_array($spec) && ($spec[0] ?? null) === 'r') {
+			if ($value === null) {
+				return null;
+			}
+			if (!is_array($value) || array_is_list($value)) {
+				return self::dispatchDrop();
+			}
+			$cap = (int) $spec[2];
+			$out = [];
+			if (array_key_exists('read', $value)) {
+				$read = self::dispatchApply($value['read'], 'nb');
+				if ($read !== self::dispatchDrop()) {
+					$out['read'] = $read;
+				}
+			}
+			if (array_key_exists('items', $value)) {
+				if ($value['items'] === null) {
+					$out['items'] = null;
+				} else {
+					$items = self::dispatchApply($value['items'], ['l', $spec[1], $cap]);
+					if ($items !== self::dispatchDrop()) {
+						$out['items'] = $items;
+						if (is_array($value['items']) && count($value['items']) > $cap) {
+							$out['truncated'] = true;
+						}
+					}
+				}
+			}
+			if (!array_key_exists('truncated', $out) && array_key_exists('truncated', $value)) {
+				$flag = self::dispatchApply($value['truncated'], 'b');
+				if ($flag !== self::dispatchDrop()) {
+					$out['truncated'] = $flag;
+				}
+			}
+			if (array_key_exists('count', $value)) {
+				$count = self::dispatchApply($value['count'], 'nn');
+				if ($count !== self::dispatchDrop()) {
+					$out['count'] = $count;
+				}
+			}
+			return $out;
+		}
+		return self::dispatchDrop();
+	}
+
+	/**
 	 * Peer admin gate. requireGroupAccess() plus groupManager->isAdmin($userId)
 	 * returns 403. The session user is the only identity; the body is not.
 	 */

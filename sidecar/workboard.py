@@ -1180,6 +1180,220 @@ def _sanitize_triage(obj: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+# TFS-15. board.dispatch field allowlist. Caps follow the collector (TFS-13/14).
+# A null list stays null ("no reading"). An empty list stays empty ("none").
+# This copies fields. It does not grant, land, or read the queue file.
+_DISPATCH_COLUMNS = frozenset({"queued", "building", "review", "fix", "merging", "landed", "held"})
+_DISPATCH_SLICE_CAP = 300
+_DISPATCH_LANDED_CAP = 50
+_DISPATCH_LIST_CAP = 100
+
+
+def _d_put_str(out: dict[str, Any], src: dict[str, Any], key: str, cap: int) -> None:
+    """Keep a string the allowlist names. None stays None. Mask, then cut."""
+    if key not in src:
+        return
+    v = _sanitize_nullable_str(src[key], key)
+    if v is _DROP:
+        return
+    out[key] = None if v is None else v[:cap]
+
+
+def _d_put_int(out: dict[str, Any], src: dict[str, Any], key: str) -> None:
+    if key not in src:
+        return
+    v = src[key]
+    if v is None or _is_int(v):
+        out[key] = v
+
+
+def _d_put_bool(out: dict[str, Any], src: dict[str, Any], key: str) -> None:
+    if key not in src:
+        return
+    v = _sanitize_nullable_bool(src[key])
+    if v is not _DROP:
+        out[key] = v
+
+
+def _d_obj(src: Any, fill) -> Any:
+    """None stays None. Any other non-object is dropped. An empty object is dropped."""
+    if src is None:
+        return None
+    if not isinstance(src, dict):
+        return _DROP
+    out: dict[str, Any] = {}
+    fill(out, src)
+    return out if out else _DROP
+
+
+def _d_fill_inputs(out: dict[str, Any], src: dict[str, Any]) -> None:
+    _d_put_bool(out, src, "chains")
+    _d_put_bool(out, src, "tick_state")
+    _d_put_bool(out, src, "held")
+
+
+def _d_fill_step(out: dict[str, Any], src: dict[str, Any]) -> None:
+    _d_put_str(out, src, "name", 20)
+    _d_put_str(out, src, "label", 40)
+    _d_put_int(out, src, "round")
+
+
+def _d_fill_waiting(out: dict[str, Any], src: dict[str, Any]) -> None:
+    _d_put_str(out, src, "kind", 40)
+    _d_put_str(out, src, "text", 140)
+
+
+def _d_fill_land(out: dict[str, Any], src: dict[str, Any]) -> None:
+    _d_put_str(out, src, "state", 40)
+    _d_put_bool(out, src, "allow_sensitive_land")
+    _d_put_str(out, src, "allow_sensitive_land_by", 80)
+    _d_put_str(out, src, "requires", 120)
+    _d_put_str(out, src, "push_policy", 20)
+
+
+def _d_fill_rescue(out: dict[str, Any], src: dict[str, Any]) -> None:
+    # Collector writes the rescue time as "at". "time" is accepted too.
+    _d_put_str(out, src, "id", 80)
+    _d_put_str(out, src, "at", 32)
+    _d_put_str(out, src, "time", 32)
+    _d_put_str(out, src, "why", 120)
+
+
+def _d_fill_pos(out: dict[str, Any], src: dict[str, Any]) -> None:
+    _d_put_int(out, src, "pos")
+    _d_put_int(out, src, "of")
+    _d_put_str(out, src, "lane", 40)
+    _d_put_str(out, src, "role", 40)
+
+
+def _d_fill_need(out: dict[str, Any], src: dict[str, Any]) -> None:
+    _d_put_str(out, src, "id", 100)
+    _d_put_str(out, src, "kind", 40)
+    _d_put_str(out, src, "slice", 80)
+    _d_put_str(out, src, "branch", 80)
+    _d_put_str(out, src, "repo", 60)
+    _d_put_str(out, src, "since", 32)
+    _d_put_str(out, src, "detail", 160)
+
+
+def _d_fill_landed_item(out: dict[str, Any], src: dict[str, Any]) -> None:
+    _d_put_str(out, src, "slice", 80)
+    _d_put_str(out, src, "outcome", 40)
+    _d_put_str(out, src, "branch", 80)
+    _d_put_str(out, src, "repo", 60)
+    _d_put_str(out, src, "commit", 40)
+    _d_put_str(out, src, "ts", 32)
+    _d_put_str(out, src, "note", 120)
+
+
+def _d_fill_alert(out: dict[str, Any], src: dict[str, Any]) -> None:
+    _d_put_str(out, src, "id", 100)
+    _d_put_str(out, src, "kind", 40)
+    _d_put_str(out, src, "severity", 40)
+    _d_put_str(out, src, "slice", 80)
+    _d_put_str(out, src, "ts", 32)
+    _d_put_str(out, src, "text", 160)
+
+
+def _d_put_obj(out: dict[str, Any], src: dict[str, Any], key: str, fill) -> None:
+    if key not in src:
+        return
+    cleaned = _d_obj(src[key], fill)
+    if cleaned is not _DROP:
+        out[key] = cleaned
+
+
+def _sanitize_dispatch_slice(row: dict[str, Any]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    _d_put_str(out, row, "id", 80)
+    column = row.get("column")
+    if isinstance(column, str) and column in _DISPATCH_COLUMNS:
+        out["column"] = column
+    _d_put_obj(out, row, "step", _d_fill_step)
+    _d_put_int(out, row, "round")
+    _d_put_obj(out, row, "waiting", _d_fill_waiting)
+    _d_put_str(out, row, "priority", 40)
+    _d_put_str(out, row, "repo", 60)
+    _d_put_str(out, row, "branch", 80)
+    _d_put_str(out, row, "chain", 60)
+    _d_put_obj(out, row, "land", _d_fill_land)
+    _d_put_obj(out, row, "free_rescue", _d_fill_rescue)
+    _d_put_bool(out, row, "self_review")
+    _d_put_obj(out, row, "queue_pos", _d_fill_pos)
+    return out
+
+
+def _dispatch_items(items: list[Any], fill, cap: int) -> list[dict[str, Any]]:
+    kept: list[dict[str, Any]] = []
+    for row in items[:cap]:
+        if not isinstance(row, dict):
+            continue
+        cleaned: dict[str, Any] = {}
+        fill(cleaned, row)
+        if cleaned:
+            kept.append(cleaned)
+    return kept
+
+
+def _dispatch_reading(value: Any, fill, cap: int) -> Any:
+    """needs_sarge / landed / alerts. items null stays null. Over-cap marks truncated."""
+    if value is None:
+        return None
+    if not isinstance(value, dict):
+        return _DROP
+    out: dict[str, Any] = {}
+    _d_put_bool(out, value, "read")
+    if "items" in value:
+        items = value["items"]
+        if items is None:
+            out["items"] = None
+        elif isinstance(items, list):
+            out["items"] = _dispatch_items(items, fill, cap)
+            if len(items) > cap:
+                out["truncated"] = True
+    if "truncated" not in out:
+        _d_put_bool(out, value, "truncated")
+    if "count" in value and _is_int(value["count"]) and value["count"] >= 0:
+        out["count"] = value["count"]
+    return out
+
+
+def _sanitize_dispatch(raw: Any) -> Any:
+    """Allowlist for board.dispatch. Unknown keys are dropped, never forwarded."""
+    if not isinstance(raw, dict):
+        return _DROP
+    out: dict[str, Any] = {}
+    if "schema" in raw and _is_int(raw["schema"]):
+        out["schema"] = raw["schema"]
+    _d_put_int(out, raw, "read_at")
+    _d_put_int(out, raw, "queue_mtime")
+    _d_put_bool(out, raw, "read")
+    if "count" in raw and _is_int(raw["count"]) and raw["count"] >= 0:
+        out["count"] = raw["count"]
+    _d_put_bool(out, raw, "truncated")
+    _d_put_obj(out, raw, "inputs", _d_fill_inputs)
+    if "slices" in raw:
+        slices = raw["slices"]
+        if slices is None:
+            out["slices"] = None
+        elif isinstance(slices, list):
+            out["slices"] = [row for row in
+                             (_sanitize_dispatch_slice(item) for item in slices[:_DISPATCH_SLICE_CAP]
+                              if isinstance(item, dict)) if row]
+            if len(slices) > _DISPATCH_SLICE_CAP:
+                out["truncated"] = True
+    for name, fill, cap in (
+        ("needs_sarge", _d_fill_need, _DISPATCH_LIST_CAP),
+        ("landed", _d_fill_landed_item, _DISPATCH_LANDED_CAP),
+        ("alerts", _d_fill_alert, _DISPATCH_LIST_CAP),
+    ):
+        if name in raw:
+            cleaned = _dispatch_reading(raw[name], fill, cap)
+            if cleaned is not _DROP:
+                out[name] = cleaned
+    return out
+
+
 def sanitize_workboard(raw: dict[str, Any]) -> dict[str, Any]:
     cleaned: dict[str, Any] = {}
 
@@ -1246,6 +1460,12 @@ def sanitize_workboard(raw: dict[str, Any]) -> dict[str, Any]:
         cleaned["pipeline"] = _sanitize_pipeline(raw["pipeline"])
     if isinstance(raw.get("triage"), dict):
         cleaned["triage"] = _sanitize_triage(raw["triage"])
+
+    # TFS-15: board.dispatch reaches the existing GET only through this allowlist.
+    if "dispatch" in raw:
+        block = _sanitize_dispatch(raw["dispatch"])
+        if block is not _DROP:
+            cleaned["dispatch"] = block
 
     return cleaned
 

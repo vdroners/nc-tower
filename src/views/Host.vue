@@ -278,8 +278,8 @@ export default {
 			],
 			packageColumns: [
 				{ key: 'name', label: 'Package' },
-				{ key: 'old_version', label: 'Installed' },
-				{ key: 'new_version', label: 'Available' },
+				{ key: 'old_version', label: 'Installed', sortType: 'version' },
+				{ key: 'new_version', label: 'Available', sortType: 'version' },
 				{ key: 'suite', label: 'Suite' },
 			],
 			procColumns: [

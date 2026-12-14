@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.19.2] - 2026-12-14
+
+### Fixed
+
+- Tower polling runs one request per task at a time, so a stale response cannot overwrite newer state (alf51-p2-poll).
+- Charts keep caller-set dataset colours over the theme default (alf51-p2-chart).
+- A keyboard Stop hold is cancelled on window blur and control switch (alf51-p2-stop).
+- Table sort: total version order for apt strings, numeric decimals, typed Host package columns (alf51-p2-sort).
+- Work board free-lane and dispatch-history detail (nc-tower-tfs-4, tfs-14, tfs-15) and the holds UI screenshot fix (tuholdui-png). Sidecar and collector changes take effect only when the Tower sidecar is recreated.
+
 ## [1.19.1] - 2026-12-02
 
 ### Fixed
