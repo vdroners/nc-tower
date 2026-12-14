@@ -1956,3 +1956,229 @@ class TestWorkboardFixR3(unittest.TestCase):
         reported = {**maps, "total": 0}
         data = sanitize_workboard({"pipeline": {"counts": reported}})
         self.assertEqual(data["pipeline"]["counts"], reported)
+
+
+def _dispatch_keys(value):
+    """Every dict key in a sanitized dispatch block."""
+    found = set()
+    if isinstance(value, dict):
+        for key, item in value.items():
+            found.add(key)
+            found.update(_dispatch_keys(item))
+    elif isinstance(value, list):
+        for item in value:
+            found.update(_dispatch_keys(item))
+    return found
+
+
+_DISPATCH_ALLOWED_KEYS = {
+    "schema", "read_at", "queue_mtime", "read", "count", "truncated", "inputs",
+    "chains", "tick_state", "held", "slices", "needs_sarge", "landed", "alerts",
+    "items", "id", "column", "step", "round", "name", "label", "waiting", "kind",
+    "text", "priority", "repo", "branch", "chain", "land", "state",
+    "allow_sensitive_land", "allow_sensitive_land_by", "requires", "push_policy",
+    "free_rescue", "at", "time", "why", "self_review", "queue_pos", "pos", "of",
+    "lane", "role", "slice", "since", "detail", "outcome", "commit", "ts", "note",
+    "severity",
+}
+
+
+class TestDispatchAllowlist(unittest.TestCase):
+    """TFS-15: board.dispatch is an allowlist. The existing GET serves sanitize_workboard."""
+
+    def _note(self):
+        tail = "TAILMARKER-END-OF-NOTE"
+        note = (("gate is waiting " * 400)[:5000 - len(tail)]) + tail
+        self.assertEqual(len(note), 5000)
+        self.assertTrue(note.endswith(tail))
+        return note
+
+    def _raw(self):
+        note = self._note()
+        return {
+            "schema": 1,
+            "generated_at": "2026-12-14T17:00:00Z",
+            "prompt": "do not forward",
+            "dispatch": {
+                "schema": 1,
+                "read_at": 1765000000,
+                "queue_mtime": 1764990000,
+                "read": True,
+                "count": 1,
+                "truncated": False,
+                "inputs": {"chains": True, "tick_state": True, "held": False, "prompt": "no"},
+                "jobs": [{"name": "hidden"}],
+                "slices": [{
+                    "id": "nc-tower-tfs-15",
+                    "column": "review",
+                    "step": {"name": "review", "round": 2, "label": "Review r2", "prompt": "no"},
+                    "round": 2,
+                    "waiting": {"kind": "grant", "text": "awaiting Sarge grant", "prompt": "no"},
+                    "priority": "front",
+                    "repo": "nc-tower",
+                    "branch": "feat/nc-tower-tfs-15-free",
+                    "chain": "tfs",
+                    "land": {
+                        "state": "awaiting_sarge_grant",
+                        "allow_sensitive_land": True,
+                        "allow_sensitive_land_by": "sarge",
+                        "requires": "tests",
+                        "push_policy": "handback",
+                        "prompt": "no",
+                    },
+                    "free_rescue": {"id": "ftq-1", "at": "2026-12-14 09:00:00", "why": "replan failed", "prompt": "no"},
+                    "self_review": False,
+                    "queue_pos": {"pos": 2, "of": 9, "lane": "supergrok", "role": "build", "prompt": "no"},
+                    "prompt": "do not copy the row body",
+                    "notes": note,
+                }],
+                "needs_sarge": {"read": True, "items": [{
+                    "id": "grant:nc-tower-tfs-15", "kind": "grant", "slice": "nc-tower-tfs-15",
+                    "branch": "feat/nc-tower-tfs-15-free", "repo": "nc-tower",
+                    "since": "2026-12-14 09:00:00", "detail": "awaiting Sarge grant", "prompt": "no",
+                }], "count": 1, "truncated": False, "prompt": "no"},
+                "landed": {"read": True, "items": [{
+                    "slice": "older", "outcome": "landed", "branch": "feat/older", "repo": "nc-tower",
+                    "commit": "abc1234", "ts": "2026-12-13 09:00:00", "note": note, "prompt": "no",
+                }], "count": 1, "truncated": False},
+                "alerts": {"read": True, "items": [{
+                    "id": "failed:other", "kind": "failed", "severity": "error", "slice": "other",
+                    "ts": "2026-12-14 08:00:00", "text": "see sk-FAKEFAKEFAKE1234 now", "prompt": "no",
+                }], "count": 1, "truncated": False},
+            },
+        }
+
+    def test_unknown_key_is_dropped(self):
+        out = sanitize_workboard(self._raw())
+        block = out["dispatch"]
+        self.assertNotIn("prompt", out)
+        self.assertNotIn("jobs", block)
+        self.assertNotIn("prompt", block["inputs"])
+        row = block["slices"][0]
+        self.assertNotIn("prompt", row)
+        self.assertNotIn("notes", row)
+        self.assertNotIn("prompt", row["step"])
+        self.assertNotIn("prompt", row["waiting"])
+        self.assertNotIn("prompt", row["land"])
+        self.assertNotIn("prompt", row["free_rescue"])
+        self.assertNotIn("prompt", row["queue_pos"])
+        self.assertNotIn("prompt", block["needs_sarge"])
+        self.assertNotIn("prompt", block["needs_sarge"]["items"][0])
+        self.assertNotIn("prompt", block["landed"]["items"][0])
+        self.assertNotIn("prompt", block["alerts"]["items"][0])
+        self.assertTrue(_dispatch_keys(block) <= _DISPATCH_ALLOWED_KEYS)
+
+    def test_five_thousand_character_note_is_cut(self):
+        note = self._note()
+        out = sanitize_workboard(self._raw())["dispatch"]
+        kept = out["landed"]["items"][0]["note"]
+        self.assertEqual(len(kept), 120)
+        self.assertEqual(kept, note[:120])
+        self.assertNotIn("TAILMARKER-END-OF-NOTE", kept)
+        self.assertNotIn(note, json.dumps(out))
+
+    def test_key_shaped_value_is_masked(self):
+        out = sanitize_workboard(self._raw())["dispatch"]
+        text = out["alerts"]["items"][0]["text"]
+        self.assertIn("[MASKED]", text)
+        self.assertNotIn("sk-FAKE", text)
+        self.assertNotIn("sk-FAKEFAKEFAKE1234", json.dumps(out))
+        self.assertTrue(text.startswith("see "))
+        self.assertTrue(text.endswith(" now"))
+
+    def test_known_slice_fields_survive(self):
+        block = sanitize_workboard(self._raw())["dispatch"]
+        self.assertEqual(block["schema"], 1)
+        self.assertEqual(block["read_at"], 1765000000)
+        self.assertEqual(block["queue_mtime"], 1764990000)
+        self.assertIs(block["read"], True)
+        self.assertEqual(block["count"], 1)
+        self.assertIs(block["truncated"], False)
+        self.assertEqual(block["inputs"], {"chains": True, "tick_state": True, "held": False})
+        row = block["slices"][0]
+        self.assertEqual(row["id"], "nc-tower-tfs-15")
+        self.assertEqual(row["column"], "review")
+        self.assertEqual(row["step"], {"name": "review", "round": 2, "label": "Review r2"})
+        self.assertEqual(row["round"], 2)
+        self.assertEqual(row["waiting"], {"kind": "grant", "text": "awaiting Sarge grant"})
+        self.assertEqual(row["priority"], "front")
+        self.assertEqual(row["repo"], "nc-tower")
+        self.assertEqual(row["branch"], "feat/nc-tower-tfs-15-free")
+        self.assertEqual(row["chain"], "tfs")
+        self.assertEqual(row["land"], {
+            "state": "awaiting_sarge_grant",
+            "allow_sensitive_land": True,
+            "allow_sensitive_land_by": "sarge",
+            "requires": "tests",
+            "push_policy": "handback",
+        })
+        self.assertEqual(row["free_rescue"], {"id": "ftq-1", "at": "2026-12-14 09:00:00", "why": "replan failed"})
+        self.assertIs(row["self_review"], False)
+        self.assertEqual(row["queue_pos"], {"pos": 2, "of": 9, "lane": "supergrok", "role": "build"})
+        need = block["needs_sarge"]["items"][0]
+        self.assertEqual(need["kind"], "grant")
+        self.assertEqual(need["slice"], "nc-tower-tfs-15")
+        self.assertEqual(block["landed"]["items"][0]["commit"], "abc1234")
+        self.assertEqual(block["landed"]["items"][0]["outcome"], "landed")
+
+    def test_null_lists_stay_null(self):
+        out = sanitize_workboard({"schema": 1, "dispatch": {
+            "read_at": 1765000000,
+            "slices": None,
+            "needs_sarge": {"read": False, "items": None},
+            "landed": None,
+            "alerts": {"read": False, "items": None},
+        }})["dispatch"]
+        self.assertIsNone(out["slices"])
+        self.assertIsNone(out["landed"])
+        self.assertEqual(out["needs_sarge"], {"read": False, "items": None})
+        self.assertEqual(out["alerts"], {"read": False, "items": None})
+        self.assertNotIn("count", out["needs_sarge"])
+
+    def test_empty_list_is_not_rewritten_as_null(self):
+        out = sanitize_workboard({"dispatch": {
+            "landed": {"read": True, "items": [], "count": 0},
+        }})["dispatch"]
+        self.assertEqual(out["landed"], {"read": True, "items": [], "count": 0})
+
+    def test_landed_is_capped_at_50(self):
+        items = [{"slice": "s%02d" % n, "note": "kept", "prompt": "no"} for n in range(60)]
+        out = sanitize_workboard({"dispatch": {"landed": {
+            "read": True, "items": items, "count": 60, "truncated": False,
+        }}})["dispatch"]["landed"]
+        self.assertEqual(len(out["items"]), 50)
+        self.assertEqual(out["items"][0]["slice"], "s00")
+        self.assertEqual(out["items"][-1]["slice"], "s49")
+        self.assertIs(out["truncated"], True)
+        self.assertEqual(out["count"], 60)
+        self.assertNotIn("prompt", out["items"][0])
+
+    def test_bad_dispatch_shape_is_omitted(self):
+        for bad in ("x", ["slices"], 1, None, True):
+            out = sanitize_workboard({"schema": 1, "dispatch": bad})
+            self.assertNotIn("dispatch", out, bad)
+
+    def test_missing_dispatch_is_not_invented(self):
+        out = sanitize_workboard({"schema": 1, "generated_at": "2026-12-14T17:00:00Z"})
+        self.assertNotIn("dispatch", out)
+
+    def test_unknown_column_is_dropped_and_rescue_time_alias_survives(self):
+        out = sanitize_workboard({"dispatch": {"slices": [{
+            "id": "s1", "column": "launching",
+            "free_rescue": {"id": "ftq-9", "time": "2026-12-14 09:00:00", "why": "short why"},
+        }]}})["dispatch"]["slices"][0]
+        self.assertNotIn("column", out)
+        self.assertEqual(out["free_rescue"], {"id": "ftq-9", "time": "2026-12-14 09:00:00", "why": "short why"})
+
+    def test_existing_get_returns_the_block(self):
+        raw = self._raw()
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "workboard.json"
+            path.write_text(json.dumps(raw))
+            res = load_workboard(path)
+        self.assertTrue(res["ok"])
+        block = res["data"]["dispatch"]
+        self.assertEqual(block["slices"][0]["id"], "nc-tower-tfs-15")
+        self.assertNotIn("prompt", json.dumps(block))
+        self.assertNotIn("sk-FAKEFAKEFAKE1234", json.dumps(block))
+        self.assertEqual(len(block["landed"]["items"][0]["note"]), 120)
