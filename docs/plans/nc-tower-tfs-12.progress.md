@@ -1,7 +1,7 @@
 # nc-tower-tfs-12 progress
 STARTED 2026-12-13T14:06:00-08:00  CAP 80
 - [x] TFS-12 — done — 66e1690 feat(nc-tower): add read-only Lane grades section (TFS-12) — turns≈20
-- [ ] fix-round-work-view — partial — fd3218d — guard Lane grades with model.reported so unreported data does not alter existing Work sections; full suite not runnable in this sandbox
+- [ ] fix-round-work-view — partial — f286a8e — guard Lane grades with model.reported so unreported data does not alter existing Work sections; full suite not runnable in this sandbox
 - [ ] PNG-harness — blocked — none — Chrome and its files return Permission denied; Playwright and node_modules are absent; no PNGs created or faked
 - [ ] tests — blocked — none — npx --no-install vitest run exits 1 with EAI_AGAIN before running any test file
 STATUS: BLOCKED
