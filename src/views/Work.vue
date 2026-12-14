@@ -41,7 +41,7 @@
 
 				<HeldMergeBatches :model="heldMergeModel" @refresh="load" />
 
-				<GradesPanel :model="gradesModel" @refresh="load" />
+				<GradesPanel v-if="gradesModel.reported" :model="gradesModel" @refresh="load" />
 
 				<div class="nc-tower-work-filters">
 					<label class="nc-tower-work-filter">
