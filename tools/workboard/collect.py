@@ -37,6 +37,7 @@ import locks
 import nowdoing
 import percent
 import pipeline
+import dispatch_history
 import dispatch_snapshot
 import progress
 import provider_health
@@ -1939,12 +1940,16 @@ def _pipeline_json(path, cache):
 
 
 def _attach_dispatch(board, config):
-    """board.dispatch (TFS-13): read-only pipeline snapshot; absent when queue.json is unreadable."""
+    """board.dispatch (TFS-13/14): read-only pipeline snapshot plus needs/landed/alerts lists; absent when queue.json is unreadable."""
     try:
         block = dispatch_snapshot.build_dispatch(config.jobs_dir)
     except Exception:
         block = None
     if block is not None:
+        try:  # TFS-14: needs_sarge / landed / alerts; a failed read is "no reading", never zeros
+            block.update(dispatch_history.build_history(config.jobs_dir))
+        except Exception:
+            block.update({k: {"read": False, "items": None} for k in ("needs_sarge", "landed", "alerts")})
         board["dispatch"] = block
     else:
         board.pop("dispatch", None)
