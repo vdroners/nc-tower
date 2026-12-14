@@ -1,6 +1,6 @@
 # nc-tower-tfs-12 progress
 STARTED 2026-12-13T14:06:00-08:00  CAP 80
-- [x] TFS-12 — partial commit — src/services/workGrades.js + src/components/work/GradesPanel.vue + src/views/Work.vue + src/__tests__/gradesPanel.spec.js committed together — turns≈20
+- [x] TFS-12 — done — 66e1690 feat(nc-tower): add read-only Lane grades section (TFS-12) — turns≈20
 - [ ] PNG-harness — blocked — no browser available in sandbox: google-chrome Permission denied, playwright not installed — left: create harness dir with honest notes (done), run browser elsewhere
 - [ ] tests — blocked — no vitest/jsdom/vue/node_modules in this sandbox; npx vitest run fails EAI_AGAIN — left: run test suite in worktree with node_modules
 STATUS: PARTIAL
