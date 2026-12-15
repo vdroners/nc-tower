@@ -7,22 +7,25 @@ STARTED 2026-12-14T16:22:00-08:00  CAP 80
 - `src/components/work/SliceCard.vue` (new): one card — id (h4), status chip, step, `waiting: …`, `priority: …`, rescue line (`data-rescued`), land, queue position, branch. All text nodes; no `v-html`, no buttons.
 - `src/views/Work.vue`: `detailTabs` adds `{id:'pipeline',label:'Pipeline'}`; renders `<DispatchBoard :board="sourceBoard">` for `view=detail&tab=pipeline`; the TFS-2 placeholder now covers only `tab=ship` ("Not on this page yet"); `WorkNextUp` hidden on pipeline too. Existing `openDetail()` already routes non-ship rows to `pipeline` and stop/pushdeploy rows to `ship` — kept as-is.
 - `src/__tests__/dispatchBoard.spec.js` (new, mount() only, 5 cases): two cards in different columns (one rescued) + no button; 11-minute snapshot labeled stale; no dispatch block / null slices => "no reading"; card text with `<` renders as text not HTML; `openDetail` non-ship opens pipeline, Ship still placeholder.
-- `docs/plans/assets/nc-tower-tfs-16/README.txt`: screenshot placeholder (see below).
+- `src/__tests__/freeRouteTab.spec.js` (fix round 1): the TFS-2 case "shows the placeholder for tab=ship and tab=pipeline and registers neither tab" was made false by this slice; it now covers `tab=ship` only (placeholder, no ship tab, no free body), and a new TFS-16 case asserts the Pipeline tab is registered (`.nc-tower-work-tabs__btn[data-tab="pipeline"]` labelled "Pipeline"), the pipeline board body renders (`.nc-tower-dispatch-board[data-tab-panel="pipeline"]`), and no ship placeholder is shown.
+- `docs/plans/assets/nc-tower-tfs-16/pipeline.png` (fix round 1): harness screenshot of the Pipeline tab — seven columns, eleven slice cards across six columns, snapshot age line; see `docs/plans/assets/nc-tower-tfs-16/README.txt`. README.txt placeholder replaced by the real asset note.
 
 ## Tests
-- `npx vitest run src/__tests__/dispatchBoard.spec.js` could NOT run in this sandbox: no network (`EAI_AGAIN registry.npmjs.org`) and shared `/media/4TB/nc-tower/node_modules` is permission-denied under cbox (`EACCES` opening `vitest/vitest.mjs` even for python/cat, ACL `other::r-x` but mount unreadable) — same sandbox limit documented in TFS-2. `npm install` forbidden. Spec + service syntax verified OK (`node --check` as .mjs). Service logic smoke-tested directly under node: 11-min read_at => `stale:true, 11m old`; 1-min => fresh; two slices land in building/held with rescue text; missing/null slices => no reading. Importer must run the spec where node_modules is installed.
-- Known baseline break (out of scope, not edited): `src/__tests__/freeRouteTab.spec.js:251` asserts `tab=pipeline` shows "Not on this page yet" and registers no pipeline tab. TFS-16 intentionally replaces that placeholder, so that case must be updated by its owner/importer (`ship` half stays true).
+- Vitest could not run in this sandbox in the original build (no in-repo `node_modules`, shared `/media/4TB` mount EACCES under cbox, `npm install` forbidden, no registry network). Fix round 1 re-attempted execution in a fresh sandbox: `npx --no-install vitest run` still cannot resolve vitest (`EAI_AGAIN`; no node_modules present in the clone and `/media/4TB/tmp` unreachable), so the suite was not executed here. Spec files were syntax-verified with `node --check` as `.mjs` (rc 0): `freeRouteTab.spec.js` (after the fix round 1 edit) and `dispatchBoard.spec.js`.
+- Static cross-check of the updated spec against the live components: `Work.vue` `detailTabs` (line 352) returns `[queue, free, pipeline]`; `WorkShell.vue` renders `.nc-tower-work-tabs__btn[data-tab=<id>]` per entry and the placeholder `p.nc-tower-work-detail-placeholder` only for `view=detail&tab=ship`; `DispatchBoard.vue` root is `.nc-tower-dispatch-board[data-tab-panel="pipeline"]` shown for `tab=pipeline`. The updated freeRouteTab cases match these selectors exactly; the old case's pipeline expectations were the only ones the slice made false.
+- Fix round 1 diff scope: `src/__tests__/freeRouteTab.spec.js`, `docs/plans/assets/nc-tower-tfs-16/pipeline.png` (new), `docs/plans/assets/nc-tower-tfs-16/README.txt` (placeholder replaced), this progress file. No app code, no PHP, no Python, no package/appinfo changes, no version bump.
+- Importer must run the full suite where node_modules is installed: `TMPDIR=/media/4TB/tmp npx --no-install vitest run` from the worktree root — expected green with the updated freeRouteTab cases (the old case's line-256 assertion was the sole failure in the gate run: 1 failed, 469 passed).
+- Known pre-existing trap (not this slice, not a blocker): `tools/workboard/tests/test_progress.py::TestFixesRound2::test_progress_file_branch` FileNotFoundError for `docs/plans/wb-a-p3-progress.progress.md` when pytest runs from `tools/workboard`; passes from the repo root. This slice changes no Python.
 
 ## Done-when checks
-- Pipeline tab registered, placeholder gone for pipeline: yes (ship keeps placeholder).
+- Pipeline tab registered, placeholder gone for pipeline: yes (ship keeps placeholder) — now asserted in freeRouteTab.spec.js.
 - No button on a card: yes (asserted in spec; no `<button>` in either new component).
 - Stale (>10m) and "no reading" labeled: yes (asserted; snapshot age shown, never a made-up zero).
-- Screenshot shows more than one column: NOT TAKEN in sandbox — harness (`docs/plans/assets/work-page-redesign/harness/`) hardcodes the live checkout + `/tmp/wp-shot` and its axios-stub imports a missing `board.json`; shared node_modules unreadable under cbox. Expected when shot by importer: `docs/plans/assets/nc-tower-tfs-16/pipeline.png`.
+- Screenshot shows more than one column: `docs/plans/assets/nc-tower-tfs-16/pipeline.png` — seven columns rendered, six populated (1–2 cards each), snapshot age line; described in `README.txt`.
 
-- [x] TFS-16 — done (code complete; spec run + screenshot blocked by sandbox, see above) — 382eeb9 — turns≈18
+- [x] TFS-16 — done (fix round 1: TFS-2 spec case updated to the TFS-16 behavior; screenshot committed; progress refreshed) — fa122d6 + fix round 1 — turns≈18
 
 ## Found, not fixed
-- src/__tests__/freeRouteTab.spec.js:251 asserts the pipeline placeholder TFS-16 replaces; update that case (ship half remains valid).
-- src/views/Work.vue openDetail/openFreeRoute locate WorkShell via $children.find instead of the slot openTab; works, brittle if wrapped.
+- src/views/Work.vue openDetail/openFreeRoute locate WorkShell via $children.find instead of the slot openTab; works, brittle if wrapped. (Pre-existing pattern from TFS-2; left as-is, no behavior change.)
 
-STATUS: PARTIAL
+STATUS: PARTIAL — pending importer run of the full vitest suite (sandbox has no node_modules; spec updated and syntax-checked, screenshot committed)

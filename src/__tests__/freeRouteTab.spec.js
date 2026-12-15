@@ -248,14 +248,20 @@ describe('Work view Free detail tab (TFS-2)', () => {
 		expect(body.querySelector('[data-testid="freeroute-empty"]').textContent).toContain('Not reported yet')
 	})
 
-	it('shows the placeholder for tab=ship and tab=pipeline and registers neither tab', async () => {
-		for (const tab of ['ship', 'pipeline']) {
-			const vm = await mountWork(`/apps/nc_tower/work?view=detail&tab=${tab}`)
-			expect(vm.$el.textContent).toContain('Not on this page yet')
-			expect(vm.$el.querySelector('.nc-tower-work-tabs__btn[data-tab="ship"]')).toBeNull()
-			expect(vm.$el.querySelector('.nc-tower-work-tabs__btn[data-tab="pipeline"]')).toBeNull()
-			expect(vm.$el.querySelector('.nc-tower-freeroute[data-tab="free"]')).toBeNull()
-		}
+	it('shows the placeholder for tab=ship only, with the pipeline tab registered (TFS-16)', async () => {
+		const vm = await mountWork('/apps/nc_tower/work?view=detail&tab=ship')
+		expect(vm.$el.textContent).toContain('Not on this page yet')
+		expect(vm.$el.querySelector('.nc-tower-work-tabs__btn[data-tab="ship"]')).toBeNull()
+		expect(vm.$el.querySelector('.nc-tower-freeroute[data-tab="free"]')).toBeNull()
+	})
+
+	it('registers the Pipeline tab and shows the pipeline board, not a placeholder (TFS-16)', async () => {
+		const vm = await mountWork('/apps/nc_tower/work?view=detail&tab=pipeline')
+		const btn = vm.$el.querySelector('.nc-tower-work-tabs__btn[data-tab="pipeline"]')
+		expect(btn).not.toBeNull()
+		expect(btn.textContent.trim()).toBe('Pipeline')
+		expect(vm.$el.querySelector('.nc-tower-dispatch-board[data-tab-panel="pipeline"]')).not.toBeNull()
+		expect(vm.$el.querySelector('.nc-tower-work-detail-placeholder')).toBeNull()
 	})
 
 	it('still renders the Queue tab', async () => {
