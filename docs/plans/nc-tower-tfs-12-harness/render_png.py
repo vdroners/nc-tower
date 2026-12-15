@@ -1,19 +1,22 @@
 #!/usr/bin/env python3
 """TFS-12 PNG harness renderer (mock data only).
 
-Chrome cannot execute inside the cbox sandbox (/usr/bin/google-chrome and
-/opt/google/chrome/chrome both fail with Permission denied, Playwright has
-no browser and no network), so this script renders the two harness PNGs
-with Pillow instead of a browser screenshot. It does NOT invent data:
+Chrome cannot execute inside the cbox sandbox (/usr/bin/google-chrome,
+/usr/bin/google-chrome-stable and /opt/google/chrome/chrome all fail with
+Permission denied, and copying the binary is also denied; Firefox is a
+snap and times out; Playwright has no browser and no network), so this
+script renders the harness HTML through WeasyPrint (a real HTML/CSS
+renderer) to PDF and then pdftoppm to PNG. It does NOT invent data:
 
 * the lane rows come from the real gradesModel() in
   src/services/workGrades.js, evaluated with node on the same mock board
   the mount spec uses;
 * the layout/text follow GradesPanel.vue + Section.vue (warn severity
-  auto-opens the section; unreported grades are hidden by Work.vue's
-  v-if="gradesModel.reported").
+  auto-opens the section; unreported grades show the panel's own
+  "Not reported yet" empty state, since Work.vue mounts GradesPanel
+  unconditionally).
 
-Re-run with:  python3 docs/plans/nc-tower-tfs-12-harness/render_png.py
+Re-run with:  python3 docs/plans/nc-tower-tfs-12-harness/render_png.py  (needs weasyprint + pdftoppm)
 The sibling .html files carry the same markup for a future real-browser
 capture.
 """
@@ -197,7 +200,7 @@ def render_hidden(model):
     assert model["reported"] is False
     img = Image.new("RGB", (W, 520), BG)
     d = ImageDraw.Draw(img)
-    strip = "TFS-12 harness · mock data only · grades unreported — panel hidden by Work up-front"
+    strip = "TFS-12 harness · mock data only · grades unreported — panel shows Not reported yet (Work mounts GradesPanel unconditionally)"
     d.rectangle([0, 0, W, 30], fill=STRIP_BG)
     d.text((PAD, 7), strip, font=font(13), fill=STRIP_TEXT)
     d.text((PAD, 52), "Work", font=font(22, bold=True), fill=TEXT)
@@ -209,7 +212,7 @@ def render_hidden(model):
         d.line([(PAD + i, y), (PAD + min(i + 10, box_w), y)], fill=(180, 180, 180), width=2)
     d.text(
         (PAD + 16, y + 14),
-        "Lane grades section absent — gradesModel(board).reported is false,",
+        "Lane grades — Not reported yet (gradesModel(board).reported is false).",
         font=font(15),
         fill=MUTED,
     )
@@ -221,7 +224,7 @@ def render_hidden(model):
     )
     d.text(
         (PAD + 16, y + 62),
-        "Dashed box is a harness annotation, not rendered app UI.",
+        "Dashed box is a harness annotation around the panel's real empty state.",
         font=font(13),
         fill=MUTED,
     )
@@ -312,15 +315,46 @@ def page(title, body):
     )
 
 
-def write_html_hidden():
+def write_html_hidden(model):
+    # Mirror GradesPanel.vue exactly for the unreported state: Work.vue
+    # mounts GradesPanel unconditionally and the panel renders the
+    # Section head (summary "Not reported yet") plus the empty sentence.
     body = (
-        "<h1>Work</h1>"
-        '<div class="harness-annotation">Lane grades section absent — '
-        "gradesModel(board).reported is false, so Work.vue "
-        'v-if="gradesModel.reported" mounts nothing here. '
-        "Dashed box is a harness annotation, not rendered app UI.</div>"
+        '<section id="work-lane-grades" class="nc-tower-section">'
+        '<header class="nc-tower-section__head">'
+        '<span class="nc-tower-section__title">Lane grades</span>'
+        f'<span class="nc-tower-section__summary">{html.escape(model["summary"])}</span>'
+        "</header>"
+        '<div class="nc-tower-section__body">'
+        '<p class="nc-tower-muted" data-grades-empty>'
+        f"{html.escape(model['emptyText'])}</p>"
+        "</div></section>"
+        '<div class="harness-annotation">Harness note: gradesModel(board).reported '
+        "is false, so GradesPanel shows its own \"Not reported yet\" empty state "
+        "above and Work.vue mounts no lane rows. Dashed border is a harness "
+        "annotation, not rendered app UI.</div>"
     )
-    return page("Lane grades — hidden (mock data)", body)
+    return page("Lane grades — not reported (mock data)", body)
+
+
+def render_html_png(html_path, png_path):
+    """Render HTML to PNG via WeasyPrint (HTML/CSS) + pdftoppm."""
+    import tempfile
+
+    from weasyprint import HTML
+
+    with tempfile.TemporaryDirectory() as tmp:
+        pdf = Path(tmp) / "page.pdf"
+        HTML(filename=str(html_path)).write_pdf(target=str(pdf))
+        base = Path(tmp) / "page"
+        subprocess.run(
+            ["pdftoppm", "-png", "-r", "96", "-singlefile", str(pdf), str(base)],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        produced = Path(str(base) + ".png")
+        produced.replace(png_path)
 
 
 def main():
@@ -344,10 +378,12 @@ def main():
         sys.exit("unexpected model states: shown/hidden mismatch")
 
     (OUT / "01-grades-shown.html").write_text(write_html_shown(shown), encoding="utf-8")
-    (OUT / "02-grades-hidden.html").write_text(write_html_hidden(), encoding="utf-8")
-    render_shown(shown).save(OUT / "01-grades-shown.png")
-    render_hidden(hidden).save(OUT / "02-grades-hidden.png")
-    print("wrote 01-grades-shown.{html,png} 02-grades-hidden.{html,png}")
+    (OUT / "02-grades-hidden.html").write_text(write_html_hidden(hidden), encoding="utf-8")
+    # Render the HTML through a real HTML/CSS renderer (WeasyPrint -> PDF
+    # -> pdftoppm PNG). Chrome cannot execute in this sandbox (see header).
+    render_html_png(OUT / "01-grades-shown.html", OUT / "01-grades-shown.png")
+    render_html_png(OUT / "02-grades-hidden.html", OUT / "02-grades-hidden.png")
+    print("wrote 01-grades-shown.{html,png} 02-grades-hidden.{html,png} (WeasyPrint+pdftoppm)")
 
 
 if __name__ == "__main__":
