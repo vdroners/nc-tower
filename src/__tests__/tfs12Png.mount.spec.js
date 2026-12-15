@@ -22,7 +22,7 @@ function queryIn(vm, selector) {
 }
 
 function allIn(vm, selector) {
-	if (vm.$el && typeof vm.$el.querySelectorAll === 'function') {
+	if (vm && vm.$el && typeof vm.$el.querySelectorAll === 'function') {
 		return vm.$el.querySelectorAll(selector)
 	}
 	return document.body.querySelectorAll(selector)
@@ -94,8 +94,8 @@ describe('Lane grades PNG harness (TFS-12)', () => {
 	it('shows the lane rows, grades and counts when reported', () => {
 		const model = gradesModel(board({ grades: sampleGrades() }))
 		expect(model.reported).toBe(true)
-		mount(GradesPanel, { model })
-		expect(allIn(null, '[data-grade-lane]').length).toBe(3)
+		const vm = mount(GradesPanel, { model })
+		expect(allIn(vm, '[data-grade-lane]').length).toBe(3)
 		expect(document.body.textContent).toContain('nvidia-nemotron-3.5-lightning')
 		expect(document.body.textContent).toContain('7/9 built (78%)')
 		expect(document.body.textContent).toContain('B+')
