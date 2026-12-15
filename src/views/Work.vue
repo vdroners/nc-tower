@@ -28,13 +28,14 @@
 
 				<RunningNow :board="runningBoard" />
 
-				<WorkNextUp v-if="view !== 'detail' || (tab !== 'queue' && tab !== 'free')" :model="nextModel" @open-queue="openTab('queue')" />
+				<WorkNextUp v-if="view !== 'detail' || (tab !== 'queue' && tab !== 'free' && tab !== 'pipeline')" :model="nextModel" @open-queue="openTab('queue')" />
 				<WorkQueueTab v-if="view === 'detail' && tab === 'queue'" :model="queueModel" />
 				<template v-else-if="view === 'detail' && tab === 'free'">
 					<FreeHealthPanel :board="sourceBoard" />
 					<FreeRouteTab :board="sourceBoard" />
 				</template>
-				<p v-else-if="view === 'detail' && (tab === 'ship' || tab === 'pipeline')" class="nc-tower-work-detail-placeholder">Not on this page yet</p>
+				<DispatchBoard v-else-if="view === 'detail' && tab === 'pipeline'" :board="sourceBoard" />
+				<p v-else-if="view === 'detail' && tab === 'ship'" class="nc-tower-work-detail-placeholder">Not on this page yet</p>
 
 				<StatusBanner v-if="header.stale"
 					level="crit"
@@ -199,6 +200,7 @@ import HeldMergeBatches from '../components/work/HeldMergeBatches.vue'
 import GradesPanel from '../components/work/GradesPanel.vue'
 import WorkControlDialog from '../components/WorkControlDialog.vue'
 import FreeRouteStrip from '../components/work/FreeRouteStrip.vue'
+import DispatchBoard from '../components/work/DispatchBoard.vue'
 import FreeRouteTab from '../components/work/FreeRouteTab.vue'
 import NeedsYou from '../components/work/NeedsYou.vue'
 import RunningNow from '../components/work/RunningNow.vue'
@@ -303,6 +305,7 @@ export default {
 		StatusBanner,
 		WorkControlDialog,
 		FreeRouteStrip,
+		DispatchBoard,
 		FreeRouteTab,
 		NeedsYou,
 		WorkHeader,
@@ -350,9 +353,9 @@ export default {
 				queueChips: withoutRetiredFuChips(info.queueChips),
 			}
 		},
-		/** Detail tabs owned by WorkShell. This slice registers Free alongside Queue. */
+		/** Detail tabs owned by WorkShell. Free and Pipeline sit alongside Queue. */
 		detailTabs() {
-			return [{ id: 'queue', label: 'Queue' }, { id: 'free', label: 'Free' }]
+			return [{ id: 'queue', label: 'Queue' }, { id: 'free', label: 'Free' }, { id: 'pipeline', label: 'Pipeline' }]
 		},
 		nextModel() {
 			return nextUp(this.sourceBoard)
