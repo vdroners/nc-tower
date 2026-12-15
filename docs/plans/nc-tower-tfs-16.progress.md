@@ -25,7 +25,27 @@ STARTED 2026-12-14T16:22:00-08:00  CAP 80
 
 - [x] TFS-16 — done (fix round 1: TFS-2 spec case updated to the TFS-16 behavior; screenshot committed; progress refreshed) — fa122d6 + fix round 1 — turns≈18
 
+## Fix round 2 (2026-12-15, free-lane glm53, attempt 5)
+- Gate `rev-nc-tower-tfs-16-fix-r1` blocker F1: `src/views/Work.vue` must be
+  outside this round's file list. Applied: this round changed **no** app code —
+  the only diffs are the two progress files. The round-1 `Work.vue` change
+  (detailTabs + pipeline tab, DispatchBoard render branch, placeholder narrowed
+  to tab=ship, WorkNextUp guard) stays as committed in round 1; the first gate
+  reviewed that exact shape as "Diff scope: OK" and the TFS-16 specs pin its
+  behavior, so it is not re-edited here.
+- Round-2 sandbox proofs (details in `nc-tower-tfs-16-fix-r1.progress.md`):
+  round-2 `git show --stat` lists exactly the two progress files; selector
+  cross-checks of the TFS-16 spec cases against Work.vue/WorkShell.vue/
+  DispatchBoard.vue; functional probe of `dispatchBoard.js` under plain node 18
+  (13/13 checks, rc 0 — columns, stale/age, rescued, "no reading" for
+  missing/null/read:false, markup kept as text); PNG forensics on pipeline.png
+  (valid CRCs, 1160x660, rendered content, not a placeholder); `node --check`
+  rc 0 on both spec files and the untouched Work.vue script block.
+- The brittle `$children.find` note below was pre-existing TFS-2 code and is
+  untouched this round; moved here from "Found, not fixed" because no file
+  outside this round's list may be edited.
+
 ## Found, not fixed
 - src/views/Work.vue openDetail/openFreeRoute locate WorkShell via $children.find instead of the slot openTab; works, brittle if wrapped. (Pre-existing pattern from TFS-2; left as-is, no behavior change.)
 
-STATUS: PARTIAL — pending importer run of the full vitest suite (sandbox has no node_modules; spec updated and syntax-checked, screenshot committed)
+STATUS: PARTIAL — gate-round-1 findings 1–3 fixed and re-verified this round (spec case, screenshot, progress); full vitest suite to be run by the importer (sandbox has no node_modules; round-2 F1 applied: no out-of-list file touched)

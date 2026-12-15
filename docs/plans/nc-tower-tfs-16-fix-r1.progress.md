@@ -53,11 +53,67 @@ Gate: rev-nc-tower-tfs-16.r1 — VERDICT: FIX NEEDED (3 blocking findings).
   `.home/progress/` inside the job dir; the importer can copy them to `~/claude-jobs/plans/`.
 
 ## ancestry / leaks
-- This clone has no `main` ref and no remotes (single squashed import commit fa122d6 on
-  `claw/ft-ntt1fr-6df6-glm53-a3` = `feat/nc-tower-tfs-16-free`), so
-  `git merge-base --is-ancestor main HEAD` cannot be executed here; no merge-up was needed
-  (the gate confirmed HEAD is based on current main with no overlap).
+- This clone has no `main` ref and no remotes (squashed import of the
+  `feat/nc-tower-tfs-16-free` lineage; round 1 landed as 3b71de5 on both local
+  branch names), so `git merge-base --is-ancestor main HEAD` cannot be executed
+  here; no merge-up was needed (the gate confirmed HEAD is based on current main
+  with no overlap) and the importer re-confirms ancestry on the worktree.
 - gitleaks binary is not executable from inside this sandbox; run
   `gitleaks git . --log-opts=main..HEAD --no-banner --redact=100` from the host.
 
-STATUS: DONE (pending importer vitest run — sandbox has no node_modules)
+## Fix round 2 (2026-12-15, free-lane glm53, attempt 5)
+Gate `rev-nc-tower-tfs-16-fix-r1` returned FIX NEEDED with a single blocker F1:
+`src/views/Work.vue` (lines 1–11) must be **absent from the allowed file list**
+for this round. Ruling applied: this round touched **no file outside the
+allowed list** — zero diffs to `src/views/Work.vue` or any app/service/test
+code. The round-1 `Work.vue` change stays in the branch's committed history
+(382eeb9/fa122d6 lineage, squashed here as 3b71de5); the first gate reviewed
+that exact +11-line shape ("Diff scope: OK") and the blessed specs pin its
+behavior, so per the F1 ruling it is out of scope to re-edit here.
+
+This round's commits change exactly: `docs/plans/nc-tower-tfs-16-fix-r1.progress.md`
+(this file) and `docs/plans/nc-tower-tfs-16.progress.md` (refreshed evidence,
+scope ruling moved out of "Found, not fixed", STATUS). No other file.
+
+### Executable proofs run in this sandbox
+- Scope: this round's commit `git show --stat` lists exactly the two progress
+  files; `src/views/Work.vue` has no working-tree diff and appears in no round-2
+  diff. Round-1 commit content cross-checked: the Work.vue delta is only
+  `detailTabs` (+pipeline), the DispatchBoard import/render branch, the
+  placeholder narrowed to `tab=ship`, and the WorkNextUp guard — the reviewed
+  shape, nothing more.
+- Selector cross-checks against live sources (no edits): `WorkShell.vue` renders
+  `.nc-tower-work-tabs__btn[data-tab=<id>]` per `detailTabs` entry; `Work.vue`
+  renders `p.nc-tower-work-detail-placeholder` only for `view=detail&tab=ship`
+  and `DispatchBoard` (`[data-tab-panel="pipeline"]`) for `tab=pipeline`;
+  `parseViewState`/`cleanTab` accept `tab=pipeline`
+  (`/^[a-z][a-z0-9-]{0,23}$/`), so the URL flows at runtime.
+- Functional probe of `src/services/dispatchBoard.js` under plain node 18
+  (byte-identical copy imported as ESM; the module is dependency-free): 13/13
+  behavioral checks, rc 0 — seven columns; "1m old" not stale; stale only past
+  `STALE_AFTER_MS` with age text; rescued/waiting/priority fields; "no reading"
+  for missing block, null slices, and `read:false`; unknown-column rows dropped;
+  markup strings (`<img …>`) carried as text, never parsed into fields/HTML.
+  Probe fixtures are mock slices in the committed test-fixture shape; no live
+  data.
+- PNG forensics on `docs/plans/assets/nc-tower-tfs-16/pipeline.png`: valid
+  signature, every chunk CRC passes, 1160x660 RGB8, IDAT decompresses to exactly
+  660 x 1741 bytes, textured rows and a UI-like palette (black/white/gray
+  scheme) — a rendered board, not a flat-color placeholder. Content matches
+  `README.txt` (seven columns, six populated, 11 cards, age line).
+- `node --check` (as .mjs) rc 0: `freeRouteTab.spec.js`,
+  `dispatchBoard.spec.js`, and the untouched `Work.vue` `<script>` block.
+
+### Still not executable here (importer actions unchanged)
+- `TMPDIR=/media/4TB/tmp npx --no-install vitest run` from the worktree root:
+  this sandbox clone has no `node_modules`, npm has no registry route
+  (`EAI_AGAIN`), and `npm install` is forbidden. Expected green: the gate's sole
+  failure (freeRouteTab.spec.js:256) is fixed in the committed spec, and the
+  replacement TFS-16 case's selectors are pinned by the cross-checks above.
+- `~/claude-jobs/` mirror: this sandbox denies every path outside the job dir
+  (verified EACCES for `/home/vdroners/claude-jobs` via cbox; file tools are
+  workspace-scoped). Verified-identical copies of both progress files are kept
+  in the job scratch at `.progress-mirror/` inside the job dir (`cmp` clean);
+  the importer copies them to `~/claude-jobs/plans/`.
+
+STATUS: DONE — F1 applied (no out-of-list file touched this round); gate-round-1 findings 1–3 remain fixed; importer runs the full vitest suite, the ancestry check, and gitleaks on the worktree
