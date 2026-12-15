@@ -8,7 +8,8 @@ STARTED 2026-12-15T00:20:19Z  CAP 80
 
 ## Fix round 2 (2026-12-15, inkling-small attempt 25)
 The harness ran the suite after the previous attempt and it FAILED
-(4 failures). Fixes, committed as dca739d:
+(4 failures: 1 mount-spec error + 3 workView sectionTitles).
+Fixes, committed as dca739d:
 - src/__tests__/tfs12Png.mount.spec.js — `allIn(vm, ...)` guarded
   against a null vm (`vm && vm.$el`); the reported lane-count case now
   binds `vm` from mount() and queries within it.
@@ -21,11 +22,13 @@ In-sandbox verification: `npx --no-install vitest run` cannot run here —
 node_modules is absent and there is no network (`npm ERR! code EAI_AGAIN
 ... registry.npmjs.org`, same as prior attempts). `node --input-type=module
 --check` on both edited specs: SYNTAX_OK. workView.spec.js expectations were
-aligned to the unconditional GradesPanel mount (lane grades renders before
-Free lanes? no: FreeLanesPanel/HeldMergeBatches/GradesPanel all render before the
-v-for sections, and Section emits `.nc-tower-section__title`, so `Lane grades`
-is the first section title listed). External harness must re-run vitest to
-confirm exit 0.
+aligned to the unconditional GradesPanel mount: sectionTitles only sees
+`.nc-tower-section__title` nodes, and Free lanes / Held merge batches are
+gated by `v-if="freePanel.show"` / `v-if="model.show"` (hidden for these
+fixtures), so `Lane grades` is the first section title in those three
+assertions. The `hides an empty section` case passes a board with no grades,
+so the panel still mounts (unconditionally) and contributes `Lane grades`
+ahead of `Active`. External harness must re-run vitest to confirm exit 0.
 
 STATUS: PARTIAL — fixes committed; vitest exit 0 still to be confirmed by external harness
 
