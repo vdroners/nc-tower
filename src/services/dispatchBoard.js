@@ -47,6 +47,10 @@ function text(value) {
  * @return {number}
  */
 function finiteNow(nowMs) {
+	// null/undefined are "no clock given", not 0 (Number(null) === 0).
+	if (nowMs === null || nowMs === undefined || nowMs === '') {
+		return Date.now()
+	}
 	const n = Number(nowMs)
 	return Number.isFinite(n) ? n : Date.now()
 }

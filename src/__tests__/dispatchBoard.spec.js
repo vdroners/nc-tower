@@ -168,6 +168,17 @@ describe('DispatchBoard', () => {
 		expect(snapshot.textContent).toContain('11m old')
 	})
 
+	it('uses the real clock when no nowMs prop is passed: an hour-old snapshot is stale, not "0s old"', () => {
+		const old = board()
+		old.dispatch.read_at = Math.floor((Date.now() - 60 * 60 * 1000) / 1000)
+		const vm = mountBoard({ board: old })
+		const snapshot = vm.$el.querySelector('.nc-tower-dispatch-board__snapshot')
+		expect(snapshot.getAttribute('data-stale')).toBe('true')
+		expect(snapshot.textContent).toContain('stale')
+		expect(snapshot.textContent).toContain('1h old')
+		expect(snapshot.textContent).not.toContain('0s old')
+	})
+
 	it('shows no reading when there is no dispatch block', () => {
 		const bare = board()
 		delete bare.dispatch
