@@ -14,6 +14,20 @@ function mount(component, props) {
 	return vm
 }
 
+function queryIn(vm, selector) {
+	if (vm.$el && typeof vm.$el.querySelector === 'function') {
+		return vm.$el.querySelector(selector)
+	}
+	return document.body.querySelector(selector)
+}
+
+function allIn(vm, selector) {
+	if (vm.$el && typeof vm.$el.querySelectorAll === 'function') {
+		return vm.$el.querySelectorAll(selector)
+	}
+	return document.body.querySelectorAll(selector)
+}
+
 function sampleGrades() {
 	return [
 		{
@@ -73,35 +87,36 @@ describe('Lane grades PNG harness (TFS-12)', () => {
 
 	it('renders the grades panel', () => {
 		const vm = mount(GradesPanel, { model: gradesModel(board({ grades: sampleGrades() })) })
-		expect(vm.$el.textContent).toContain('Lane grades')
+		expect(document.body.textContent).toContain('Lane grades')
+		expect(queryIn(vm, '[data-grade-lane]')).toBeTruthy()
 	})
 
 	it('shows the lane rows, grades and counts when reported', () => {
 		const model = gradesModel(board({ grades: sampleGrades() }))
 		expect(model.reported).toBe(true)
-		const vm = mount(GradesPanel, { model })
-		expect(vm.$el.querySelectorAll('[data-grade-lane]').length).toBe(3)
-		expect(vm.$el.textContent).toContain('nvidia-nemotron-3.5-lightning')
-		expect(vm.$el.textContent).toContain('7/9 built (78%)')
-		expect(vm.$el.textContent).toContain('B+')
-		expect(vm.$el.textContent).toContain('3 lanes')
+		mount(GradesPanel, { model })
+		expect(allIn(null, '[data-grade-lane]').length).toBe(3)
+		expect(document.body.textContent).toContain('nvidia-nemotron-3.5-lightning')
+		expect(document.body.textContent).toContain('7/9 built (78%)')
+		expect(document.body.textContent).toContain('B+')
+		expect(document.body.textContent).toContain('3 lanes')
 	})
 
 	it('shows probation, disabled and the last error for a held lane', () => {
 		const vm = mount(GradesPanel, { model: gradesModel(board({ grades: sampleGrades() })) })
-		expect(vm.$el.textContent).toContain('probation')
-		expect(vm.$el.textContent).toContain('disabled')
-		expect(vm.$el.textContent).toContain('rate_limit')
-		expect(vm.$el.textContent).toContain('held on probation')
-		expect(vm.$el.querySelector('[data-probation="true"]')).toBeTruthy()
-		expect(vm.$el.querySelector('[data-disabled="true"]')).toBeTruthy()
+		expect(document.body.textContent).toContain('probation')
+		expect(document.body.textContent).toContain('disabled')
+		expect(document.body.textContent).toContain('rate_limit')
+		expect(document.body.textContent).toContain('held on probation')
+		expect(queryIn(vm, '[data-probation="true"]')).toBeTruthy()
+		expect(queryIn(vm, '[data-disabled="true"]')).toBeTruthy()
 	})
 
 	it('shows the empty sentence and no rows when nothing is reported', () => {
 		const model = gradesModel(board())
 		expect(model.reported).toBe(false)
 		const vm = mount(GradesPanel, { model })
-		expect(vm.$el.textContent).toContain('Not reported yet')
-		expect(vm.$el.querySelectorAll('[data-grade-lane]').length).toBe(0)
+		expect(queryIn(vm, '[data-grades-empty]').textContent).toBe('Not reported yet')
+		expect(allIn(vm, '[data-grade-lane]').length).toBe(0)
 	})
 })

@@ -38,6 +38,16 @@ npm ERR! request to https://registry.npmjs.org/vitest failed, reason: getaddrinf
 
 STATUS: PARTIAL — PNGs + mount test committed; green Vitest run still required in prepared checkout.
 
+## Continuation (2026-12-15, muse-ember attempt 23)
+- Re-ran `render_png.py`: `01-grades-shown.{html,png}` +
+  `02-grades-hidden.{html,png}` regenerated (WeasyPrint+pdftoppm),
+  OCR-verified (`Lane grades`, `3 lanes`, lane ids, `rate_limit`,
+  `Not reported yet`). Chrome re-check:
+  `google-chrome --headless --screenshot=...01-grades-shown.html`
+  -> `Permission denied` in-sandbox; `npx --no-install vitest run`
+  -> `EAI_AGAIN` offline. Mount spec aligned to
+  `gradesPanel.spec.js` query pattern; see `docs/plans/tfs12-png.progress.md`.
+
 ## Fix round (2026-12-14)
 - Reverted the unauthorized Work.vue v-if guard (gate finding 1); GradesPanel is mounted unconditionally again and the unreported screenshot now shows the panel's own "Not reported yet" empty state.
 - Replaced the Pillow-drawn PNGs with HTML renders: docs/plans/nc-tower-tfs-12-harness/01-grades-shown.png and 02-grades-hidden.png are now produced by render_png.py via WeasyPrint (HTML/CSS) -> pdftoppm, mock data only, OCR-verified. Chrome still cannot execute in this sandbox (exec/read of /usr/bin/google-chrome*, /opt/google/chrome/chrome all Permission denied; copying the binary denied; Firefox snap times out).
