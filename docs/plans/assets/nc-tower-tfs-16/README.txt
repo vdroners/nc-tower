@@ -1,0 +1,1 @@
+TFS-16 harness screenshot: NOT TAKEN in sandbox (harness hardcodes live checkout + /tmp paths, imports missing board.json; shared node_modules EACCES under cbox). Expected when shot by importer: docs/plans/assets/nc-tower-tfs-16/pipeline.png showing 7 columns queued/building/review/fix/merging/landed/held.
