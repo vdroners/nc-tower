@@ -125,4 +125,25 @@ describe('Lane grades (TFS-12)', () => {
 		expect(list).toBeTruthy()
 		expect(list.querySelectorAll('button, input, select, textarea').length).toBe(0)
 	})
+
+	it('says "no reading" instead of inventing counts (TFS-12 fix r1)', () => {
+		const rows = [
+			{ id: 'bad-clock', grade: 'U', success_text: 'unknown (bad clock)', attempts: 0, built: 0 },
+			{ id: 'no-built', grade: 'C', success_text: '', attempts: 5 },
+			{ id: 'has-both', grade: 'B', success_text: '', attempts: 5, built: 3 },
+		]
+		const vm = mount(GradesPanel, { model: gradesModel({ grades: rows }) })
+		const text = (id) => queryIn(vm, `[data-grade-lane="${id}"] [data-grade-counts]`)
+		expect(text('bad-clock').textContent.trim()).toBe('no reading')
+		expect(text('no-built').textContent.trim()).toBe('no reading')
+		expect(text('has-both').textContent.trim()).toBe('3/5 built')
+		expect(document.body.textContent).not.toContain('0/0')
+		expect(document.body.textContent).not.toContain('5/5')
+	})
+
+	it('does not repeat counts when success_text already carries them', () => {
+		const vm = mount(GradesPanel, { model: gradesModel({ grades: sampleGrades() }) })
+		expect(queryIn(vm, '[data-grade-counts]')).toBeNull()
+		expect(document.body.textContent.match(/7\/9 built/g)).toHaveLength(1)
+	})
 })

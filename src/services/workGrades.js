@@ -68,13 +68,24 @@ function normalizeGrade(row) {
 	const built = cleanCount(row.built)
 	const probation = cleanFlag(row.probation) === true
 	const disabled = cleanFlag(row.disabled) === true
+	const successText = cleanText(row.success_text)
+	// The board's success_text is the source of truth for counts. Only fall
+	// back to attempts/built when it is absent, and never invent a count:
+	// a missing or "unknown" reading says "no reading", not "0/0" or "N/N".
+	let countsText = ''
+	if (!successText) {
+		countsText = attempts != null && built != null ? `${built}/${attempts} built` : 'no reading'
+	} else if (/^unknown\b/i.test(successText)) {
+		countsText = 'no reading'
+	}
 	return {
 		id,
+		countsText,
 		model: cleanText(row.model),
 		provider: cleanText(row.provider),
 		grade,
 		gradeClass: GRADE_CLASS[grade.replace(/[+-]$/, '')] || 'nc-tower-chip',
-		successText: cleanText(row.success_text),
+		successText,
 		verdictText: cleanText(row.verdict_text),
 		lastError: cleanText(row.last_error),
 		disabledReason: cleanText(row.disabled_reason),

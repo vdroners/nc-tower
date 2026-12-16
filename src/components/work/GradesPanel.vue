@@ -19,7 +19,7 @@
 				</div>
 				<p v-if="row.successText" class="nc-tower-muted nc-tower-work-lane__counts">{{ row.successText }}</p>
 				<p v-if="row.verdictText && row.verdictText !== '—'" class="nc-tower-muted nc-tower-work-lane__counts">verdicts {{ row.verdictText }}</p>
-				<p v-if="row.attempts != null" class="nc-tower-muted nc-tower-work-lane__counts">{{ row.built == null ? row.attempts : row.built }}/{{ row.attempts }} built</p>
+				<p v-if="row.countsText" class="nc-tower-muted nc-tower-work-lane__counts" data-grade-counts>{{ row.countsText }}</p>
 				<p v-if="row.lastError" class="nc-tower-muted nc-tower-work-lane__counts">last error: {{ row.lastError }}</p>
 				<p v-if="row.disabledReason" class="nc-tower-muted nc-tower-work-lane__counts">disabled: {{ row.disabledReason }}</p>
 			</article>
