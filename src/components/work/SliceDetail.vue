@@ -1,9 +1,13 @@
 <template>
 	<aside class="nc-tower-slice-detail" aria-label="Slice detail">
 		<h2>{{ model.id }}</h2>
+		<p class="nc-tower-slice-detail__snapshot" :data-stale="model.stale ? 'true' : 'false'">
+			<template v-if="model.stale">snapshot stale — {{ model.ageText }}</template><template v-else>snapshot {{ model.ageText }}</template>
+		</p>
 		<section aria-labelledby="slice-steps">
 			<h3 id="slice-steps">Steps</h3>
 			<p v-if="!model.stepsReading">no reading</p>
+			<p v-else-if="!model.steps.length">no steps</p>
 			<ol v-else class="nc-tower-slice-detail__steps">
 				<li v-for="step in model.steps" :key="step.key"
 					:data-current="step.current ? 'true' : 'false'"
@@ -13,6 +17,7 @@
 					<strong v-if="step.stateLabel"> — {{ step.stateLabel }}</strong>
 				</li>
 			</ol>
+			<p v-if="model.failedRounds.length" class="nc-tower-slice-detail__failed-rounds" data-failed-rounds="true"><strong>{{ model.failedRoundsLabel }}</strong></p>
 		</section>
 		<section aria-labelledby="slice-chain">
 			<h3 id="slice-chain">Chain</h3>
@@ -52,10 +57,20 @@ export default {
 			type: Object,
 			default: null,
 		},
+		/** Snapshot read_at (board.dispatch.read_at). */
+		readAt: {
+			type: [String, Number],
+			default: null,
+		},
+		/** Injectable clock (epoch ms). */
+		nowMs: {
+			type: Number,
+			default: null,
+		},
 	},
 	computed: {
 		model() {
-			return dispatchDetail(this.slice)
+			return dispatchDetail(this.slice, this.readAt, this.nowMs)
 		},
 	},
 }

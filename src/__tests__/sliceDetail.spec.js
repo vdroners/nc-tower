@@ -3,10 +3,10 @@ import Vue from 'vue'
 import SliceDetail from '../components/work/SliceDetail.vue'
 
 const mounted = []
-function mount(slice) {
+function mount(slice, extra = {}) {
 	const el = document.createElement('div')
 	document.body.appendChild(el)
-	const vm = new Vue({ render: (h) => h(SliceDetail, { props: { slice } }) }).$mount(el)
+	const vm = new Vue({ render: (h) => h(SliceDetail, { props: { slice, ...extra } }) }).$mount(el)
 	mounted.push(vm)
 	return vm
 }
@@ -36,9 +36,8 @@ describe('SliceDetail', () => {
 		const vm = mount(review())
 		const steps = vm.$el.querySelectorAll('.nc-tower-slice-detail__steps li')
 		expect(steps).toHaveLength(3)
-		expect(steps[0].textContent).toContain('failed')
-		expect(steps[1].textContent).toContain('failed')
-		expect(steps[1].getAttribute('data-failed')).toBe('true')
+		expect(vm.$el.querySelector('[data-failed-rounds]').textContent).toContain('Round 1 failed')
+		expect(vm.$el.querySelectorAll('[data-failed="true"]')).toHaveLength(0)
 		expect(steps[2].textContent).toContain('Round 2')
 		expect(steps[2].textContent).toContain('current')
 		expect(steps[2].getAttribute('data-current')).toBe('true')
@@ -73,5 +72,28 @@ describe('SliceDetail', () => {
 		expect(vm.$el.querySelector('#detail-markup')).toBeNull()
 		expect(vm.$el.querySelector('.nc-tower-slice-detail__upstream').textContent).toContain(markup)
 		expect(mount({}).$el.textContent).toContain('no reading')
+	})
+
+	it('shows the snapshot age and labels an old snapshot stale', () => {
+		const now = Date.parse('2026-12-15T12:00:00Z')
+		const fresh = mount(review(), { readAt: '2026-12-15T11:58:00Z', nowMs: now })
+		const freshLine = fresh.$el.querySelector('.nc-tower-slice-detail__snapshot')
+		expect(freshLine.getAttribute('data-stale')).toBe('false')
+		expect(freshLine.textContent).toContain('2m old')
+		const old = mount(review(), { readAt: '2026-12-15T10:00:00Z', nowMs: now })
+		const oldLine = old.$el.querySelector('.nc-tower-slice-detail__snapshot')
+		expect(oldLine.getAttribute('data-stale')).toBe('true')
+		expect(oldLine.textContent).toContain('snapshot stale')
+		expect(oldLine.textContent).toContain('2h old')
+		expect(mount(review()).$el.querySelector('.nc-tower-slice-detail__snapshot').textContent).toContain('no reading')
+	})
+
+	it('says no steps for an empty list and no reading for unparsable missing items', () => {
+		const empty = mount({ id: 'x', steps: [] })
+		expect(empty.$el.textContent).toContain('no steps')
+		const bad = mount({ id: 'x', missing_items: { foo: 1 } })
+		expect(bad.$el.querySelector('[data-check="missing"]').textContent).toContain('no reading')
+		const none = mount({ id: 'x', missing_items: [] })
+		expect(none.$el.querySelector('[data-check="missing"]').textContent).toContain('none')
 	})
 })
