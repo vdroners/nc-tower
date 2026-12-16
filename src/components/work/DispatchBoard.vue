@@ -7,7 +7,7 @@
 		</p>
 		<div class="nc-tower-dispatch-board__lists">
 			<NeedsSargeList :rows="needsRows" :now-ms="nowMs" />
-			<LandedList :rows="landedRows" />
+			<LandedList :rows="landedRows" :now-ms="nowMs" />
 			<AlertsList :rows="alertRows" :now-ms="nowMs" />
 		</div>
 		<div class="nc-tower-dispatch-board__columns">
@@ -26,17 +26,43 @@
 
 <script>
 import { dispatchBoard } from '../../services/dispatchBoard.js'
-import { needsSargeRows } from '../../services/workboard.js'
 import SliceCard from './SliceCard.vue'
 import NeedsSargeList from './NeedsSargeList.vue'
 import LandedList from './LandedList.vue'
 import AlertsList from './AlertsList.vue'
 
 /**
+ * @param {*} value
+ * @return {boolean}
+ */
+function isObject(value) {
+	return value != null && typeof value === 'object' && !Array.isArray(value)
+}
+
+/**
+ * One TFS-14 list from board.dispatch ({read, items}). Each list stands on its
+ * own read flag: read true with an items array is a reading (possibly empty);
+ * anything else (read false, items null, list missing) is null = "no reading".
+ *
+ * @param {object|null} dispatch board.dispatch
+ * @param {string} name needs_sarge | landed | alerts
+ * @return {Array<object>|null}
+ */
+function dispatchReading(dispatch, name) {
+	const list = dispatch ? dispatch[name] : null
+	if (!isObject(list) || list.read !== true || !Array.isArray(list.items)) {
+		return null
+	}
+	return list.items.filter(isObject)
+}
+
+/**
  * Detail view, Pipeline tab (TFS-16): the seven dispatcher columns
  * (queued … held) filled from the board.dispatch snapshot. Shows the
  * snapshot age (stale after 10 minutes) and "no reading" when no
- * snapshot arrived. Read-only; no action button is rendered here.
+ * snapshot arrived. Above the columns, the three TFS-14 lists (TFS-19):
+ * board.dispatch.needs_sarge, .landed and .alerts. Read-only; no action
+ * button is rendered here.
  */
 export default {
 	name: 'DispatchBoard',
@@ -56,26 +82,22 @@ export default {
 		model() {
 			return dispatchBoard(this.board, this.nowMs)
 		},
-		/** needs_sarge as sent, or null when the board did not carry a list (no reading, not "empty"). */
-		askList() {
+		/** board.dispatch as sent (also under board.data), or null. */
+		dispatch() {
 			let src = this.board && typeof this.board === 'object' ? this.board : null
-			if (src && !Array.isArray(src.needs_sarge) && src.data && typeof src.data === 'object') {
+			if (src && !isObject(src.dispatch) && isObject(src.data)) {
 				src = src.data
 			}
-			return src && Array.isArray(src.needs_sarge) ? needsSargeRows(src.needs_sarge) : null
+			return src && isObject(src.dispatch) ? src.dispatch : null
 		},
 		needsRows() {
-			return this.askList === null ? null : this.askList.filter((row) => row.alert === undefined)
-		},
-		alertRows() {
-			return this.askList === null ? null : this.askList.filter((row) => row.alert !== undefined)
+			return dispatchReading(this.dispatch, 'needs_sarge')
 		},
 		landedRows() {
-			if (!this.model.hasReading) {
-				return null
-			}
-			const landed = this.model.columns.find((column) => column.id === 'landed')
-			return landed ? landed.cards.map((card) => ({ id: card.id, title: card.id, branch: card.branch, stageLabel: card.statusLabel })) : []
+			return dispatchReading(this.dispatch, 'landed')
+		},
+		alertRows() {
+			return dispatchReading(this.dispatch, 'alerts')
 		},
 	},
 }
