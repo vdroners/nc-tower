@@ -5,6 +5,11 @@
 		<p v-else class="nc-tower-dispatch-board__snapshot" :data-stale="model.stale ? 'true' : 'false'">
 			<template v-if="model.stale">snapshot stale — {{ model.ageText }}</template><template v-else>snapshot {{ model.ageText }}</template><span v-if="model.truncated" class="nc-tower-muted"> · truncated</span>
 		</p>
+		<div class="nc-tower-dispatch-board__lists">
+			<NeedsSargeList :rows="needsRows" :now-ms="nowMs" />
+			<LandedList :rows="landedRows" />
+			<AlertsList :rows="alertRows" :now-ms="nowMs" />
+		</div>
 		<div class="nc-tower-dispatch-board__columns">
 			<section v-for="column in model.columns"
 				:key="column.id"
@@ -21,7 +26,11 @@
 
 <script>
 import { dispatchBoard } from '../../services/dispatchBoard.js'
+import { needsSargeRows } from '../../services/workboard.js'
 import SliceCard from './SliceCard.vue'
+import NeedsSargeList from './NeedsSargeList.vue'
+import LandedList from './LandedList.vue'
+import AlertsList from './AlertsList.vue'
 
 /**
  * Detail view, Pipeline tab (TFS-16): the seven dispatcher columns
@@ -31,7 +40,7 @@ import SliceCard from './SliceCard.vue'
  */
 export default {
 	name: 'DispatchBoard',
-	components: { SliceCard },
+	components: { SliceCard, NeedsSargeList, LandedList, AlertsList },
 	props: {
 		board: {
 			type: Object,
@@ -46,6 +55,27 @@ export default {
 	computed: {
 		model() {
 			return dispatchBoard(this.board, this.nowMs)
+		},
+		/** needs_sarge as sent, or null when the board did not carry a list (no reading, not "empty"). */
+		askList() {
+			let src = this.board && typeof this.board === 'object' ? this.board : null
+			if (src && !Array.isArray(src.needs_sarge) && src.data && typeof src.data === 'object') {
+				src = src.data
+			}
+			return src && Array.isArray(src.needs_sarge) ? needsSargeRows(src.needs_sarge) : null
+		},
+		needsRows() {
+			return this.askList === null ? null : this.askList.filter((row) => row.alert === undefined)
+		},
+		alertRows() {
+			return this.askList === null ? null : this.askList.filter((row) => row.alert !== undefined)
+		},
+		landedRows() {
+			if (!this.model.hasReading) {
+				return null
+			}
+			const landed = this.model.columns.find((column) => column.id === 'landed')
+			return landed ? landed.cards.map((card) => ({ id: card.id, title: card.id, branch: card.branch, stageLabel: card.statusLabel })) : []
 		},
 	},
 }
@@ -67,6 +97,17 @@ export default {
 .nc-tower-dispatch-board__snapshot {
 	margin: 0 0 12px;
 	color: var(--color-text-maxcontrast);
+}
+
+.nc-tower-dispatch-board__lists {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 16px;
+	margin: 0 0 12px;
+}
+
+.nc-tower-dispatch-board__lists > section {
+	flex: 1 1 220px;
 }
 
 .nc-tower-dispatch-board__columns {

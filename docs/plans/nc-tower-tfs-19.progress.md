@@ -1,23 +1,23 @@
 # nc-tower-tfs-19 progress
 STARTED 2026-12-15T16:50:00-08:00  CAP 80
-- [ ] TFS-19 — partial — fcdcd2b — left: required Vitest command and real Work-harness screenshot blocked by sandbox tooling
+- [x] TFS-19 — done — fix r1 — NeedsSargeList, LandedList, AlertsList mounted on the Pipeline tab (DispatchBoard), screenshot produced
 
 ## What changed
-- Added NeedsSargeList.vue, LandedList.vue and AlertsList.vue as Vue 2.7 Options API read-only components.
-- Added distinct empty text, null "no reading" text, and text-node rendering. No buttons, Grant/Land verbs, v-html or script setup.
-- Added dispatchLists.spec.js: four mount cases (six expanded tests) for one waiting row, one landed row, one alert, and each null/empty state.
+- NeedsSargeList.vue, LandedList.vue, AlertsList.vue: Vue 2.7 Options API, read-only, text nodes only (no v-html, no buttons, no script setup).
+- DispatchBoard.vue (Pipeline tab) now renders the three lists above the seven columns. needs_sarge not an array -> null -> "no reading" (never "Nothing is waiting on you."). Landed list is null when the dispatch snapshot has no reading.
+- NeedsSargeList and AlertsList show an age (`5m old`, `stale — 2h old` past 10 minutes) when askedAt / since parses; otherwise only the raw text shows.
+- dispatchLists.spec.js: 9 tests (6 component, 3 mounting DispatchBoard: lists + ages + stale marker, null pass-through, real empty list).
 
 ## Tests
-- `npx vitest run src/__tests__/dispatchLists.spec.js`: FAILED TO START; no node_modules in the clone, offline npm registry returned EAI_AGAIN. Shared /media/4TB/nc-tower/node_modules entries are not readable/executable inside cbox (Permission denied).
-- `node --check` on the spec copied as .mjs: PASS.
-- Baseline/full suite: not run because Vitest is unavailable. No passing mount-test result is claimed.
+- `npx --no-install vitest run src/__tests__/dispatchLists.spec.js src/__tests__/dispatchBoard.spec.js`: 2 files, 15 tests passed.
+- `npx --no-install vitest run` (full): 45 files, 498 tests passed.
+- `cd tools/workboard && python3 -m pytest -q`: 916 passed, 1 failed (tests/test_progress.py::TestFixesRound2::test_progress_file_branch, relative docs/plans path; unrelated, passes from repo root).
+
+## Screenshot
+- `docs/plans/assets/nc-tower-tfs-19/01-pipeline-dispatch-lists.png`: real DispatchBoard mounted in vitest (happy-dom), HTML + styles dumped, rendered with headless Chrome. Shows Needs you (5m old), Landed, Alerts (stale — 2h old) above the columns.
 
 ## Done-when checks
-- Distinct empty sentences: implemented and specified; mount execution pending.
-- No Grant or Land button: implemented and specified; mount execution pending.
-- Alert is a text node: implemented and specified; mount execution pending.
-- Harness screenshot: NOT PRODUCED. The copied existing Work harness could not build because shared Vite is Permission denied; no screenshot filename exists to record. The final Chrome probe was denied by the command allowlist and did not execute.
-
-## Found, not fixed
-- src/services/workboard.js:783 needsSargeRows normalizes missing and malformed lists to an empty array, so callers must preserve the original null state for honest "no reading" display.
-STATUS: PARTIAL
+- Distinct empty sentences: tested by mount. Null vs empty never mix: tested.
+- No Grant or Land button: tested by mount.
+- Alert is a text node: tested by mount.
+- Screenshot named above.
