@@ -28,8 +28,14 @@
 
 				<RunningNow :board="runningBoard" />
 
-				<WorkNextUp v-if="view !== 'detail' || tab !== 'queue'" :model="nextModel" @open-queue="openTab('queue')" />
+				<WorkNextUp v-if="view !== 'detail' || (tab !== 'queue' && tab !== 'free' && tab !== 'pipeline')" :model="nextModel" @open-queue="openTab('queue')" />
 				<WorkQueueTab v-if="view === 'detail' && tab === 'queue'" :model="queueModel" />
+				<template v-else-if="view === 'detail' && tab === 'free'">
+					<FreeHealthPanel :board="sourceBoard" />
+					<FreeRouteTab :board="sourceBoard" />
+				</template>
+				<DispatchBoard v-else-if="view === 'detail' && tab === 'pipeline'" :board="sourceBoard" />
+				<p v-else-if="view === 'detail' && tab === 'ship'" class="nc-tower-work-detail-placeholder">Not on this page yet</p>
 
 				<StatusBanner v-if="header.stale"
 					level="crit"
@@ -40,6 +46,8 @@
 				<FreeLanesPanel :free-panel="freePanel" @refresh="load" />
 
 				<HeldMergeBatches :model="heldMergeModel" @refresh="load" />
+
+				<GradesPanel :model="gradesModel" @refresh="load" />
 
 				<div class="nc-tower-work-filters">
 					<label class="nc-tower-work-filter">
@@ -186,10 +194,14 @@ import NcTowerIcon from '../components/NcTowerIcon.vue'
 import Section from '../components/Section.vue'
 import SeverityDot from '../components/SeverityDot.vue'
 import StatusBanner from '../components/StatusBanner.vue'
+import FreeHealthPanel from '../components/work/FreeHealthPanel.vue'
 import FreeLanesPanel from '../components/work/FreeLanesPanel.vue'
 import HeldMergeBatches from '../components/work/HeldMergeBatches.vue'
+import GradesPanel from '../components/work/GradesPanel.vue'
 import WorkControlDialog from '../components/WorkControlDialog.vue'
 import FreeRouteStrip from '../components/work/FreeRouteStrip.vue'
+import DispatchBoard from '../components/work/DispatchBoard.vue'
+import FreeRouteTab from '../components/work/FreeRouteTab.vue'
 import NeedsYou from '../components/work/NeedsYou.vue'
 import RunningNow from '../components/work/RunningNow.vue'
 import WorkShell from '../components/work/WorkShell.vue'
@@ -203,6 +215,7 @@ import Poller from '../services/poll.js'
 import { needsYouRows, verdictFor } from '../services/workNeeds.js'
 import { buildFreePanel } from '../services/workFree.js'
 import { heldBatchesModel } from '../services/workHolds.js'
+import { gradesModel } from '../services/workGrades.js'
 import { money } from '../services/workUsage.js'
 import {
 	BUILDER_OPTIONS,
@@ -279,7 +292,9 @@ function writeFilters(value) {
 export default {
 	name: 'Work',
 	components: {
+		FreeHealthPanel,
 		FreeLanesPanel,
+		GradesPanel,
 		HeldMergeBatches,
 		NcLoadingIcon,
 		NcNoteCard,
@@ -290,6 +305,8 @@ export default {
 		StatusBanner,
 		WorkControlDialog,
 		FreeRouteStrip,
+		DispatchBoard,
+		FreeRouteTab,
 		NeedsYou,
 		WorkHeader,
 		WorkNextUp,
@@ -336,9 +353,9 @@ export default {
 				queueChips: withoutRetiredFuChips(info.queueChips),
 			}
 		},
-		/** Detail tabs owned by WorkShell. This slice registers Queue. */
+		/** Detail tabs owned by WorkShell. Free and Pipeline sit alongside Queue. */
 		detailTabs() {
-			return [{ id: 'queue', label: 'Queue' }]
+			return [{ id: 'queue', label: 'Queue' }, { id: 'free', label: 'Free' }, { id: 'pipeline', label: 'Pipeline' }]
 		},
 		nextModel() {
 			return nextUp(this.sourceBoard)
@@ -351,6 +368,9 @@ export default {
 		},
 		heldMergeModel() {
 			return heldBatchesModel(this.sourceBoard)
+		},
+		gradesModel() {
+			return gradesModel(this.sourceBoard)
 		},
 		sections() {
 			return buildSections(this.board, Date.now())
@@ -797,16 +817,26 @@ export default {
 		},
 		/**
 		 * Detail / Free route is owned by the WP-U0 switch (`?view=&tab=`).
-		 * Until that shell lands this sets the URL and tells the parent.
+		 * The strip opens the tab in the shell (rendered view follows) and
+		 * keeps the legacy `navigate` emit the parent was promised.
 		 */
 		openFreeRoute() {
+			const slot = this.$children.find((child) => child.$options.name === 'WorkShell')
+			if (slot && typeof slot.openTab === 'function') {
+				slot.openTab('free')
+			}
 			this.goTo('detail', 'free')
 		},
 		/**
 		 * Read-only rows (STOP, pushdeploy, alerts) go to Detail, Ship tab.
 		 */
 		openDetail(row) {
-			this.goTo('detail', row && (row.kind === 'stop' || row.kind === 'pushdeploy') ? 'ship' : 'pipeline')
+			const tab = row && (row.kind === 'stop' || row.kind === 'pushdeploy') ? 'ship' : 'pipeline'
+			const slot = this.$children.find((child) => child.$options.name === 'WorkShell')
+			if (slot && typeof slot.openTab === 'function') {
+				slot.openTab(tab)
+			}
+			this.goTo('detail', tab)
 		},
 		goTo(view, tab) {
 			const params = new URLSearchParams(window.location.search)

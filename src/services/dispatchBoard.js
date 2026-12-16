@@ -1,0 +1,299 @@
+/**
+ * Dispatch board view-model (TFS-16).
+ *
+ * Turns the optional board.dispatch block (TFS-13 collector, TFS-15
+ * allowlist) into seven pipeline columns of slice cards. Read-only:
+ * this module copies text the snapshot already carries and never
+ * builds HTML, grants, or decides a land. A missing block, or a null
+ * slices list, is "no reading" — never a made-up zero.
+ */
+
+export const DISPATCH_COLUMNS = Object.freeze([
+	{ id: 'queued', label: 'Queued' },
+	{ id: 'building', label: 'Building' },
+	{ id: 'review', label: 'Review' },
+	{ id: 'fix', label: 'Fix' },
+	{ id: 'merging', label: 'Merging' },
+	{ id: 'landed', label: 'Landed' },
+	{ id: 'held', label: 'Held' },
+])
+
+/** A snapshot older than this is labelled stale. */
+export const STALE_AFTER_MS = 10 * 60 * 1000
+
+const COLUMN_LABEL = {}
+for (const column of DISPATCH_COLUMNS) {
+	COLUMN_LABEL[column.id] = column.label
+}
+
+/**
+ * @param {*} value
+ * @return {boolean}
+ */
+function plainObject(value) {
+	return value != null && typeof value === 'object' && !Array.isArray(value)
+}
+
+/**
+ * @param {*} value
+ * @return {string}
+ */
+function text(value) {
+	return typeof value === 'string' ? value.trim() : ''
+}
+
+/**
+ * @param {number} [nowMs]
+ * @return {number}
+ */
+function finiteNow(nowMs) {
+	// null/undefined are "no clock given", not 0 (Number(null) === 0).
+	if (nowMs === null || nowMs === undefined || nowMs === '') {
+		return Date.now()
+	}
+	const n = Number(nowMs)
+	return Number.isFinite(n) ? n : Date.now()
+}
+
+/**
+ * Snapshot read time as epoch ms. Accepts epoch seconds, epoch ms,
+ * a numeric string, or a date string. Anything else is no reading.
+ *
+ * @param {*} value
+ * @return {number|null}
+ */
+export function parseReadAt(value) {
+	if (typeof value === 'number' && Number.isFinite(value)) {
+		if (value > 1e12) {
+			return value
+		}
+		if (value > 1e9) {
+			return value * 1000
+		}
+		return null
+	}
+	if (typeof value === 'string' && value.trim()) {
+		const trimmed = value.trim()
+		if (/^\d+$/.test(trimmed)) {
+			return parseReadAt(Number(trimmed))
+		}
+		const ms = Date.parse(trimmed)
+		return Number.isNaN(ms) ? null : ms
+	}
+	return null
+}
+
+/**
+ * @param {number|null} ageMs
+ * @return {string}
+ */
+export function formatAge(ageMs) {
+	if (ageMs == null || !Number.isFinite(ageMs)) {
+		return 'age unknown'
+	}
+	const seconds = Math.max(0, Math.floor(ageMs / 1000))
+	if (seconds < 60) {
+		return `${seconds}s old`
+	}
+	const minutes = Math.floor(seconds / 60)
+	if (minutes < 60) {
+		return `${minutes}m old`
+	}
+	const hours = Math.floor(minutes / 60)
+	const rest = minutes % 60
+	return rest ? `${hours}h ${rest}m old` : `${hours}h old`
+}
+
+/**
+ * Age of a list row time (TFS-14 `since` / `ts`) against the clock.
+ * Null when the time does not parse: the caller shows the raw text and
+ * no age, never an invented one or a zero.
+ *
+ * @param {*} value row time as sent
+ * @param {number|null} [nowMs] injectable clock (epoch ms)
+ * @return {{text: string, stale: boolean}|null}
+ */
+export function rowAge(value, nowMs) {
+	const at = parseReadAt(value)
+	if (at == null) {
+		return null
+	}
+	const age = Math.max(0, finiteNow(nowMs) - at)
+	return { text: formatAge(age), stale: age > STALE_AFTER_MS }
+}
+
+/**
+ * @param {object|null} step
+ * @return {string}
+ */
+function stepLabelOf(step) {
+	if (!plainObject(step)) {
+		return ''
+	}
+	const label = text(step.label)
+	if (label) {
+		return label
+	}
+	const name = text(step.name)
+	if (!name) {
+		return ''
+	}
+	const round = typeof step.round === 'number' && Number.isFinite(step.round) ? Math.trunc(step.round) : null
+	return round != null ? `${name} r${round}` : name
+}
+
+/**
+ * @param {object|null} waiting
+ * @return {string}
+ */
+function waitingTextOf(waiting) {
+	if (!plainObject(waiting)) {
+		return ''
+	}
+	const body = text(waiting.text)
+	if (body) {
+		return body
+	}
+	const kind = text(waiting.kind)
+	return kind && kind !== 'none' ? kind : ''
+}
+
+/**
+ * @param {*} rescue
+ * @return {{rescued: boolean, text: string}}
+ */
+function rescueOf(rescue) {
+	if (!plainObject(rescue)) {
+		return { rescued: false, text: '' }
+	}
+	const id = text(rescue.id)
+	const at = text(rescue.at) || text(rescue.time)
+	const why = text(rescue.why)
+	if (!id && !at && !why) {
+		return { rescued: false, text: '' }
+	}
+	const parts = ['rescued']
+	if (why) {
+		parts.push(why)
+	}
+	if (id) {
+		parts.push(id)
+	}
+	if (at) {
+		parts.push(at)
+	}
+	return { rescued: true, text: parts.join(' · ') }
+}
+
+/**
+ * @param {object|null} pos
+ * @return {string}
+ */
+function queuePosOf(pos) {
+	if (!plainObject(pos)) {
+		return ''
+	}
+	const n = typeof pos.pos === 'number' && Number.isFinite(pos.pos) ? Math.trunc(pos.pos) : null
+	const parts = []
+	if (n != null) {
+		const total = typeof pos.of === 'number' && Number.isFinite(pos.of) ? Math.trunc(pos.of) : null
+		parts.push(total != null ? `${n} of ${total}` : String(n))
+	}
+	if (text(pos.lane)) {
+		parts.push(text(pos.lane))
+	}
+	if (text(pos.role)) {
+		parts.push(text(pos.role))
+	}
+	return parts.join(' · ')
+}
+
+/**
+ * One snapshot slice as a card view-model, or null when the row has
+ * no id or no column this board owns. Unknown columns are left out
+ * rather than guessed at.
+ *
+ * @param {*} raw
+ * @return {object|null}
+ */
+export function sliceCard(raw) {
+	if (!plainObject(raw)) {
+		return null
+	}
+	const id = text(raw.id)
+	const column = text(raw.column)
+	if (!id || !COLUMN_LABEL[column]) {
+		return null
+	}
+	const land = plainObject(raw.land) ? raw.land : null
+	const rescue = rescueOf(raw.free_rescue)
+	return {
+		id,
+		column,
+		statusLabel: COLUMN_LABEL[column],
+		stepLabel: stepLabelOf(raw.step),
+		waitingText: waitingTextOf(raw.waiting),
+		priority: text(raw.priority),
+		branch: text(raw.branch),
+		landState: land ? text(land.state) : '',
+		queuePosText: queuePosOf(raw.queue_pos),
+		rescued: rescue.rescued,
+		rescueText: rescue.text,
+	}
+}
+
+/**
+ * Seven-column board model for the Pipeline tab.
+ *
+ * @param {object|null} board raw board body, or its {data} wrapper
+ * @param {number} [nowMs] injectable clock for tests
+ * @return {object}
+ */
+export function dispatchBoard(board, nowMs) {
+	const now = finiteNow(nowMs)
+	let src = plainObject(board) ? board : null
+	if (src && !plainObject(src.dispatch) && plainObject(src.data)) {
+		src = src.data
+	}
+	const dispatch = src && plainObject(src.dispatch) ? src.dispatch : null
+	const columns = DISPATCH_COLUMNS.map((column) => ({
+		id: column.id,
+		label: column.label,
+		cards: [],
+	}))
+	const noReading = {
+		reported: dispatch != null,
+		hasReading: false,
+		stale: false,
+		ageMs: null,
+		ageText: 'no reading',
+		readAtMs: dispatch ? parseReadAt(dispatch.read_at) : null,
+		count: 0,
+		truncated: dispatch ? dispatch.truncated === true : false,
+		columns,
+	}
+	if (!dispatch || dispatch.read === false || !Array.isArray(dispatch.slices)) {
+		return noReading
+	}
+	const readAtMs = parseReadAt(dispatch.read_at)
+	const ageMs = readAtMs == null ? null : Math.max(0, now - readAtMs)
+	const byColumn = new Map(columns.map((column) => [column.id, column.cards]))
+	for (const raw of dispatch.slices) {
+		const card = sliceCard(raw)
+		if (card) {
+			byColumn.get(card.column).push(card)
+		}
+	}
+	const count = columns.reduce((sum, column) => sum + column.cards.length, 0)
+	return {
+		reported: true,
+		hasReading: true,
+		stale: ageMs != null && ageMs > STALE_AFTER_MS,
+		ageMs,
+		ageText: formatAge(ageMs),
+		readAtMs,
+		count,
+		truncated: dispatch.truncated === true,
+		columns,
+	}
+}

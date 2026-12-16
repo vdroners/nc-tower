@@ -1013,6 +1013,100 @@ def _san_spec(spec: Any, v: Any, key: str | None = None) -> Any:
     return _DROP
 
 
+_FH_LANE_STR = ("lane", "provider", "model", "disabled_reason", "role", "cooldown_until", "last_success",
+                "model_origin", "switch_skip", "brief_cap_source")
+_FH_LANE_NUM = ("used_today", "limit_today", "provider_used_today", "provider_limit_today", "brief_cap")
+_FH_STAMP_STR = ("profile", "status", "source", "seen")
+_FH_STAMP_NUM = ("util_5h", "weekly", "age_min")
+_FH_AUTO_STR = ("reason", "checked")
+_FH_AUTO_NUM = ("rate", "n", "landed", "on_at", "off_below", "min_n")
+
+
+def _fh_pick(obj: dict[str, Any], strs: tuple[str, ...], nums: tuple[str, ...], bools: tuple[str, ...]) -> dict[str, Any]:
+    out = _sanitize_str_fields(obj, strs, 140)
+    for key in nums:
+        if key in obj:
+            v = _sanitize_nullable_num(obj[key])
+            if v is not _DROP:
+                out[key] = v
+    for key in bools:
+        if key in obj:
+            v = _sanitize_nullable_bool(obj[key])
+            if v is not _DROP:
+                out[key] = v
+    return out
+
+
+def _sanitize_free_health(raw: dict[str, Any]) -> dict[str, Any]:
+    """TFS-1 allowlist for board.free_health. Unknown keys are dropped."""
+    out = _sanitize_str_fields(raw, ("generated", "day"), 140)
+    v = _sanitize_num(raw.get("generated_epoch"))
+    if v is not None:
+        out["generated_epoch"] = v
+    if isinstance(raw.get("switches"), dict):
+        out["switches"] = _fh_pick(raw["switches"], (), (), ("skip_training_hosts", "allow_chinese_models"))
+    if isinstance(raw.get("auto_split"), dict):
+        out["auto_split"] = _fh_pick(raw["auto_split"], _FH_AUTO_STR, _FH_AUTO_NUM, ("enabled", "master"))
+    if isinstance(raw.get("retire_candidates"), list):
+        out["retire_candidates"] = [
+            (_sanitize_str(x, "retire")[:140] if isinstance(x, str) else
+             _fh_pick(x, ("lane", "model", "reason"), ("n", "rate"), ()))
+            for x in raw["retire_candidates"][:200] if isinstance(x, (str, dict))]
+    if isinstance(raw.get("claude_stamps"), list):
+        out["claude_stamps"] = [_fh_pick(x, _FH_STAMP_STR, _FH_STAMP_NUM, ("overage", "stale"))
+                                for x in raw["claude_stamps"][:10] if isinstance(x, dict)]
+    if isinstance(raw.get("lanes"), list):
+        lanes = []
+        for x in raw["lanes"][:200]:
+            if not isinstance(x, dict):
+                continue
+            row = _fh_pick(x, _FH_LANE_STR, _FH_LANE_NUM, ("enabled", "timeout_disabled"))
+            t = x.get("trains_on_prompts")
+            if isinstance(t, bool):
+                row["trains_on_prompts"] = t
+            elif isinstance(t, str):
+                row["trains_on_prompts"] = _sanitize_str(t, "trains_on_prompts")[:140]
+            if "hold" in x:
+                row["hold"] = _fh_pick(x["hold"], ("kind", "until", "reason"), (), ()) if isinstance(x["hold"], dict) else None
+            lanes.append(row)
+        out["lanes"] = lanes
+    _sanitize_free_reports(raw, out)
+    return out
+
+
+def _fh_str_list(raw: Any, cap: int) -> list[str]:
+    return [_sanitize_str(x, "free_health")[:140] for x in raw[:cap] if isinstance(x, str)]
+
+
+def _sanitize_free_reports(raw: dict[str, Any], out: dict[str, Any]) -> None:
+    """TFS-4 allowlist: builder_order, bench, catalog. bench/catalog None stays None (no reading)."""
+    if "builder_order" in raw:
+        bo = raw["builder_order"]
+        out["builder_order"] = _fh_str_list(bo, 200) if isinstance(bo, list) else None
+    if "bench" in raw:
+        b = raw["bench"]
+        if isinstance(b, dict):
+            bench = _fh_pick(b, ("file", "date", "stamp"), (), ())
+            if isinstance(b.get("lanes"), list):
+                bench["lanes"] = [_fh_pick(x, ("lane",), ("passes", "runs", "wall_s", "cap"), ())
+                                  for x in b["lanes"][:200] if isinstance(x, dict)]
+            if isinstance(b.get("retire_candidates"), list):
+                bench["retire_candidates"] = _fh_str_list(b["retire_candidates"], 200)
+            out["bench"] = bench
+        else:
+            out["bench"] = None
+    if "catalog" in raw:
+        c = raw["catalog"]
+        if isinstance(c, dict):
+            cat = _fh_pick(c, ("file", "date", "generated_at"), ("count",), ("truncated",))
+            if isinstance(c.get("candidates"), list):
+                cat["candidates"] = [_fh_pick(x, ("provider", "model"), (), ())
+                                     for x in c["candidates"][:30] if isinstance(x, dict)]
+            out["catalog"] = cat
+        else:
+            out["catalog"] = None
+
+
 def _sanitize_blocks(raw: dict[str, Any], specs: dict[str, Any], out: dict[str, Any]) -> None:
     for name, spec in specs.items():
         if name in raw:
@@ -1086,6 +1180,220 @@ def _sanitize_triage(obj: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+# TFS-15. board.dispatch field allowlist. Caps follow the collector (TFS-13/14).
+# A null list stays null ("no reading"). An empty list stays empty ("none").
+# This copies fields. It does not grant, land, or read the queue file.
+_DISPATCH_COLUMNS = frozenset({"queued", "building", "review", "fix", "merging", "landed", "held"})
+_DISPATCH_SLICE_CAP = 300
+_DISPATCH_LANDED_CAP = 50
+_DISPATCH_LIST_CAP = 100
+
+
+def _d_put_str(out: dict[str, Any], src: dict[str, Any], key: str, cap: int) -> None:
+    """Keep a string the allowlist names. None stays None. Mask, then cut."""
+    if key not in src:
+        return
+    v = _sanitize_nullable_str(src[key], key)
+    if v is _DROP:
+        return
+    out[key] = None if v is None else v[:cap]
+
+
+def _d_put_int(out: dict[str, Any], src: dict[str, Any], key: str) -> None:
+    if key not in src:
+        return
+    v = src[key]
+    if v is None or _is_int(v):
+        out[key] = v
+
+
+def _d_put_bool(out: dict[str, Any], src: dict[str, Any], key: str) -> None:
+    if key not in src:
+        return
+    v = _sanitize_nullable_bool(src[key])
+    if v is not _DROP:
+        out[key] = v
+
+
+def _d_obj(src: Any, fill) -> Any:
+    """None stays None. Any other non-object is dropped. An empty object is dropped."""
+    if src is None:
+        return None
+    if not isinstance(src, dict):
+        return _DROP
+    out: dict[str, Any] = {}
+    fill(out, src)
+    return out if out else _DROP
+
+
+def _d_fill_inputs(out: dict[str, Any], src: dict[str, Any]) -> None:
+    _d_put_bool(out, src, "chains")
+    _d_put_bool(out, src, "tick_state")
+    _d_put_bool(out, src, "held")
+
+
+def _d_fill_step(out: dict[str, Any], src: dict[str, Any]) -> None:
+    _d_put_str(out, src, "name", 20)
+    _d_put_str(out, src, "label", 40)
+    _d_put_int(out, src, "round")
+
+
+def _d_fill_waiting(out: dict[str, Any], src: dict[str, Any]) -> None:
+    _d_put_str(out, src, "kind", 40)
+    _d_put_str(out, src, "text", 140)
+
+
+def _d_fill_land(out: dict[str, Any], src: dict[str, Any]) -> None:
+    _d_put_str(out, src, "state", 40)
+    _d_put_bool(out, src, "allow_sensitive_land")
+    _d_put_str(out, src, "allow_sensitive_land_by", 80)
+    _d_put_str(out, src, "requires", 120)
+    _d_put_str(out, src, "push_policy", 20)
+
+
+def _d_fill_rescue(out: dict[str, Any], src: dict[str, Any]) -> None:
+    # Collector writes the rescue time as "at". "time" is accepted too.
+    _d_put_str(out, src, "id", 80)
+    _d_put_str(out, src, "at", 32)
+    _d_put_str(out, src, "time", 32)
+    _d_put_str(out, src, "why", 120)
+
+
+def _d_fill_pos(out: dict[str, Any], src: dict[str, Any]) -> None:
+    _d_put_int(out, src, "pos")
+    _d_put_int(out, src, "of")
+    _d_put_str(out, src, "lane", 40)
+    _d_put_str(out, src, "role", 40)
+
+
+def _d_fill_need(out: dict[str, Any], src: dict[str, Any]) -> None:
+    _d_put_str(out, src, "id", 100)
+    _d_put_str(out, src, "kind", 40)
+    _d_put_str(out, src, "slice", 80)
+    _d_put_str(out, src, "branch", 80)
+    _d_put_str(out, src, "repo", 60)
+    _d_put_str(out, src, "since", 32)
+    _d_put_str(out, src, "detail", 160)
+
+
+def _d_fill_landed_item(out: dict[str, Any], src: dict[str, Any]) -> None:
+    _d_put_str(out, src, "slice", 80)
+    _d_put_str(out, src, "outcome", 40)
+    _d_put_str(out, src, "branch", 80)
+    _d_put_str(out, src, "repo", 60)
+    _d_put_str(out, src, "commit", 40)
+    _d_put_str(out, src, "ts", 32)
+    _d_put_str(out, src, "note", 120)
+
+
+def _d_fill_alert(out: dict[str, Any], src: dict[str, Any]) -> None:
+    _d_put_str(out, src, "id", 100)
+    _d_put_str(out, src, "kind", 40)
+    _d_put_str(out, src, "severity", 40)
+    _d_put_str(out, src, "slice", 80)
+    _d_put_str(out, src, "ts", 32)
+    _d_put_str(out, src, "text", 160)
+
+
+def _d_put_obj(out: dict[str, Any], src: dict[str, Any], key: str, fill) -> None:
+    if key not in src:
+        return
+    cleaned = _d_obj(src[key], fill)
+    if cleaned is not _DROP:
+        out[key] = cleaned
+
+
+def _sanitize_dispatch_slice(row: dict[str, Any]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    _d_put_str(out, row, "id", 80)
+    column = row.get("column")
+    if isinstance(column, str) and column in _DISPATCH_COLUMNS:
+        out["column"] = column
+    _d_put_obj(out, row, "step", _d_fill_step)
+    _d_put_int(out, row, "round")
+    _d_put_obj(out, row, "waiting", _d_fill_waiting)
+    _d_put_str(out, row, "priority", 40)
+    _d_put_str(out, row, "repo", 60)
+    _d_put_str(out, row, "branch", 80)
+    _d_put_str(out, row, "chain", 60)
+    _d_put_obj(out, row, "land", _d_fill_land)
+    _d_put_obj(out, row, "free_rescue", _d_fill_rescue)
+    _d_put_bool(out, row, "self_review")
+    _d_put_obj(out, row, "queue_pos", _d_fill_pos)
+    return out
+
+
+def _dispatch_items(items: list[Any], fill, cap: int) -> list[dict[str, Any]]:
+    kept: list[dict[str, Any]] = []
+    for row in items[:cap]:
+        if not isinstance(row, dict):
+            continue
+        cleaned: dict[str, Any] = {}
+        fill(cleaned, row)
+        if cleaned:
+            kept.append(cleaned)
+    return kept
+
+
+def _dispatch_reading(value: Any, fill, cap: int) -> Any:
+    """needs_sarge / landed / alerts. items null stays null. Over-cap marks truncated."""
+    if value is None:
+        return None
+    if not isinstance(value, dict):
+        return _DROP
+    out: dict[str, Any] = {}
+    _d_put_bool(out, value, "read")
+    if "items" in value:
+        items = value["items"]
+        if items is None:
+            out["items"] = None
+        elif isinstance(items, list):
+            out["items"] = _dispatch_items(items, fill, cap)
+            if len(items) > cap:
+                out["truncated"] = True
+    if "truncated" not in out:
+        _d_put_bool(out, value, "truncated")
+    if "count" in value and _is_int(value["count"]) and value["count"] >= 0:
+        out["count"] = value["count"]
+    return out
+
+
+def _sanitize_dispatch(raw: Any) -> Any:
+    """Allowlist for board.dispatch. Unknown keys are dropped, never forwarded."""
+    if not isinstance(raw, dict):
+        return _DROP
+    out: dict[str, Any] = {}
+    if "schema" in raw and _is_int(raw["schema"]):
+        out["schema"] = raw["schema"]
+    _d_put_int(out, raw, "read_at")
+    _d_put_int(out, raw, "queue_mtime")
+    _d_put_bool(out, raw, "read")
+    if "count" in raw and _is_int(raw["count"]) and raw["count"] >= 0:
+        out["count"] = raw["count"]
+    _d_put_bool(out, raw, "truncated")
+    _d_put_obj(out, raw, "inputs", _d_fill_inputs)
+    if "slices" in raw:
+        slices = raw["slices"]
+        if slices is None:
+            out["slices"] = None
+        elif isinstance(slices, list):
+            out["slices"] = [row for row in
+                             (_sanitize_dispatch_slice(item) for item in slices[:_DISPATCH_SLICE_CAP]
+                              if isinstance(item, dict)) if row]
+            if len(slices) > _DISPATCH_SLICE_CAP:
+                out["truncated"] = True
+    for name, fill, cap in (
+        ("needs_sarge", _d_fill_need, _DISPATCH_LIST_CAP),
+        ("landed", _d_fill_landed_item, _DISPATCH_LANDED_CAP),
+        ("alerts", _d_fill_alert, _DISPATCH_LIST_CAP),
+    ):
+        if name in raw:
+            cleaned = _dispatch_reading(raw[name], fill, cap)
+            if cleaned is not _DROP:
+                out[name] = cleaned
+    return out
+
+
 def sanitize_workboard(raw: dict[str, Any]) -> dict[str, Any]:
     cleaned: dict[str, Any] = {}
 
@@ -1141,6 +1449,10 @@ def sanitize_workboard(raw: dict[str, Any]) -> dict[str, Any]:
     if "freetier" in raw and isinstance(raw["freetier"], dict):
         cleaned["freetier"] = _sanitize_freetier(raw["freetier"])
 
+    # free_health (TFS-1): optional obj. Unknown keys are dropped.
+    if isinstance(raw.get("free_health"), dict):
+        cleaned["free_health"] = _sanitize_free_health(raw["free_health"])
+
     # WP-D3/D2/D4 blocks: accounts, pipeline, triage, pushdeploy (all optional).
     _sanitize_blocks(raw, TOP_LEVEL_BLOCK_SPECS, cleaned)
     # pipeline/triage follow the D2 collector shape (counts.total, in_flight, items, digest rows).
@@ -1148,6 +1460,12 @@ def sanitize_workboard(raw: dict[str, Any]) -> dict[str, Any]:
         cleaned["pipeline"] = _sanitize_pipeline(raw["pipeline"])
     if isinstance(raw.get("triage"), dict):
         cleaned["triage"] = _sanitize_triage(raw["triage"])
+
+    # TFS-15: board.dispatch reaches the existing GET only through this allowlist.
+    if "dispatch" in raw:
+        block = _sanitize_dispatch(raw["dispatch"])
+        if block is not _DROP:
+            cleaned["dispatch"] = block
 
     return cleaned
 

@@ -94,6 +94,9 @@
 				@pointerup="endHold"
 				@pointerleave="endHold"
 				@pointercancel="endHold"
+				@keydown="onHoldKey"
+				@keyup="onHoldKeyUp"
+				@blur="endHold"
 				@click.prevent>
 				Hold to confirm
 			</NcButton>
@@ -119,8 +122,10 @@ import { GRADE_SCALE, HOLD_MS } from '../services/workboardCommands.js'
  *
  * The parent owns the draft and keys this component by the item id, so a
  * draft cannot follow the operator onto another row (trap 8). Stop on a
- * phone uses a pointer timer: letting go early cancels, and a click does
- * not send. NcDialog supplies Escape, focus trap, and the themed shell.
+ * phone uses a hold timer — pointer or keyboard (Enter/Space) — so the
+ * confirm is reachable without a pointer: holding the key runs the same
+ * timer, releasing early cancels, and a plain click does not send.
+ * NcDialog supplies Escape, focus trap, and the themed shell.
  */
 export default {
 	name: 'WorkControlDialog',
@@ -196,13 +201,34 @@ export default {
 				this.endHold()
 			}
 		},
+		// The hold control is replaced when the layout leaves phone width or
+		// the dialog kind changes; the replacement has no release handler, so
+		// a live timer would otherwise fire with nothing left to cancel it.
+		phone() {
+			this.endHold()
+		},
+		kind() {
+			this.endHold()
+		},
 	},
 	mounted() {
+		// A key or pointer released outside the page never reaches the button,
+		// so window blur and a hidden page both count as letting go.
+		this.onWindowBlur = () => this.endHold()
+		this.onVisibility = () => {
+			if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+				this.endHold()
+			}
+		}
+		window.addEventListener('blur', this.onWindowBlur)
+		document.addEventListener('visibilitychange', this.onVisibility)
 		if (this.open) {
 			this.queueFocus()
 		}
 	},
 	beforeDestroy() {
+		window.removeEventListener('blur', this.onWindowBlur)
+		document.removeEventListener('visibilitychange', this.onVisibility)
 		this.endHold()
 	},
 	methods: {
@@ -281,6 +307,32 @@ export default {
 				clearTimeout(this.holdTimer)
 				this.holdTimer = null
 			}
+		},
+		/**
+		 * Keyboard path for the compact stop control: holding Enter or Space
+		 * runs the same timer as a pointer hold, so the confirm is reachable
+		 * without a pointer. Key repeat must not restart the timer.
+		 * @param {KeyboardEvent} event
+		 */
+		onHoldKey(event) {
+			if (!event || event.repeat || (event.key !== 'Enter' && event.key !== ' ' && event.key !== 'Spacebar')) {
+				return
+			}
+			if (event.preventDefault) {
+				event.preventDefault()
+			}
+			this.startHold(null)
+		},
+		/**
+		 * Releasing Enter or Space before the timer fires cancels, exactly
+		 * like letting go of a pointer hold early.
+		 * @param {KeyboardEvent} event
+		 */
+		onHoldKeyUp(event) {
+			if (!event || (event.key !== 'Enter' && event.key !== ' ' && event.key !== 'Spacebar')) {
+				return
+			}
+			this.endHold()
 		},
 	},
 }

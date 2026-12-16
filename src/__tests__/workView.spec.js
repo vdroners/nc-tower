@@ -192,6 +192,7 @@ describe('Work view', () => {
 	it('renders the sections in order and the header from the view-model', async () => {
 		const vm = await mount(Work)
 		expect(sectionTitles(vm.$el)).toEqual([
+			'Lane grades',
 			'Needs Sarge',
 			'Problems',
 			'Active',
@@ -616,6 +617,7 @@ describe('Work view', () => {
 		fetchBoard.mockResolvedValue(board({ freetier: null }))
 		const empty = await mount(Work)
 		expect(sectionTitles(empty.$el)).toEqual([
+			'Lane grades',
 			'Needs Sarge',
 			'Problems',
 			'Active',
@@ -680,7 +682,7 @@ describe('Work view', () => {
 			}],
 		}))
 		const vm = await mount(Work)
-		expect(sectionTitles(vm.$el)).toEqual(['Active'])
+		expect(sectionTitles(vm.$el)).toEqual(['Lane grades', 'Active'])
 		expect(vm.$el.querySelector('#work-needs')).toBeNull()
 		expect(vm.$el.querySelector('#work-problems')).toBeNull()
 		expect(vm.$el.querySelector('#work-queued')).toBeNull()

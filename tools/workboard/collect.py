@@ -37,6 +37,8 @@ import locks
 import nowdoing
 import percent
 import pipeline
+import dispatch_history
+import dispatch_snapshot
 import progress
 import provider_health
 import queuestate
@@ -1937,6 +1939,22 @@ def _pipeline_json(path, cache):
     return cache.get(Path(path), load, namespace="pipeline-json")
 
 
+def _attach_dispatch(board, config):
+    """board.dispatch (TFS-13/14): read-only pipeline snapshot plus needs/landed/alerts lists; absent when queue.json is unreadable."""
+    try:
+        block = dispatch_snapshot.build_dispatch(config.jobs_dir)
+    except Exception:
+        block = None
+    if block is not None:
+        try:  # TFS-14: needs_sarge / landed / alerts; a failed read is "no reading", never zeros
+            block.update(dispatch_history.build_history(config.jobs_dir))
+        except Exception:
+            block.update({k: {"read": False, "items": None} for k in ("needs_sarge", "landed", "alerts")})
+        board["dispatch"] = block
+    else:
+        board.pop("dispatch", None)
+
+
 def _attach_pipeline(board, config, cache, now):
     """Add the optional pipeline/triage blocks; a failure leaves them absent (WT-2)."""
     try:
@@ -2094,7 +2112,7 @@ def _notify_files(directory, now):
             continue
         # The When line decides the cost window. mtime only bounds the read,
         # including a file written after the injected clock (tests, skew).
-        if abs(now - stamp) > _NOTIFY_LOOKBACK_S:
+        if now - stamp > _NOTIFY_LOOKBACK_S:
             continue
         found.append((stamp, entry))
     found.sort(key=lambda pair: pair[0], reverse=True)
@@ -2759,6 +2777,50 @@ def _attach_tu_hooks(board, config, paths, cache, now, slots, claw_jobs, items):
         board["reason_groups"] = groups
 
 
+def _attach_free_health(board, config, cache):
+    """Add board['free_health'] from quota-health.json. Absent or non-object leaves the key off."""
+    def build():
+        import tools.workboard.free_health as free_health
+        path = config.home / "claw" / "freetier" / "reports" / "quota-health.json"
+        data = _load_ft_json(path, cache)
+        return free_health.build_free_health(data) if data is not None else None
+    block = _omit_on_error("free_health", build)
+    if isinstance(block, dict):
+        board["free_health"] = block
+        _attach_free_reports(block, config, cache)
+
+
+def _report_names(reports):
+    """File names in the free-tier reports dir. Missing or blocked dir is an empty list."""
+    if not _freetier_allowed(reports) or not reports.is_dir():
+        return []
+    try:
+        return [p.name for p in reports.iterdir()]
+    except OSError:
+        return []
+
+
+def _attach_free_reports(block, config, cache):
+    """TFS-4: builder_order, bench and catalog inside free_health. Read only.
+
+    A missing bench or catalog file is None (UI: "no reading"), never a zeroed report.
+    """
+    def build():
+        import tools.workboard.free_reports as free_reports
+        ft = config.home / "claw" / "freetier"
+        reports = ft / "reports"
+        names = _report_names(reports)
+        out = {"builder_order": free_reports.build_builder_order(_load_ft_json(ft / "lanes.json", cache))}
+        for key, pattern, builder in (("bench", free_reports.BENCH_NAME, free_reports.build_bench),
+                                      ("catalog", free_reports.CATALOG_NAME, free_reports.build_catalog)):
+            name = free_reports.newest_report(names, pattern)
+            out[key] = builder(_load_ft_json(reports / name, cache), name) if name else None
+        return out
+    extra = _omit_on_error("free_reports", build)
+    if isinstance(extra, dict):
+        block.update(extra)
+
+
 def collect_board(config=None, now=None):
     config = config or Config.from_env()
     now = float(now if now is not None else datetime.now(timezone.utc).timestamp())
@@ -2879,6 +2941,8 @@ def collect_board(config=None, now=None):
     # Same constraint as accounts: sanitize_workboard drops unknown keys, so
     # these blocks are attached after it. The sidecar allowlist keeps them on GET.
     _attach_tu_hooks(cleaned, config, ft_paths, cache, now, slots, claw_jobs, items)
+    _attach_free_health(cleaned, config, cache)
+    _attach_dispatch(cleaned, config)
     return cleaned
 
 

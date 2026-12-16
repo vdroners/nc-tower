@@ -61,12 +61,192 @@
 import NcTowerIcon from './NcTowerIcon.vue'
 
 /**
+ * Sort weight of one character in a non-digit run, as dpkg orders them:
+ * "~" before everything (even the end of the string), then the end, then
+ * letters, then every other character.
+ *
+ * @param {string|undefined} ch one character, or undefined past the end
+ * @return {number} weight
+ */
+function charWeight(ch) {
+	if (ch === undefined) return 0
+	if (ch === '~') return -1
+	if (/[A-Za-z]/.test(ch)) return ch.charCodeAt(0)
+	return ch.charCodeAt(0) + 256
+}
+
+/**
+ * Compare two digit runs as exact non-negative integers ("" counts as 0).
+ * No Number() conversion, so long runs never lose precision.
+ *
+ * @param {string} a digits
+ * @param {string} b digits
+ * @return {number} negative when a is smaller
+ */
+function compareDigits(a, b) {
+	const x = a.replace(/^0+/, '')
+	const y = b.replace(/^0+/, '')
+	if (x.length !== y.length) return x.length - y.length
+	return x < y ? -1 : x > y ? 1 : 0
+}
+
+/**
+ * dpkg's version-part compare: walk both strings as alternating runs of
+ * non-digits and digits. Non-digit runs compare character by character by
+ * charWeight(); digit runs compare as integers. Every value maps to the
+ * same kind of run sequence, so this is a consistent (transitive) order for
+ * any input, including apt strings such as "9.2p1", "2024b", "14+dfsg"
+ * or "1~deb12u1". It also gives "beta.2" < "beta.10", "alpha" < "alpha.1"
+ * and "alpha.1" < "alpha.beta" (a number before letters).
+ *
+ * @param {string} a version part
+ * @param {string} b version part
+ * @return {number} negative when a sorts before b
+ */
+function compareRuns(a, b) {
+	let i = 0
+	let j = 0
+	while (i < a.length || j < b.length) {
+		while ((i < a.length && !/\d/.test(a[i])) || (j < b.length && !/\d/.test(b[j]))) {
+			const ca = i < a.length && !/\d/.test(a[i]) ? a[i] : undefined
+			const cb = j < b.length && !/\d/.test(b[j]) ? b[j] : undefined
+			const diff = charWeight(ca) - charWeight(cb)
+			if (diff !== 0) return diff
+			if (ca !== undefined) i++
+			if (cb !== undefined) j++
+		}
+		let da = ''
+		let db = ''
+		while (i < a.length && /\d/.test(a[i])) da += a[i++]
+		while (j < b.length && /\d/.test(b[j])) db += b[j++]
+		const diff = compareDigits(da, db)
+		if (diff !== 0) return diff
+	}
+	return 0
+}
+
+/**
+ * Compare version strings: dotted versions with an optional "-prerelease"
+ * suffix (semver) and Debian package versions ("1:1.2.13.dfsg-1",
+ * "2.36-9+deb12u9"). The order is total, so a sort gives the same result
+ * whatever order the rows arrive in:
+ *
+ * 1. an optional numeric "N:" epoch, compared as a number (none counts as 0);
+ * 2. the core before the first "-", by compareRuns(), so "1.2.2" < "1.2.10";
+ * 3. a bare release before any suffix of the same core (tower shows
+ *    candidate builds as newer), then the suffixes by compareRuns();
+ * 4. the raw cell text, so values that only tie by rule ("1.01" vs "1.1",
+ *    "v1.2" vs "1.2") still have one fixed order.
+ *
+ * A leading "v" is ignored.
+ *
+ * @param {string} left version string
+ * @param {string} right version string
+ * @return {number} negative when left sorts before right
+ */
+function compareVersion(left, right) {
+	const parse = (v) => {
+		const text = String(v ?? '').trim().replace(/^v/, '')
+		const epochMatch = /^(\d+):(.*)$/.exec(text)
+		const epoch = epochMatch ? epochMatch[1] : ''
+		const rest = epochMatch ? epochMatch[2] : text
+		const i = rest.indexOf('-')
+		return {
+			epoch,
+			core: i < 0 ? rest : rest.slice(0, i),
+			pre: i < 0 ? null : rest.slice(i + 1),
+			raw: String(v ?? ''),
+		}
+	}
+	const a = parse(left)
+	const b = parse(right)
+	const byEpoch = compareDigits(a.epoch, b.epoch)
+	if (byEpoch !== 0) return byEpoch
+	const byCore = compareRuns(a.core, b.core)
+	if (byCore !== 0) return byCore
+	if (a.pre === null && b.pre !== null) return -1
+	if (a.pre !== null && b.pre === null) return 1
+	if (a.pre !== null) {
+		const byPre = compareRuns(a.pre, b.pre)
+		if (byPre !== 0) return byPre
+	}
+	if (a.raw === b.raw) return 0
+	return a.raw < b.raw ? -1 : 1
+}
+
+/**
+ * A string that can only be a version: dotted digits with at least three
+ * segments, a "v" prefix, or a "-prerelease" suffix. "1.2.3", "v1.2" and
+ * "1.2-rc.1" qualify; "0.5" and "1.11" do not, since they read as decimals.
+ *
+ * @param {string} text cell value as text
+ * @return {boolean} true when the value is unambiguously a version
+ */
+function isUnambiguousVersion(text) {
+	const match = /^(v?)\d+((?:\.\d+)+)(-[0-9A-Za-z.-]+)?$/.exec(text)
+	if (!match) {
+		return false
+	}
+	const [, prefix, dotted, pre] = match
+	const dots = dotted.length - dotted.replace(/\./g, '').length
+	return prefix === 'v' || pre !== undefined || dots >= 2
+}
+
+/**
+ * Compare two cell values for sorting.
+ *
+ * Plain numbers and plain strings keep their old behaviour, but three shapes
+ * that used to fall through to a string compare are now compared properly:
+ *
+ * - dotted version strings ("1.10.0" vs "1.2.0"): compared segment by
+ *   segment, numerically when both segments are numeric ("1.10.0" > "1.2.0").
+ *   A prerelease suffix ("-rc.1") sorts after the bare release of the same
+ *   version, matching how the tower lists candidate builds as newer.
+ *   Only unambiguous versions qualify here: three or more segments, a "v"
+ *   prefix, or a prerelease suffix. A two-part string such as "0.5" or
+ *   "1.11" is just as likely a decimal (CPU %, watts), so untyped columns
+ *   keep comparing it as a number. Columns that hold two-part versions must
+ *   declare sortType: 'version'. JS numbers never take the version path.
+ * - ISO-8601 timestamps with a zone offset ("2026-12-02T11:02:03+00:00"):
+ *   compared as instants (Date.parse), so a later clock time on an earlier
+ *   day no longer wins over string order.
+ * - mixed/garbage values fall back to string compare, as before.
+ *
+ * @param {*} a
+ * @param {*} b
+ * @return {number} negative when a sorts before b
+ */
+function compareCell(a, b) {
+	const sa = String(a ?? '')
+	const sb = String(b ?? '')
+
+	if (typeof a !== 'number' && typeof b !== 'number' && isUnambiguousVersion(sa) && isUnambiguousVersion(sb)) {
+		return compareVersion(sa, sb)
+	}
+
+	const ta = Date.parse(sa)
+	const tb = Date.parse(sb)
+	if (!Number.isNaN(ta) && !Number.isNaN(tb) && /\d{4}-\d{2}-\d{2}T/.test(sa) && /\d{4}-\d{2}-\d{2}T/.test(sb)) {
+		return ta - tb
+	}
+
+	const fa = parseFloat(sa)
+	const fb = parseFloat(sb)
+	if (!Number.isNaN(fa) && !Number.isNaN(fb)) {
+		return fa - fb
+	}
+
+	return sa.localeCompare(sb)
+}
+
+/**
  * Typed comparators for table columns. The default "auto" keeps the historic
  * behaviour (numeric when both sides parse as a decimal prefix, string
  * otherwise), which is what plain text columns want but wrong for values that
  * merely start with digits.
  *
- * - version: 1.9 < 1.10 (component-wise, numeric where both parts are numbers)
+ * - version: 1.9 < 1.10, semver prereleases and Debian/apt versions
+ *            (compareVersion: a total order, so input order never matters)
  * - epoch:   raw seconds, millis, or an ISO timestamp. Two dates in one year
  *            still order by the instant, not by the shared year prefix.
  * - ip:      dotted-quad octet by octet, so 10.0.0.9 < 10.0.0.10
@@ -98,14 +278,6 @@ function byteValue(value) {
 }
 
 /**
- * @param {string} value version string such as "1.10"
- * @return {Array<number|string>} comparable parts
- */
-function versionParts(value) {
-	return String(value ?? '').split('.').map((part) => (/^\d+$/.test(part) ? Number(part) : part))
-}
-
-/**
  * Log lines store ISO timestamps ("2026-01-15T08:00:00+00:00"). Session
  * rows store epoch seconds. Both have to compare as instants. A bare
  * Number() of an ISO string is NaN, and parseFloat of one is only the year.
@@ -130,26 +302,10 @@ function epochValue(value) {
 
 const comparators = {
 	auto(left, right) {
-		const bothNumeric = !Number.isNaN(parseFloat(left)) && !Number.isNaN(parseFloat(right))
-		if (bothNumeric) {
-			return parseFloat(left) - parseFloat(right)
-		}
-		return String(left ?? '').localeCompare(String(right ?? ''))
+		return compareCell(left, right)
 	},
 	version(left, right) {
-		const a = versionParts(left)
-		const b = versionParts(right)
-		for (let i = 0; i < Math.max(a.length, b.length); i++) {
-			const x = a[i]
-			const y = b[i]
-			if (x == null) return -1
-			if (y == null) return 1
-			if (x === y) continue
-			return typeof x === 'number' && typeof y === 'number'
-				? x - y
-				: String(x).localeCompare(String(y))
-		}
-		return 0
+		return compareVersion(left, right)
 	},
 	epoch(left, right) {
 		const a = epochValue(left)
