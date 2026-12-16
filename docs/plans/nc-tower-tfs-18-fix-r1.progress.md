@@ -18,5 +18,5 @@ src/components/work/SliceDetail.vue, src/services/dispatchDetail.js, src/__tests
 - `npx --no-install vitest run` (full): 44 files, 489/489 passed.
 - `cd tools/workboard && python3 -m pytest -q`: 916 passed, 1 failed (`test_progress.py::TestFixesRound2::test_progress_file_branch`, a pre-existing relative-path failure, untouched by this slice).
 - `git merge-base --is-ancestor main HEAD`: exit 0.
-- gitleaks: see the commit report (run after commit; no leaks).
+- gitleaks (main..HEAD, 2 commits): no leaks found.
 - No Tower `fasttest --full` was run. The vitest runs above are the Tower-worktree equivalent.
