@@ -4,13 +4,16 @@ Unit tests for tools/workboard/stage.py
 Run from repo root: python3 -m unittest tools/workboard/tests/test_stage.py
 """
 
-import sys
 import os
+import sys
+import tempfile
 import unittest
+from pathlib import Path
 
 # Add tools/workboard to path
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
+import collect
 from stage import stage_for, version_ge
 
 
@@ -88,6 +91,57 @@ class TestStageFailed(unittest.TestCase):
             "live_version": "1.2.3",
         })
         self.assertEqual(result["stage"], "deployed")
+
+
+
+class TestFinishedReview(unittest.TestCase):
+    def test_verdict_takes_precedence_over_no_commits(self):
+        for verdict, expected in (("PASS", "verifying"), ("FIX NEEDED", "fix_needed"),
+                                  ("pending", "gate")):
+            with self.subTest(verdict=verdict):
+                result = stage_for({
+                    "build_ok": True,
+                    "commits_not_on_main": 0,
+                    "review_completed": True,
+                    "newest_review_verdict": verdict,
+                })
+                self.assertEqual(result["stage"], expected)
+
+    def test_review_run_id_overrides_legacy_build_kind(self):
+        with tempfile.TemporaryDirectory() as directory:
+            jobs = Path(directory) / "jobs"
+            reviews = jobs / "reviews"
+            reviews.mkdir(parents=True)
+            config = collect.Config.from_env({"WORKBOARD_JOBS_DIR": str(jobs), "WORKBOARD_CACHE": str(jobs / "cache.json")})
+            cache = collect.FileCache(config.cache)
+            now = 1000
+            build = {
+                "item": "task", "kind": "build", "status": "ok",
+                "started_at": 100, "ended_at": 200, "commits_on_branch": 1,
+            }
+            review = {
+                **build, "run_id": "20261217-120000-openclaw-rev-task-1234",
+                "started_at": 300, "ended_at": 400, "commits_on_branch": 0,
+            }
+            records = [build, review]
+            pending = collect._make_item("task", {}, records, config, cache, now)
+            self.assertEqual(pending["stage"], "gate")
+
+            verdict = reviews / "rev-task.md"
+            verdict.write_text("VERDICT: FIX NEEDED\n")
+            os.utime(verdict, (500, 500))
+            needs_fix = collect._make_item("task", {}, records, config, cache, now)
+            self.assertEqual(needs_fix["stage"], "fix_needed")
+
+            verdict.write_text("VERDICT: PASS WITH NOTES\n")
+            os.utime(verdict, (600, 600))
+            passed = collect._make_item("task", {}, records, config, cache, now)
+            self.assertEqual(passed["stage"], "verifying")
+
+            (jobs / "merged").mkdir()
+            (jobs / "merged" / "task.merged").touch()
+            merged = collect._make_item("task", {}, records, config, cache, now)
+            self.assertEqual(merged["stage"], "merged")
 
 
 class TestFirstMatchWins(unittest.TestCase):

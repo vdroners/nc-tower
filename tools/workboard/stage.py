@@ -100,8 +100,9 @@ def stage_for(f: dict) -> dict:
     if deployed_version and live_version and version_ge(live_version, deployed_version):
         return {"stage": "deployed", "problem": None, "detail": deployed_version}
 
-    # No-code guard: build_ok true and commits_not_on_main == 0
-    if build_ok is True and type(commits_not_on_main) is int and commits_not_on_main == 0 and not f.get("non_build"):
+    review_completed = f.get("review_completed")
+    if (build_ok is True and type(commits_not_on_main) is int and commits_not_on_main == 0
+            and not (review_completed or f.get("non_build"))):
         return {"stage": "failed", "problem": "failed", "detail": "no commits"}
     
     # 2. fix_needed
@@ -161,14 +162,14 @@ def stage_for(f: dict) -> dict:
     if gate_running:
         return {"stage": "gate", "problem": None, "detail": None}
     
-    if review_without_verdict:
+    if review_without_verdict or (review_completed and newest_review_verdict in (None, "pending")):
         return {"stage": "gate", "problem": None, "detail": None}
     
     if f.get("merge_test_running"):
         return {"stage": "merge_test", "problem": None, "detail": None}
 
     stage_marker = f.get("stage_marker")
-    if (build_ok is True or f.get("non_build_completed")
+    if (build_ok is True or review_completed or f.get("non_build_completed")
             or isinstance(stage_marker, str) and stage_marker.startswith("verifying")):
         age = f.get("verifying_age_s")
         detail = "waiting for merge/gate" if isinstance(age, (int, float)) and age > 6 * 3600 else None
