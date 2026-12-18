@@ -56,6 +56,9 @@ CLAUDE_WINDOWS = ("five_hour", "seven_day")
 TAIL_BYTES = 256 * 1024
 _BACKOFF = re.compile(r"waited (\d+) of (\d+) s", re.IGNORECASE)
 _SEMVER = re.compile(r"\d+\.\d+\.\d+")
+_HOUSEKEEPING_PREFIXES = ("digest-", "catalog-", "daily-report-", "nightly-report-",
+                          "weekly-report-", "monthly-report-")
+_REVIEW_RUN_ID = re.compile(r"^\d{8}-\d{6}-[^-]+-rev-")
 _DEPLOY_MARKER = re.compile(r"deployed\s+(\d+\.\d+\.\d+)\b")
 _ARMED_PID = re.compile(r"\bpid\s+(\d+)\b")
 _SAFE_JOB = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,199}")
@@ -917,6 +920,14 @@ def _item_account(builder, profile):
             "openclaw": "free lane"}.get(builder)
 
 
+def _is_review_run(record):
+    if record.get("kind") in ("gate", "review"):
+        return True
+    run_id = record.get("run_id")
+    # Older launchers recorded review jobs with kind=build.
+    return isinstance(run_id, str) and _REVIEW_RUN_ID.match(run_id) is not None
+
+
 def _make_item(name, facts, records, config, cache, now, history=None):
     done = facts.get("done") or {}
     slot = facts.get("slot") or {}
@@ -956,9 +967,11 @@ def _make_item(name, facts, records, config, cache, now, history=None):
     job_name = name if isinstance(name, str) else ""
     job_kind = locks.slot_kind({"job": job_name})
     recorded_kind = record.get("kind") if not slot.get("alive") else None
-    gate_name = job_kind == "reviews" or recorded_kind in ("gate", "review")
+    review_run = _is_review_run(record)
+    gate_name = job_kind == "reviews" or (not slot.get("alive") and review_run)
     chain_name = job_kind == "merge_tests" or recorded_kind == "merge_test"
-    build_record = next((row for row in reversed(ordered) if row.get("kind") == "build"), {})
+    build_record = next((row for row in reversed(ordered)
+                         if row.get("kind") == "build" and not _is_review_run(row)), {})
     build_ok = build_record.get("status") == "ok" or (
         not build_record and not gate_name and not chain_name and done_status == "ok")
     item_id = cost_rollup.item_id(name)
@@ -975,6 +988,7 @@ def _make_item(name, facts, records, config, cache, now, history=None):
         "build_ok": build_ok,
         "commits_not_on_main": build_record.get("commits_on_branch") if build_record else record.get("commits_on_branch"),
         "non_build_completed": completed_stage,
+        "review_completed": review_run and not running and completed_stage,
         "non_build": (gate_name or chain_name) and not build_record,
         "running": running,
         "builder": builder,
@@ -1111,6 +1125,8 @@ def _make_item(name, facts, records, config, cache, now, history=None):
         "attempts": attempts, "checklist": checklist,
         "_ended": ended, "_active": running or queued,
     }
+    if item_id.startswith(_HOUSEKEEPING_PREFIXES):
+        item["housekeeping"] = True
     if version:
         item["version"] = version
     return item
@@ -2958,6 +2974,7 @@ def collect_board(config=None, now=None):
         if not re.fullmatch(r"ccjob-p[12]-overage(?:-.*)?", item_id):
             grouped.setdefault(item_id, []).append((name, fact))
     items = []
+    stage_counts = {}
     for group in grouped.values():
         name, fact = max(group, key=lambda pair: (bool(pair[1].get("running")), bool(pair[1].get("queue_state")),
                                                   _done_epoch(pair[1].get("done")) or 0))
@@ -2971,6 +2988,8 @@ def collect_board(config=None, now=None):
             if _is_problem_item(item) and _ack_covers(item, ack):
                 continue
             items.append(item)
+            counts = stage_counts.setdefault(item["stage"], {"real": 0, "housekeeping": 0})
+            counts["housekeeping" if item.get("housekeeping") else "real"] += 1
     items.sort(key=lambda item: item["id"])
     claude = _usage(config, cache, now)
     pools = _pool_summaries(config, cache, now)
@@ -2987,6 +3006,7 @@ def collect_board(config=None, now=None):
     _attach_pipeline(board, config, cache, now)
     _attach_pushdeploy(board, config, now)
     cache.save()
+    board["stage_counts"] = stage_counts
     cleaned = sanitize_workboard(board)
     # WP-D5 adds the sidecar sanitizer; until then sanitize_workboard drops
     # unknown keys (WT-1), so the block is attached after it. It carries only

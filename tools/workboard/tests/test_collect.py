@@ -78,7 +78,8 @@ class CollectorTest(unittest.TestCase):
         # queue state "held" is not hold_ready).
         self.assertEqual(set(board), {"schema", "generated_at", "collector", "claude", "slots",
                                       "queues", "pools", "items", "providers", "needs_sarge", "ledger",
-                                      "freetier", "accounts", "pushdeploy", "routes", "reason_groups"})
+                                      "freetier", "accounts", "pushdeploy", "routes", "reason_groups",
+                                      "stage_counts"})
         self.assertEqual(board["freetier"]["lanes"], [])
         demo = next(item for item in board["items"] if item["id"] == "demo")
         self.assertEqual(demo["stage"], "failed")
