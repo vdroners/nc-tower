@@ -3006,12 +3006,8 @@ def collect_board(config=None, now=None):
     _attach_pipeline(board, config, cache, now)
     _attach_pushdeploy(board, config, now)
     cache.save()
+    board["stage_counts"] = stage_counts
     cleaned = sanitize_workboard(board)
-    # These fields are computed locally and contain only booleans and counts.
-    cleaned["stage_counts"] = stage_counts
-    for item in cleaned["items"]:
-        if item["id"].startswith(_HOUSEKEEPING_PREFIXES):
-            item["housekeeping"] = True
     # WP-D5 adds the sidecar sanitizer; until then sanitize_workboard drops
     # unknown keys (WT-1), so the block is attached after it. It carries only
     # fixed labels, numbers and ISO times (no free text).

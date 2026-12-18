@@ -181,6 +181,41 @@ class TestHousekeepingCounts(unittest.TestCase):
         })
 
 
+class TestSidecarHousekeepingSanitizer(unittest.TestCase):
+    def _clean(self, items, counts):
+        from sidecar.workboard import sanitize_workboard
+        return sanitize_workboard({"schema": 1, "items": items, "stage_counts": counts})
+
+    def test_valid_values_kept(self):
+        out = self._clean([{"id": "digest-1", "stage": "queued", "housekeeping": True},
+                           {"id": "real", "housekeeping": False}],
+                          {"queued": {"real": 1, "housekeeping": 2}})
+        self.assertIs(out["items"][0]["housekeeping"], True)
+        self.assertIs(out["items"][1]["housekeeping"], False)
+        self.assertEqual(out["stage_counts"], {"queued": {"real": 1, "housekeeping": 2}})
+
+    def test_malformed_values_dropped_not_coerced(self):
+        out = self._clean([{"id": "a", "housekeeping": "true"}, {"id": "b", "housekeeping": 1}],
+                          {"queued": {"real": -1, "housekeeping": 2},
+                           "failed": {"real": "3", "housekeeping": 1},
+                           "gate": {"real": True, "housekeeping": 0},
+                           "ok": {"real": 0, "housekeeping": 0, "extra": 5},
+                           "bad": 7})
+        self.assertNotIn("housekeeping", out["items"][0])
+        self.assertNotIn("housekeeping", out["items"][1])
+        self.assertEqual(out["stage_counts"], {"ok": {"real": 0, "housekeeping": 0}})
+
+    def test_load_workboard_serves_fields(self):
+        from sidecar.workboard import load_workboard
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "workboard.json"
+            path.write_text(json.dumps({"schema": 1, "items": [{"id": "digest-1", "housekeeping": True}],
+                                        "stage_counts": {"queued": {"real": 0, "housekeeping": 1}}}))
+            board = load_workboard(path)["data"]
+        self.assertIs(board["items"][0]["housekeeping"], True)
+        self.assertEqual(board["stage_counts"], {"queued": {"real": 0, "housekeeping": 1}})
+
+
 class TestFirstMatchWins(unittest.TestCase):
     def test_failed_beats_fix_needed(self):
         # done_status failed should win over fix_needed

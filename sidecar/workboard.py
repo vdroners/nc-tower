@@ -514,6 +514,9 @@ def _sanitize_item(obj: dict[str, Any]) -> dict[str, Any]:
         v = _sanitize_nullable_bool(obj["superseded"])
         if v is not _DROP:
             out["superseded"] = v
+    # housekeeping: real bool only (alf278-c1a); malformed values are dropped
+    if _is_bool(obj.get("housekeeping")):
+        out["housekeeping"] = obj["housekeeping"]
     # graded: nullable bool
     if "graded" in obj:
         v = _sanitize_nullable_bool(obj["graded"])
@@ -1394,6 +1397,19 @@ def _sanitize_dispatch(raw: Any) -> Any:
     return out
 
 
+def _sanitize_stage_counts(raw: Any) -> dict[str, dict[str, int]]:
+    out: dict[str, dict[str, int]] = {}
+    if not isinstance(raw, dict):
+        return out
+    for stage, row in list(raw.items())[:50]:
+        if not isinstance(stage, str) or not stage or len(stage) > 40 or not isinstance(row, dict):
+            continue
+        real, hk = row.get("real"), row.get("housekeeping")
+        if _is_int(real) and _is_int(hk) and real >= 0 and hk >= 0:
+            out[stage] = {"real": real, "housekeeping": hk}
+    return out
+
+
 def sanitize_workboard(raw: dict[str, Any]) -> dict[str, Any]:
     cleaned: dict[str, Any] = {}
 
@@ -1432,6 +1448,10 @@ def sanitize_workboard(raw: dict[str, Any]) -> dict[str, Any]:
     # items: list[obj]
     if "items" in raw and isinstance(raw["items"], list):
         cleaned["items"] = [_sanitize_item(i) for i in raw["items"][:500] if isinstance(i, dict)]
+
+    # stage_counts: {stage: {real, housekeeping}} (alf278-c1a)
+    if isinstance(raw.get("stage_counts"), dict):
+        cleaned["stage_counts"] = _sanitize_stage_counts(raw["stage_counts"])
 
     # providers: list[obj]
     if "providers" in raw and isinstance(raw["providers"], list):
