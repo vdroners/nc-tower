@@ -171,6 +171,100 @@ class DispatchSnapshotTest(unittest.TestCase):
         self.assertEqual(before, {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in files})
         self.assertEqual(sorted(files), sorted(root.rglob("*.json")))
 
+    def test_per_column_cap_keeps_all_non_empty_columns_with_full_counts(self):
+        """With 255 merging / 94 landed / 21 held (plus queued/review/fix), every column appears."""
+        jobs = []
+        tick_obs = {}
+        for i in range(20):
+            jobs.append(row(f"q-{i:03d}", queued_at=f"2026-12-17 01:{i:02d}:00"))
+        for i in range(62):
+            jobs.append(row(f"r-{i:03d}", queued_at=f"2026-12-17 02:00:{i:02d}"))
+            jobs.append(row(f"rev-r-{i:03d}", kind="review", status="launched",
+                            queued_at=f"2026-12-17 02:01:{i:02d}"))
+        for i in range(4):
+            jobs.append(row(f"f-{i:03d}", queued_at=f"2026-12-17 03:{i:02d}:00"))
+            jobs.append(row(f"f-{i:03d}-fix-r1", kind="fix", status="launched",
+                            queued_at=f"2026-12-17 03:{i + 10:02d}:00"))
+        for i in range(255):
+            name = f"m-{i:03d}"
+            jobs.append(row(name, status="finished",
+                            queued_at=f"2026-12-17 {4 + i // 60:02d}:{i % 60:02d}:00"))
+            tick_obs[name] = {"state": "review_pass"}
+        for i in range(94):
+            jobs.append(row(f"l-{i:03d}", status="merged",
+                            queued_at=f"2026-12-17 {10 + i // 60:02d}:{i % 60:02d}:00"))
+        for i in range(21):
+            jobs.append(row(f"h-{i:03d}", status="held", hold_reason="manual",
+                            queued_at=f"2026-12-17 12:{i:02d}:00"))
+
+        block = self.snap(jobs, tick={"obs": tick_obs, "land_seen": {}})
+        self.assertEqual(block["count"], 20 + 62 + 4 + 255 + 94 + 21)
+        self.assertIs(block["truncated"], True)
+        self.assertEqual(block["column_counts"], {
+            "queued": 20, "building": 0, "review": 62, "fix": 4,
+            "merging": 255, "landed": 94, "held": 21,
+        })
+        shown_by_col = {}
+        for s in block["slices"]:
+            shown_by_col.setdefault(s["column"], []).append(s["id"])
+        self.assertEqual(set(shown_by_col), {"queued", "review", "fix", "merging", "landed", "held"})
+        self.assertEqual(len(shown_by_col["queued"]), 20)
+        self.assertEqual(len(shown_by_col["review"]), ds.MAX_PER_COLUMN)
+        self.assertEqual(len(shown_by_col["fix"]), 4)
+        self.assertEqual(len(shown_by_col["merging"]), ds.MAX_PER_COLUMN)
+        self.assertEqual(len(shown_by_col["landed"]), ds.MAX_PER_COLUMN)
+        self.assertEqual(len(shown_by_col["held"]), 21)
+        self.assertEqual(block["truncated_columns"], {
+            "review": {"shown": ds.MAX_PER_COLUMN, "total": 62},
+            "merging": {"shown": ds.MAX_PER_COLUMN, "total": 255},
+            "landed": {"shown": ds.MAX_PER_COLUMN, "total": 94},
+        })
+        # Newest slices within a truncated column are kept first
+        self.assertEqual(shown_by_col["merging"][0], "m-254")
+        self.assertIn("m-195", shown_by_col["merging"])
+        self.assertNotIn("m-000", shown_by_col["merging"])
+        self.assertEqual(shown_by_col["landed"][0], "l-093")
+        self.assertNotIn("l-000", shown_by_col["landed"])
+
+    def test_overall_cap_safety_bound_preserves_every_column(self):
+        """When all 7 columns exceed MAX_PER_COLUMN, total stays <= MAX_SLICES and no column is dropped."""
+        jobs = []
+        tick_obs = {}
+        for i in range(70):
+            ts = f"2026-12-17 {i // 60:02d}:{i % 60:02d}:00"
+            jobs.append(row(f"q-{i:02d}", queued_at=ts))
+            jobs.append(row(f"b-{i:02d}", status="launched", queued_at=ts))
+            jobs.append(row(f"r-{i:02d}", queued_at=ts))
+            jobs.append(row(f"rev-r-{i:02d}", kind="review", status="launched", queued_at=ts))
+            jobs.append(row(f"f-{i:02d}", queued_at=ts))
+            jobs.append(row(f"f-{i:02d}-fix-r1", kind="fix", status="launched", queued_at=ts))
+            jobs.append(row(f"m-{i:02d}", status="finished", queued_at=ts))
+            tick_obs[f"m-{i:02d}"] = {"state": "review_pass"}
+            jobs.append(row(f"l-{i:02d}", status="merged", queued_at=ts))
+            jobs.append(row(f"h-{i:02d}", status="held", hold_reason="manual", queued_at=ts))
+
+        block = self.snap(jobs, tick={"obs": tick_obs, "land_seen": {}})
+        self.assertEqual(block["count"], 490)
+        self.assertLessEqual(len(block["slices"]), ds.MAX_SLICES)
+        self.assertEqual(len(block["slices"]), ds.MAX_SLICES)
+        self.assertIs(block["truncated"], True)
+        shown_cols = {s["column"] for s in block["slices"]}
+        self.assertEqual(shown_cols, set(ds.COLUMNS))
+        self.assertEqual(set(block["truncated_columns"]), set(ds.COLUMNS))
+        for col in ds.COLUMNS:
+            self.assertEqual(block["column_counts"][col], 70)
+            self.assertEqual(block["truncated_columns"][col]["total"], 70)
+            self.assertGreater(block["truncated_columns"][col]["shown"], 0)
+
+    def test_uncapped_board_has_empty_truncated_columns(self):
+        block = self.snap([row("a"), row("b", status="merged")])
+        self.assertEqual(block["count"], 2)
+        self.assertIs(block["truncated"], False)
+        self.assertEqual(block["truncated_columns"], {})
+        self.assertEqual(block["column_counts"]["queued"], 1)
+        self.assertEqual(block["column_counts"]["landed"], 1)
+        self.assertEqual(block["column_counts"]["merging"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()
