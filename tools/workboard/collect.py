@@ -56,6 +56,8 @@ CLAUDE_WINDOWS = ("five_hour", "seven_day")
 TAIL_BYTES = 256 * 1024
 _BACKOFF = re.compile(r"waited (\d+) of (\d+) s", re.IGNORECASE)
 _SEMVER = re.compile(r"\d+\.\d+\.\d+")
+_HOUSEKEEPING_PREFIXES = ("digest-", "catalog-", "daily-report-", "nightly-report-",
+                          "weekly-report-", "monthly-report-")
 _REVIEW_RUN_ID = re.compile(r"^\d{8}-\d{6}-[^-]+-rev-")
 _DEPLOY_MARKER = re.compile(r"deployed\s+(\d+\.\d+\.\d+)\b")
 _ARMED_PID = re.compile(r"\bpid\s+(\d+)\b")
@@ -1123,6 +1125,8 @@ def _make_item(name, facts, records, config, cache, now, history=None):
         "attempts": attempts, "checklist": checklist,
         "_ended": ended, "_active": running or queued,
     }
+    if item_id.startswith(_HOUSEKEEPING_PREFIXES):
+        item["housekeeping"] = True
     if version:
         item["version"] = version
     return item
@@ -2970,6 +2974,7 @@ def collect_board(config=None, now=None):
         if not re.fullmatch(r"ccjob-p[12]-overage(?:-.*)?", item_id):
             grouped.setdefault(item_id, []).append((name, fact))
     items = []
+    stage_counts = {}
     for group in grouped.values():
         name, fact = max(group, key=lambda pair: (bool(pair[1].get("running")), bool(pair[1].get("queue_state")),
                                                   _done_epoch(pair[1].get("done")) or 0))
@@ -2983,6 +2988,8 @@ def collect_board(config=None, now=None):
             if _is_problem_item(item) and _ack_covers(item, ack):
                 continue
             items.append(item)
+            counts = stage_counts.setdefault(item["stage"], {"real": 0, "housekeeping": 0})
+            counts["housekeeping" if item.get("housekeeping") else "real"] += 1
     items.sort(key=lambda item: item["id"])
     claude = _usage(config, cache, now)
     pools = _pool_summaries(config, cache, now)
@@ -3000,6 +3007,11 @@ def collect_board(config=None, now=None):
     _attach_pushdeploy(board, config, now)
     cache.save()
     cleaned = sanitize_workboard(board)
+    # These fields are computed locally and contain only booleans and counts.
+    cleaned["stage_counts"] = stage_counts
+    for item in cleaned["items"]:
+        if item["id"].startswith(_HOUSEKEEPING_PREFIXES):
+            item["housekeeping"] = True
     # WP-D5 adds the sidecar sanitizer; until then sanitize_workboard drops
     # unknown keys (WT-1), so the block is attached after it. It carries only
     # fixed labels, numbers and ISO times (no free text).

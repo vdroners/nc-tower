@@ -4,11 +4,13 @@ Unit tests for tools/workboard/stage.py
 Run from repo root: python3 -m unittest tools/workboard/tests/test_stage.py
 """
 
+import json
 import os
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 # Add tools/workboard to path
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
@@ -142,6 +144,41 @@ class TestFinishedReview(unittest.TestCase):
             (jobs / "merged" / "task.merged").touch()
             merged = collect._make_item("task", {}, records, config, cache, now)
             self.assertEqual(merged["stage"], "merged")
+
+
+
+class TestHousekeepingCounts(unittest.TestCase):
+    def test_collector_counts_housekeeping_and_real_items_by_stage(self):
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            config = collect.Config.from_env({"HOME": directory, "WORKBOARD_OPS_ROOT": str(home / "ops")})
+            config.jobs_dir.mkdir()
+            (config.jobs_dir / "queue.json").write_text(json.dumps({"jobs": [
+                {"id": name, "state": "queued"} for name in (
+                    "ft-digest-20261217-1200", "catalog-20261217", "weekly-report-20261217",
+                    "fix-digest-render", "report-export",
+                )
+            ]}))
+            runs = config.jobs_dir / "runs"
+            runs.mkdir()
+            for name in ("digest-failed", "real-failed"):
+                (runs / (name + ".json")).write_text(json.dumps({
+                    "item": name, "kind": "build", "status": "failed",
+                    "started_at": 900, "ended_at": 950,
+                }))
+            with patch.object(collect.locks, "running_claw_jobs", return_value=[]):
+                board = collect.collect_board(config, now=1000)
+
+        items = {item["id"]: item for item in board["items"]}
+        self.assertEqual({name for name, item in items.items() if item.get("housekeeping")}, {
+            "digest-20261217-1200", "catalog-20261217", "weekly-report-20261217", "digest-failed",
+        })
+        self.assertEqual(items["fix-digest-render"]["stage"], "queued")
+        self.assertEqual(items["real-failed"]["stage"], "failed")
+        self.assertEqual(board["stage_counts"], {
+            "queued": {"real": 2, "housekeeping": 3},
+            "failed": {"real": 1, "housekeeping": 1},
+        })
 
 
 class TestFirstMatchWins(unittest.TestCase):
