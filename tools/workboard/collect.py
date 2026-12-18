@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import hashlib
 import json
 import math
 import os
@@ -2821,6 +2822,65 @@ def _attach_free_reports(block, config, cache):
         block.update(extra)
 
 
+def _file_sha256(path):
+    """SHA-256 hex digest of a file, or None when it cannot be read."""
+    if not path:
+        return None
+    try:
+        target = Path(path)
+        if not target.is_file():
+            return None
+        digest = hashlib.sha256()
+        with target.open("rb") as handle:
+            for chunk in iter(lambda: handle.read(65536), b""):
+                digest.update(chunk)
+        return digest.hexdigest()
+    except OSError:
+        return None
+
+
+def _repo_collect_path(env=None):
+    """Locate the repo tools/workboard/collect.py that helper modules come from."""
+    env = os.environ if env is None else env
+    py_path = env.get("PYTHONPATH") or ""
+    for entry in py_path.split(os.pathsep):
+        if not entry:
+            continue
+        base = Path(entry)
+        for candidate in (base / "collect.py", base / "tools" / "workboard" / "collect.py"):
+            try:
+                if candidate.is_file():
+                    return candidate
+            except OSError:
+                continue
+    mod_file = getattr(dispatch_snapshot, "__file__", None)
+    if mod_file:
+        return Path(mod_file).resolve().parent / "collect.py"
+    return None
+
+
+def _collector_info(running_path=None, repo_path=None, env=None):
+    """Collector version, file hashes, and staleness against the repo copy.
+
+    stale is True when running and repo hashes differ, False when identical,
+    and None ("no reading") when either file cannot be read.
+    """
+    run_file = Path(__file__) if running_path is None else running_path
+    repo_file = _repo_collect_path(env) if repo_path is None else repo_path
+    running_sha = _file_sha256(run_file)
+    repo_sha = _file_sha256(repo_file)
+    if running_sha is None or repo_sha is None:
+        stale = None
+    else:
+        stale = running_sha != repo_sha
+    return {
+        "version": VERSION,
+        "running_sha256": running_sha,
+        "repo_sha256": repo_sha,
+        "stale": stale,
+    }
+
+
 def collect_board(config=None, now=None):
     config = config or Config.from_env()
     now = float(now if now is not None else datetime.now(timezone.utc).timestamp())
@@ -2943,6 +3003,7 @@ def collect_board(config=None, now=None):
     _attach_tu_hooks(cleaned, config, ft_paths, cache, now, slots, claw_jobs, items)
     _attach_free_health(cleaned, config, cache)
     _attach_dispatch(cleaned, config)
+    cleaned["collector"] = _collector_info()
     return cleaned
 
 

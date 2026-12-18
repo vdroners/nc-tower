@@ -32,6 +32,8 @@ import scrub
 COLUMNS = ("queued", "building", "review", "fix", "merging", "landed", "held")
 MAX_BYTES = 8 * 1024 * 1024
 MAX_SLICES = 300
+MAX_PER_COLUMN = 60
+_RECENCY_KEYS = ("updated_at", "landed_at", "finished_at", "started_at", "queued_at")
 TERMINAL = ("finished", "cancelled", "canceled", "superseded")
 LANDED_STATUS = ("merged", "merged_external")
 ACTIVE = ("queued", "launched", "paid_wait")
@@ -189,6 +191,41 @@ def _land(row, state):
     return out or None
 
 
+def _recency(row):
+    best = ""
+    for key in _RECENCY_KEYS:
+        val = row.get(key)
+        if isinstance(val, str) and val > best:
+            best = val
+    return best
+
+
+def _cap_slices(slices, per_column=MAX_PER_COLUMN, max_slices=MAX_SLICES):
+    by_col = {c: [] for c in COLUMNS}
+    for s in slices:
+        by_col[s["column"]].append(s)
+    column_counts = {c: len(by_col[c]) for c in COLUMNS}
+    caps = {c: min(len(by_col[c]), per_column) for c in COLUMNS}
+    while sum(caps.values()) > max_slices:
+        biggest = max(caps.values())
+        if biggest <= 0:
+            break
+        for c in reversed(COLUMNS):
+            if sum(caps.values()) <= max_slices:
+                break
+            if caps[c] == biggest:
+                caps[c] -= 1
+    kept = []
+    truncated_columns = {}
+    for c in COLUMNS:
+        take = caps[c]
+        kept.extend(by_col[c][:take])
+        total = column_counts[c]
+        if take < total:
+            truncated_columns[c] = {"shown": take, "total": total}
+    return kept, column_counts, truncated_columns
+
+
 def build_slices(queue, chains, tick, held, now_text=""):
     rows = queue.get("jobs") if isinstance(queue, dict) else None
     rows = [r for r in rows if isinstance(r, dict) and isinstance(r.get("name"), str)] if isinstance(rows, list) else []
@@ -205,10 +242,14 @@ def build_slices(queue, chains, tick, held, now_text=""):
         for _, _, r in items:
             if r.get("landed") or r.get("landed_commit") or r.get("status") in LANDED_STATUS:
                 landed_branches.add(r.get("branch"))
-    out = []
+    order = {c: i for i, c in enumerate(COLUMNS)}
+    scored = []
     for sid, items in groups.items():
-        srows = [r for _, _, r in sorted(items, key=lambda t: (t[0], t[1]))]
+        sorted_items = sorted(items, key=lambda t: (t[0], t[1]))
+        srows = [r for _, _, r in sorted_items]
         newest = srows[-1]
+        newest_idx = sorted_items[-1][1]
+        recency = max((_recency(r) for r in srows), default="")
         obs = (obs_map.get(sid) or {}).get("state") if isinstance(obs_map.get(sid), dict) else None
         land = land_map.get(sid) if isinstance(land_map.get(sid), str) else None
         col = _column(srows, newest, obs, land, held_map.get(sid))
@@ -235,10 +276,11 @@ def build_slices(queue, chains, tick, held, now_text=""):
         }
         if entry["id"] is None:  # the id did not survive scrubbing; show nothing rather than a blank card
             continue
-        out.append({k: v for k, v in entry.items() if v is not None})
-    order = {c: i for i, c in enumerate(COLUMNS)}
-    out.sort(key=lambda s: (order[s["column"]], s["id"]))
-    return out
+        scored.append((order[col], recency, newest_idx, {k: v for k, v in entry.items() if v is not None}))
+    scored.sort(key=lambda t: t[3]["id"])
+    scored.sort(key=lambda t: (t[1], t[2]), reverse=True)
+    scored.sort(key=lambda t: t[0])
+    return [t[3] for t in scored]
 
 
 def build_dispatch(jobs_dir, clock=time.time):
@@ -258,6 +300,9 @@ def build_dispatch(jobs_dir, clock=time.time):
     held = _read(jobs_dir / "dispatcher" / "state" / "held.json")
     now_text = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(read_at))
     slices = build_slices(queue, chains or {}, tick or {}, held or {}, now_text)
+    kept, column_counts, truncated_columns = _cap_slices(slices)
     return {"schema": 1, "read_at": read_at, "queue_mtime": mtime,
             "inputs": {"chains": chains is not None, "tick_state": tick is not None, "held": held is not None},
-            "count": len(slices), "truncated": len(slices) > MAX_SLICES, "slices": slices[:MAX_SLICES]}
+            "count": len(slices), "column_counts": column_counts,
+            "truncated": len(kept) < len(slices), "truncated_columns": truncated_columns,
+            "slices": kept}

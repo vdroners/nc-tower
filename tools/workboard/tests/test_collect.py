@@ -1311,5 +1311,82 @@ class TuHookTest(unittest.TestCase):
             self.assertNotIn(key, out)
 
 
+class CollectorStaleTest(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name)
+        self.home = self.root / "home"
+        self.ops = self.root / "ops"
+        self.jobs = self.home / "claude-jobs"
+        self.jobs.mkdir(parents=True)
+        self.ops.mkdir()
+        self.old_env = os.environ.copy()
+        os.environ.update({"HOME": str(self.home), "WORKBOARD_OPS_ROOT": str(self.ops)})
+        self.now = datetime(2026, 12, 17, 23, 0).astimezone().timestamp()
+        self.pids = mock.patch.object(collect.locks, "pid_alive", return_value=False)
+        self.claw = mock.patch.object(collect.locks, "running_claw_jobs", return_value=[])
+        self.pids.start()
+        self.claw.start()
+
+    def tearDown(self):
+        self.claw.stop()
+        self.pids.stop()
+        os.environ.clear()
+        os.environ.update(self.old_env)
+        self.temp.cleanup()
+
+    def test_collector_info_identical_is_not_stale(self):
+        repo_wb = self.root / "repo" / "tools" / "workboard"
+        repo_wb.mkdir(parents=True)
+        repo_copy = repo_wb / "collect.py"
+        installed_copy = self.root / "installed" / "workboard-collect"
+        installed_copy.parent.mkdir(parents=True)
+        body = b"#!/usr/bin/env python3\n# same collector\n"
+        repo_copy.write_bytes(body)
+        installed_copy.write_bytes(body)
+        os.environ["PYTHONPATH"] = f"{repo_wb}{os.pathsep}{self.root / 'repo'}"
+        with mock.patch.object(collect, "__file__", str(installed_copy)):
+            board = collect.collect_board(collect.Config.from_env(), now=self.now)
+        info = board["collector"]
+        self.assertIsInstance(info, dict)
+        self.assertEqual(info["version"], collect.VERSION)
+        self.assertIs(info["stale"], False)
+        self.assertEqual(len(info["running_sha256"]), 64)
+        self.assertEqual(info["running_sha256"], info["repo_sha256"])
+
+    def test_collector_info_differs_from_repo_is_stale(self):
+        repo_wb = self.root / "repo" / "tools" / "workboard"
+        repo_wb.mkdir(parents=True)
+        repo_copy = repo_wb / "collect.py"
+        installed_copy = self.root / "installed" / "workboard-collect"
+        installed_copy.parent.mkdir(parents=True)
+        repo_copy.write_bytes(b"#!/usr/bin/env python3\n# newer repo collector\n")
+        installed_copy.write_bytes(b"#!/usr/bin/env python3\n# older installed collector\n")
+        os.environ["PYTHONPATH"] = f"{repo_wb}{os.pathsep}{self.root / 'repo'}"
+        with mock.patch.object(collect, "__file__", str(installed_copy)):
+            board = collect.collect_board(collect.Config.from_env(), now=self.now)
+        info = board["collector"]
+        self.assertIsInstance(info, dict)
+        self.assertIs(info["stale"], True)
+        self.assertEqual(len(info["running_sha256"]), 64)
+        self.assertEqual(len(info["repo_sha256"]), 64)
+        self.assertNotEqual(info["running_sha256"], info["repo_sha256"])
+
+    def test_collector_info_unreadable_repo_is_null_never_false(self):
+        installed_copy = self.root / "installed" / "workboard-collect"
+        installed_copy.parent.mkdir(parents=True)
+        installed_copy.write_bytes(b"#!/usr/bin/env python3\n# installed collector\n")
+        missing_dir = self.root / "missing-repo" / "tools" / "workboard"
+        os.environ["PYTHONPATH"] = str(missing_dir)
+        with mock.patch.object(collect, "__file__", str(installed_copy)), \
+             mock.patch.object(collect.dispatch_snapshot, "__file__", str(missing_dir / "dispatch_snapshot.py")):
+            board = collect.collect_board(collect.Config.from_env(), now=self.now)
+        info = board["collector"]
+        self.assertIsInstance(info, dict)
+        self.assertIsNone(info["stale"])
+        self.assertIsNone(info["repo_sha256"])
+        self.assertEqual(len(info["running_sha256"]), 64)
+
+
 if __name__ == "__main__":
     unittest.main()
