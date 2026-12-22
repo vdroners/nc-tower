@@ -29,6 +29,10 @@ it('renders the pipeline board to html', () => {
 				sl('wb-tfs23-lambda', 'landed', 'Done', { land: { state: 'landed' } }),
 				sl('wb-tfs24-mu', 'held', 'Fix r3', { waiting: { kind: 'hold_manual', text: 'parked for review' }, free_rescue: { id: 'ftq-mu', why: 'lane freed', at: '2026-12-15 10:00' } }),
 			],
+			alerts: [
+				{ id: 'al1', kind: 'gate_fail', severity: 'warn', slice: 'wb-tfs21-iota', ts: '2026-12-15T18:00:00Z', text: 'gate failed on lint' },
+				{ id: 'al2', kind: 'stalled', severity: 'warn', slice: 'wb-tfs18-eta', ts: '2026-12-13T09:00:00Z', text: 'no progress 3h' },
+			],
 		},
 	}
 	// Pin the clock only for the shot; Date.now is what the component uses when no nowMs prop is given.

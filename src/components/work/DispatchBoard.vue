@@ -5,6 +5,36 @@
 		<p v-else class="nc-tower-dispatch-board__snapshot" :data-stale="model.stale ? 'true' : 'false'">
 			<template v-if="model.stale">snapshot stale — {{ model.ageText }}</template><template v-else>snapshot {{ model.ageText }}</template><span v-if="model.truncated" class="nc-tower-muted"> · truncated</span>
 		</p>
+		<section v-if="model.hasReading && model.problems.reported && (model.problems.open || model.problems.olderCount)"
+			class="nc-tower-dispatch-board__problems"
+			data-testid="dispatch-problems"
+			aria-label="Problems">
+			<h3 class="nc-tower-dispatch-board__column-title">Problems <span class="nc-tower-muted">({{ model.problems.open }} open)</span></h3>
+			<section v-for="group in model.problems.groups"
+				:key="group.cause"
+				class="nc-tower-dispatch-board__problem-group"
+				:data-cause="group.cause">
+				<h4 class="nc-tower-dispatch-board__group-title">{{ group.cause }} <span class="nc-tower-muted">({{ group.count }})</span></h4>
+				<div v-for="card in group.cards" :key="card.id">
+					<SliceCard :card="card" />
+					<p v-if="card.alertText" class="nc-tower-dispatch-board__alert">alert: {{ card.alertText }}</p>
+				</div>
+			</section>
+			<button v-if="model.problems.olderCount"
+				type="button"
+				class="nc-tower-dispatch-board__older-toggle"
+				data-testid="dispatch-older-toggle"
+				:aria-expanded="showOlder ? 'true' : 'false'"
+				@click="showOlder = !showOlder">
+				{{ showOlder ? 'Hide' : 'Show' }} {{ model.problems.olderCount }} older / superseded
+			</button>
+			<div v-if="showOlder" class="nc-tower-dispatch-board__older" data-testid="dispatch-older">
+				<div v-for="card in model.problems.older" :key="card.id">
+					<SliceCard :card="card" />
+					<p v-if="card.alertText" class="nc-tower-dispatch-board__alert">alert: {{ card.alertText }}</p>
+				</div>
+			</div>
+		</section>
 		<div class="nc-tower-dispatch-board__columns">
 			<section v-for="column in model.columns"
 				:key="column.id"
@@ -43,6 +73,9 @@ export default {
 			default: null,
 		},
 	},
+	data() {
+		return { showOlder: false }
+	},
 	computed: {
 		model() {
 			return dispatchBoard(this.board, this.nowMs)
@@ -74,6 +107,15 @@ export default {
 	gap: 12px;
 	overflow-x: auto;
 	align-items: flex-start;
+}
+
+.nc-tower-dispatch-board__problems {
+	margin: 0 0 16px;
+}
+
+.nc-tower-dispatch-board__group-title {
+	margin: 8px 0 4px;
+	font-size: 0.9em;
 }
 
 .nc-tower-dispatch-board__column {

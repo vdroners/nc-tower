@@ -18,6 +18,8 @@ export const DISPATCH_COLUMNS = Object.freeze([
 	{ id: 'held', label: 'Held' },
 ])
 
+import { buildProblems } from './dispatchProblems.js'
+
 /** A snapshot older than this is labelled stale. */
 export const STALE_AFTER_MS = 10 * 60 * 1000
 
@@ -253,6 +255,7 @@ export function dispatchBoard(board, nowMs) {
 		count: 0,
 		truncated: dispatch ? dispatch.truncated === true : false,
 		columns,
+		problems: { reported: false, groups: [], open: 0, older: [], olderCount: 0 },
 	}
 	if (!dispatch || dispatch.read === false || !Array.isArray(dispatch.slices)) {
 		return noReading
@@ -277,5 +280,6 @@ export function dispatchBoard(board, nowMs) {
 		count,
 		truncated: dispatch.truncated === true,
 		columns,
+		problems: buildProblems(dispatch, { card: sliceCard, parseTime: parseReadAt, now }),
 	}
 }
