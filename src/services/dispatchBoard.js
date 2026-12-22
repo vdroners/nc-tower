@@ -119,7 +119,11 @@ function sourceTime(value) {
 		const offset = (Number(offHour) * 60 + Number(offMinute)) * 60 * 1000
 		return sign === '-' ? ms + offset : ms - offset
 	}
-	return ms - sourceOffset(wall - sourceOffset(wall))
+	// Resolve at whole-second precision, then verify the Pacific clock reads
+	// back the supplied time. Neither offset can represent a spring-forward gap.
+	const offset = sourceOffset(wall - sourceOffset(wall))
+	const resolved = wall - offset
+	return resolved + sourceOffset(resolved) === wall ? ms - offset : null
 }
 
 /**

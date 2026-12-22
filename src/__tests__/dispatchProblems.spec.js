@@ -165,6 +165,27 @@ describe('DispatchBoard problems', () => {
 		expect(sup.$el.querySelector('[data-testid="dispatch-older-toggle"]')).toBeTruthy()
 	})
 
+	it.each(['free_rescue.at', 'alert.ts'])('keeps a hold open for a nonexistent Pacific time in %s', (field) => {
+		const at = '2026-03-08 02:30:00'
+		const input = field === 'free_rescue.at'
+			? { slices: [sl('h', 'held', { free_rescue: { at } })] }
+			: { slices: [sl('h', 'held')], alerts: read([{ kind: 'failed', slice: 'h', ts: at }]) }
+		const vm = mountBoard(input, Date.parse('2026-03-09T10:00:00Z'))
+		expect(vm.$el.querySelector('[data-cause="other"] [data-slice="h"]')).toBeTruthy()
+		expect(vm.$el.querySelector('[data-testid="dispatch-older-toggle"]')).toBeNull()
+	})
+
+	it.each([
+		['2026-03-08 01:59:59.500', '2026-03-09T09:59:59.500Z'],
+		['2026-03-08 03:00:00', '2026-03-09T10:00:00Z'],
+		['2026-03-08T02:30:00-08:00', '2026-03-09T10:30:00Z'],
+	])('ages a valid time %s at its exact 24-hour boundary', (at, boundary) => {
+		const slices = [sl('h', 'held', { free_rescue: { at } })]
+		const cutoff = Date.parse(boundary)
+		expect(group(mountBoard({ slices }, cutoff), 'other')).toBeTruthy()
+		expect(mountBoard({ slices }, cutoff + 1).$el.querySelector('[data-testid="dispatch-older-toggle"]')).toBeTruthy()
+	})
+
 	it.each([
 		'2028-02-29 10:00:00', '2028-02-29T10:00:00.123456-08:00', '2028-02-29T18:00:00Z', '2028-02-29T18:00Z', '2028-02-29T23:30:00+0530',
 	])('a real time %j still collapses after 24h', (at) => {
