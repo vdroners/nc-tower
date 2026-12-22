@@ -123,6 +123,62 @@ describe('DispatchBoard problems', () => {
 		expect(vm.$el.textContent).toContain(markup)
 	})
 
+	// Malformed or impossible times. The clock is far past every one of them, so
+	// any that is rolled over or guessed at would collapse the problem.
+	it.each([
+		'2026-13-01 10:00:00', '2026-00-10 10:00:00', '2026-02-30 10:00:00', '2026-02-29 10:00:00',
+		'2026-04-31T10:00:00Z', '2026-02-30T10:00:00-08:00', '2026-02-30', '2026-01-01 24:00:00',
+		'2026-01-01 10:60:00', '2026-01-01 10:00:60', '2026-01-01T10:00:00+99:00', '0001-01-01 00:00:00',
+		'lane 5', '2026-1-5 10:00', 'soon', '',
+	])('an unusable time %j stays open in free_rescue.at and alert.ts', (bad) => {
+		const later = Date.parse('2029-02-01T00:00:00Z')
+		const inputs = [
+			{ slices: [sl('h', 'held', { free_rescue: { id: 'r', at: bad } })] },
+			{ slices: [sl('h', 'held')], alerts: read([{ kind: 'failed', slice: 'h', ts: bad, text: 'exit 1' }]) },
+		]
+		for (const input of inputs) {
+			const vm = mountBoard(input, later)
+			expect(group(vm, 'other').querySelector('[data-slice="h"]')).toBeTruthy()
+			expect(vm.$el.querySelector('[data-testid="dispatch-older-toggle"]')).toBeNull()
+		}
+		const sup = mountBoard({
+			slices: [sl('h', 'held', { free_rescue: { id: 'r', at: bad }, waiting: { kind: 'superseded', text: '' } })],
+		}, later)
+		expect(sup.$el.querySelector('[data-testid="dispatch-older-toggle"]')).toBeTruthy()
+	})
+
+	it.each([
+		'2028-02-29 10:00:00', '2028-02-29T10:00:00.123456-08:00', '2028-02-29T18:00:00Z', '2028-02-29T18:00Z', '2028-02-29T23:30:00+0530',
+	])('a real time %j still collapses after 24h', (at) => {
+		const slices = [sl('h', 'held', { free_rescue: { at } })]
+		const cutoff = Date.parse('2028-03-01T18:00:00Z')
+		expect(group(mountBoard({ slices }, cutoff), 'other')).toBeTruthy()
+		expect(group(mountBoard({ slices }, cutoff + 1000), 'other')).toBeNull()
+	})
+
+	it.each([
+		['gate', 'waiting on gate'], ['gate', 'failed to push'], ['hold_text', 'gate passed, failed to push'],
+		['hold_text', 'retry if the gate fails'], ['hold_manual', 'install dependencies'],
+		['hold_manual', 'has not stalled'], ['hold_manual', 'fix stall detector'],
+		['hold_manual', 'raise the timeout to 30m'], ['hold_manual', "hasn't timed out"],
+		['hold_manual', 'waiting on overage approval'], ['hold_manual', 'add a rate limit to the API'],
+		['usage_gate', 'waiting on paid usage'], ['hold_manual', 'no commits until Monday'],
+	])('waiting %s / %s reports no failure: other', (kind, text) => {
+		const vm = mountBoard({ slices: [sl('h', 'held', { waiting: { kind, text } })] })
+		expect([...vm.$el.querySelectorAll('[data-cause]')].map((e) => e.getAttribute('data-cause'))).toEqual(['other'])
+	})
+
+	it.each([
+		['gate r2 failed on lint', 'gate fail'], ['gate verdict: FIX NEEDED', 'gate fail'], ['failed at the gate', 'gate fail'], ['gate failure on lint', 'gate fail'],
+		['builder stalled for 20m', 'stalled'], ['stall detected', 'stalled'],
+		['timeout after 45m', 'timeout'], ['exit 124: timeout', 'timeout'], ['build timed out', 'timeout'],
+		['daily quota exceeded', 'usage stop'], ['hit the rate limit', 'usage stop'], ['rate-limited', 'usage stop'],
+		['exit 0, no commits', 'no commits'], ['finished with no commits', 'no commits'],
+	])('failed alert %j goes under %s', (text, cause) => {
+		const vm = mountBoard({ slices: [sl('h', 'held')], alerts: read([{ kind: 'failed', slice: 'h', ts: iso(HOUR), text }]) })
+		expect([...vm.$el.querySelectorAll('[data-cause]')].map((e) => e.getAttribute('data-cause'))).toEqual([cause])
+	})
+
 	it('an unread alerts list names no slice', () => {
 		const vm = mountBoard({
 			slices: [sl('a', 'building')],

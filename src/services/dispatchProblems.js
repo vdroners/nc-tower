@@ -3,8 +3,9 @@
  *
  * A slice is a problem when its column is held or fix, or an entry in
  * alerts.items names it. The cause comes from explicit delivered text only
- * (alert kind/text, waiting kind/text, step name/label); anything else
- * is 'other'. A problem with no timestamp is never old.
+ * (alert kind/text, waiting kind/text, step name/label), and only when that
+ * text reports the failure: naming a gate, a timeout or a quota is not enough.
+ * Anything else is 'other'. A problem with no timestamp is never old.
  */
 
 export const CAUSE_ORDER = Object.freeze([
@@ -26,27 +27,65 @@ function obj(value) {
 	return value != null && typeof value === 'object' && !Array.isArray(value)
 }
 
+const HAPPENED = '(?:hit|reached|exceeded|exhausted|expired|triggered|detected)'
+
 /**
- * @param {string} blob lower-cased explicit text
+ * A noun such as "timeout" reports a failure only as a whole clause
+ * ("exit 1, timeout") or next to a word saying it happened.
+ *
+ * @param {string} noun regex source
+ * @return {RegExp[]}
+ */
+function reported(noun) {
+	return [
+		new RegExp(`(?:^|[,;:.(|] ?)(?:${noun})(?= ?(?:$|[,;:.)|]))`, 'g'),
+		new RegExp(`\\b(?:${noun}) (?:is |was |has been )?${HAPPENED}\\b`, 'g'),
+		new RegExp(`\\b${HAPPENED} (?:the |a |its |your )?(?:${noun})\\b`, 'g'),
+	]
+}
+
+/** First cause that matches wins. Text is lower-cased, with _ and - as spaces. */
+const CAUSE_RULES = [
+	['timeout', [
+		/\btimed ?out\b/g,
+		/\btimeout (?:after|at) \d/g,
+		...reported('(?:(?:job|build|gate|review|test|run) )?time ?out'),
+	]],
+	['usage stop', [
+		/\brate limited\b/g,
+		/\busage stopped\b/g,
+		...reported('usage ?stop|(?:(?:daily|usage) )?quota|(?:usage )?overage|rate limit'),
+	]],
+	['no commits', [
+		/\b(?:made|produced|has|had|with) no commits?\b/g,
+		/\bno commits? (?:made|produced|found|on|in|after|since)\b/g,
+		...reported('no ?commits?'),
+	]],
+	['gate fail', [
+		/\bgate(?: r\d+)?(?: verdict| result)?:? (?:has |is |was )?(?:fail(?:ed|s)?|fix needed)\b/g,
+		/\bfailed (?:at |on |in )?(?:the |its )?(?:review |merge )?gate\b/g,
+		/\bgate failure (?:on|in|at|after)\b/g,
+		...reported('gate ?fail(?:ure)?'),
+	]],
+	['stalled', [
+		/\bstalled\b/g,
+		...reported('stall'),
+	]],
+]
+
+/** Wording right before a match that says it did not happen. */
+const DENIED = /(?:\b(?:not|never|no|without|if|unless)|n't)(?: (?:yet|been|the|a|it|its|has|is))* $/
+
+/**
+ * @param {string[]} parts delivered text fields, each read on its own
  * @return {string}
  */
-export function causeFromText(blob) {
-	if (/timed?\s*out|\btimeout\b/.test(blob)) {
-		return 'timeout'
-	}
-	if (/usage[ _-]?stop|rate limit|quota|overage/.test(blob)) {
-		return 'usage stop'
-	}
-	if (/no[ _-]commits?/.test(blob)) {
-		return 'no commits'
-	}
-	if (/gate[ _-]?fail|\bgate\b/.test(blob)) {
-		return 'gate fail'
-	}
-	if (/stall/.test(blob)) {
-		return 'stalled'
-	}
-	return 'other'
+function causeFromText(parts) {
+	const fields = parts.map((part) => part.toLowerCase().replace(/[_\s-]+/g, ' ').trim()).filter(Boolean)
+	const says = (pattern) => fields.some((field) => [...field.matchAll(pattern)]
+		.some((match) => !DENIED.test(field.slice(0, match.index))))
+	const rule = CAUSE_RULES.find(([, patterns]) => patterns.some(says))
+	return rule ? rule[0] : 'other'
 }
 
 /**
@@ -65,7 +104,7 @@ export function causeOf(raw, alerts) {
 	if (obj(raw.step)) {
 		parts.push(str(raw.step.name), str(raw.step.label))
 	}
-	return causeFromText(parts.join(' ').toLowerCase())
+	return causeFromText(parts)
 }
 
 /**

@@ -57,8 +57,11 @@ function finiteNow(nowMs) {
 	return Number.isFinite(n) ? n : Date.now()
 }
 
-/** A date-time with no Z or offset, as the dispatcher writes it. */
-const OFFSETLESS = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2})(\.\d+)?)?$/
+/**
+ * ISO date with optional time and optional Z / offset: the shapes the
+ * collector's own reader (datetime.fromisoformat) takes.
+ */
+const ISO_TIME = /^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}):(\d{2})(?::(\d{2})(\.\d+)?)?(?: ?(?:(Z)|([+-])(\d{2}):?(\d{2})))?)?$/i
 
 const SOURCE_CLOCK = new Intl.DateTimeFormat('en-US', {
 	timeZone: 'America/Los_Angeles',
@@ -86,22 +89,42 @@ function sourceOffset(ms) {
 }
 
 /**
- * Offsetless source times are Pacific (the dispatcher host's clock, as the
- * collector reads them), never the viewer's zone.
+ * A source time as epoch ms, or null when it is not a real calendar time.
+ * Date.UTC and Date.parse roll month 13 or February 30 into a later date, so
+ * the parts must read back unchanged. Offsetless times are Pacific (the
+ * dispatcher host's clock, as the collector reads them), never the viewer's
+ * zone.
  *
- * @param {string[]} match OFFSETLESS match
- * @return {number} epoch ms
+ * @param {string} value
+ * @return {number|null}
  */
-function sourceTime(match) {
-	const [, year, month, day, hour, minute, second = 0, fraction = 0] = match
+function sourceTime(value) {
+	const match = ISO_TIME.exec(value)
+	if (!match) {
+		return null
+	}
+	const [, year, month, day, hour = '00', minute = '00', second = '00', fraction = 0, utc, sign, offHour, offMinute] = match
 	const wall = Date.UTC(year, month - 1, day, hour, minute, second)
-	const guess = wall - sourceOffset(wall)
-	return wall - sourceOffset(guess) + Math.floor(Number(fraction) * 1000)
+	if (new Date(wall).toISOString() !== `${year}-${month}-${day}T${hour}:${minute}:${second}.000Z`) {
+		return null
+	}
+	const ms = wall + Math.floor(Number(fraction) * 1000)
+	if (utc) {
+		return ms
+	}
+	if (sign) {
+		if (offHour > 23 || offMinute > 59) {
+			return null
+		}
+		const offset = (Number(offHour) * 60 + Number(offMinute)) * 60 * 1000
+		return sign === '-' ? ms + offset : ms - offset
+	}
+	return ms - sourceOffset(wall - sourceOffset(wall))
 }
 
 /**
  * Snapshot read time as epoch ms. Accepts epoch seconds, epoch ms,
- * a numeric string, or a date string. Anything else is no reading.
+ * a numeric string, or an ISO date string. Anything else is no reading.
  *
  * @param {*} value
  * @return {number|null}
@@ -121,12 +144,7 @@ export function parseReadAt(value) {
 		if (/^\d+$/.test(trimmed)) {
 			return parseReadAt(Number(trimmed))
 		}
-		const offsetless = OFFSETLESS.exec(trimmed)
-		if (offsetless) {
-			return sourceTime(offsetless)
-		}
-		const ms = Date.parse(trimmed)
-		return Number.isNaN(ms) ? null : ms
+		return sourceTime(trimmed)
 	}
 	return null
 }
