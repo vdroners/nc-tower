@@ -169,7 +169,7 @@ describe('DispatchBoard with filters (mount)', () => {
 	})
 
 	it('reopens the same chips from the query on reload', () => {
-		window.history.replaceState(null, '', '/?view=detail&tab=pipeline&repo=alfred,webmin&col=queued')
+		window.history.replaceState(null, '', '/?view=detail&tab=pipeline&repo=alfred&repo=webmin&col=queued')
 		const w = mountBoard()
 		expect(shown(w)).toEqual(['d-four'])
 		const active = Array.from(w.$el.querySelectorAll('.is-active')).map((b) => b.getAttribute('data-chip')).sort()
@@ -189,6 +189,42 @@ describe('DispatchBoard with filters (mount)', () => {
 		window.history.replaceState(null, '', '/?repo=gone')
 		const w = mountBoard()
 		expect(q(w, '[data-chip="gone"]').textContent.trim()).toBe('gone (0)')
+	})
+
+	it('reloads a repo name with a comma as one chip', async () => {
+		const slices = [slice('a-one', 'building', 'tower,tools', 'opus'), slice('b-two', 'building', 'tower', 'opus')]
+		const board = { dispatch: { ...BOARD.dispatch, slices } }
+		await click(mountBoard(board), '[data-group="repo"] [data-chip="tower,tools"]')
+		const w = mountBoard(board)
+		expect(shown(w)).toEqual(['a-one'])
+		const active = Array.from(w.$el.querySelectorAll('.is-active')).map((b) => b.getAttribute('data-chip'))
+		expect(active).toEqual(['tower,tools'])
+	})
+
+	it('reloads every selection when more than 20 chips are on', async () => {
+		const repos = Array.from({ length: 25 }, (_, i) => `repo-${String(i).padStart(2, '0')}`)
+		const slices = repos.map((repo, i) => slice(`s-${i}`, 'building', repo, 'opus'))
+		const board = { dispatch: { ...BOARD.dispatch, slices } }
+		const first = mountBoard(board)
+		for (const repo of repos) {
+			await click(first, `[data-group="repo"] [data-chip="${repo}"]`)
+		}
+		const w = mountBoard(board)
+		expect(w.$el.querySelectorAll('[data-group="repo"] .is-active')).toHaveLength(25)
+		expect(shown(w)).toHaveLength(25)
+	})
+
+	it('shows "no reading", not 0, for a saved chip when no card has that field', async () => {
+		window.history.replaceState(null, '', '/?lane=sonnet')
+		const slices = BOARD.dispatch.slices.map(({ queue_pos: _, ...rest }) => rest)
+		const w = mountBoard({ dispatch: { ...BOARD.dispatch, slices } })
+		const group = q(w, '[data-group="lane"]')
+		expect(group.textContent).toContain('no reading')
+		expect(q(w, '[data-chip="sonnet"]').textContent.trim()).toBe('sonnet')
+		await click(w, '[data-chip="sonnet"]')
+		expect(shown(w)).toHaveLength(5)
+		expect(window.location.search).toBe('')
+		expect(group.textContent).toContain('no reading')
 	})
 
 	it('shows no filters and "no reading" when the board has no snapshot', () => {

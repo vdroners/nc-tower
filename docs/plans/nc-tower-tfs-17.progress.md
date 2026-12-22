@@ -3,7 +3,7 @@
 Branch feat/nc-tower-tfs-17, base main 93bbbc4. Depends on TFS-16: present (merged in base; DispatchBoard/SliceCard exist). Push: none.
 
 ## What changed
-- `src/services/dispatchFilters.js` (new): pure helpers. Groups repo / column / lane as chips, plus text search `q` on slice id and branch. Groups AND; values inside one group OR; an empty group does not filter. URL query params `repo`, `col`, `lane` (comma lists) and `q`; other params (`view`, `tab`) are kept.
+- `src/services/dispatchFilters.js` (new): pure helpers. Groups repo / column / lane as chips, plus text search `q` on slice id and branch. Groups AND; values inside one group OR; an empty group does not filter. URL query params `repo`, `col`, `lane` (one param per selected value; changed in fix-r1) and `q`; other params (`view`, `tab`) are kept.
 - `src/components/work/DispatchFilters.vue` (new): controlled chip bar (buttons with `aria-pressed`, counts, search box, "Clear filters"). Text nodes only, no v-html, Options API.
 - `src/components/work/DispatchBoard.vue`: holds filter state, reads it from `location.search` on creation (so a reload reopens the same chips), mirrors changes with `history.replaceState`, renders only the filtered cards. Shows "showing N of M" while a filter is on. No chip bar when there is no snapshot ("no reading" stays).
 - `src/services/dispatchBoard.js`: `sliceCard` now also carries `repo` (already allowed by the sidecar sanitizer) and `lane` (from `queue_pos.lane`). Two lines; outside the three listed files but needed for the chip groups.

@@ -23,8 +23,8 @@
 				:class="{ 'is-active': option.active }"
 				:data-chip="option.value"
 				:aria-pressed="option.active ? 'true' : 'false'"
-				@click="$emit('toggle', group.key, option.value)">{{ option.label }} ({{ option.count }})</button>
-			<span v-if="!group.options.length" class="nc-tower-muted">no reading</span>
+				@click="$emit('toggle', group.key, option.value)">{{ option.count === null ? option.label : `${option.label} (${option.count})` }}</button>
+			<span v-if="group.noReading || !group.options.length" class="nc-tower-muted">no reading</span>
 		</div>
 		<button v-if="active"
 			type="button"

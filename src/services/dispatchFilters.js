@@ -4,8 +4,9 @@
  *
  * Rules: groups AND together; values inside one group OR together; an
  * empty group does not filter. State lives in the URL query as
- * `repo`, `col`, `lane` (comma lists) and `q` (text). Read-only: this
- * only narrows what the board shows.
+ * `repo`, `col`, `lane` (one param per selected value, so a comma in a
+ * value survives) and `q` (text). No limit on selections. Read-only:
+ * this only narrows what the board shows.
  */
 
 export const FILTER_GROUPS = Object.freeze([
@@ -15,7 +16,6 @@ export const FILTER_GROUPS = Object.freeze([
 ])
 
 const SEARCH_PARAM = 'q'
-const MAX_VALUES = 20
 const MAX_QUERY = 80
 
 /**
@@ -26,18 +26,11 @@ export function emptyFilters() {
 }
 
 /**
- * @param {string|null} raw comma list
- * @return {string[]}
+ * @param {string[]} raw every value of one query param
+ * @return {string[]} trimmed, without blanks or repeats
  */
 function parseList(raw) {
-	const seen = []
-	for (const part of String(raw || '').split(',')) {
-		const value = part.trim()
-		if (value && !seen.includes(value) && seen.length < MAX_VALUES) {
-			seen.push(value)
-		}
-	}
-	return seen
+	return Array.from(new Set(raw.map((value) => value.trim()).filter(Boolean)))
 }
 
 /**
@@ -48,7 +41,7 @@ export function parseFilters(search) {
 	const params = new URLSearchParams(search || '')
 	const filters = emptyFilters()
 	for (const group of FILTER_GROUPS) {
-		filters[group.key] = parseList(params.get(group.param))
+		filters[group.key] = parseList(params.getAll(group.param))
 	}
 	filters.q = (params.get(SEARCH_PARAM) || '').trim().slice(0, MAX_QUERY)
 	return filters
@@ -67,10 +60,9 @@ export function filtersToSearch(search, filters) {
 	const f = filters || emptyFilters()
 	for (const group of FILTER_GROUPS) {
 		const list = Array.isArray(f[group.key]) ? f[group.key].filter(Boolean) : []
-		if (list.length) {
-			params.set(group.param, list.join(','))
-		} else {
-			params.delete(group.param)
+		params.delete(group.param)
+		for (const value of list) {
+			params.append(group.param, value)
 		}
 	}
 	const q = typeof f.q === 'string' ? f.q.trim() : ''
@@ -155,11 +147,12 @@ export function filterColumns(columns, filters) {
 /**
  * Chip options per group, from the unfiltered board. Selected values that
  * the board no longer has (e.g. from an old URL) stay visible so they can
- * be cleared.
+ * be cleared. When there are cards but none carries the group's field,
+ * the group is `noReading` and its chips have a null count, not 0.
  *
  * @param {Array<object>} columns unfiltered columns
  * @param {object} filters
- * @return {Array<{key: string, label: string, options: Array<{value: string, label: string, count: number, active: boolean}>}>}
+ * @return {Array<{key: string, label: string, noReading: boolean, options: Array<{value: string, label: string, count: number|null, active: boolean}>}>}
  */
 export function filterGroups(columns, filters) {
 	return FILTER_GROUPS.map((group) => {
@@ -180,6 +173,7 @@ export function filterGroups(columns, filters) {
 				}
 			}
 		}
+		const noReading = counts.size === 0 && columns.some((column) => column.cards.length > 0)
 		const selected = filters[group.key] || []
 		for (const value of selected) {
 			if (!counts.has(value)) {
@@ -189,13 +183,13 @@ export function filterGroups(columns, filters) {
 		const options = Array.from(counts.keys()).sort().map((value) => ({
 			value,
 			label: labels.get(value) || value,
-			count: counts.get(value),
+			count: noReading ? null : counts.get(value),
 			active: selected.includes(value),
 		}))
 		if (group.key === 'column') {
 			const order = columns.map((c) => c.id)
 			options.sort((a, b) => order.indexOf(a.value) - order.indexOf(b.value))
 		}
-		return { key: group.key, label: group.label, options }
+		return { key: group.key, label: group.label, noReading, options }
 	})
 }
