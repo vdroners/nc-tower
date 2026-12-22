@@ -12,9 +12,18 @@
 			No tool URLs configured. Set them in <strong>Settings → NC Tower</strong>.
 		</NcNoteCard>
 
-		<div v-if="!loading" class="nc-tower-chips">
-			<span class="nc-tower-chip">{{ counts.up }} reachable</span>
-			<span class="nc-tower-chip">{{ counts.down }} down</span>
+		<div v-if="!loading && !error" class="nc-tower-chips">
+			<template v-if="probesFailed">
+				<span class="nc-tower-chip nc-tower-chip--warn">probes unavailable</span>
+				<template v-if="hasStaleProbes">
+					<span class="nc-tower-chip">{{ counts.up }} reachable (last known)</span>
+					<span class="nc-tower-chip">{{ counts.down }} down (last known)</span>
+				</template>
+			</template>
+			<template v-else>
+				<span class="nc-tower-chip">{{ counts.up }} reachable</span>
+				<span class="nc-tower-chip">{{ counts.down }} down</span>
+			</template>
 			<span class="nc-tower-chip">{{ counts.superseded }} superseded by Tower</span>
 		</div>
 
@@ -104,6 +113,9 @@ export default {
 		hasConfiguredTools() {
 			const flat = (this.tools.groups || []).flatMap((group) => group.tools || [])
 			return flat.some((tool) => tool.url)
+		},
+		hasStaleProbes() {
+			return Object.keys(this.probes).length > 0
 		},
 		groups() {
 			const flat = (this.tools.groups || []).flatMap((group) => group.tools || [])

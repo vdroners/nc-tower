@@ -107,6 +107,24 @@ export function formatAge(ageMs) {
 }
 
 /**
+ * Age of a list row time (TFS-14 `since` / `ts`) against the clock.
+ * Null when the time does not parse: the caller shows the raw text and
+ * no age, never an invented one or a zero.
+ *
+ * @param {*} value row time as sent
+ * @param {number|null} [nowMs] injectable clock (epoch ms)
+ * @return {{text: string, stale: boolean}|null}
+ */
+export function rowAge(value, nowMs) {
+	const at = parseReadAt(value)
+	if (at == null) {
+		return null
+	}
+	const age = Math.max(0, finiteNow(nowMs) - at)
+	return { text: formatAge(age), stale: age > STALE_AFTER_MS }
+}
+
+/**
  * @param {object|null} step
  * @return {string}
  */
