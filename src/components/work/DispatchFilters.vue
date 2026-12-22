@@ -23,8 +23,9 @@
 				:class="{ 'is-active': option.active }"
 				:data-chip="option.value"
 				:aria-pressed="option.active ? 'true' : 'false'"
-				@click="$emit('toggle', group.key, option.value)">{{ option.count === null ? option.label : `${option.label} (${option.count})` }}</button>
+				@click="$emit('toggle', group.key, option.value)">{{ chipText(group, option) }}</button>
 			<span v-if="group.noReading || !group.options.length" class="nc-tower-muted">no reading</span>
+			<span v-else-if="group.missing" class="nc-tower-muted">{{ group.missing }} with no reading</span>
 		</div>
 		<button v-if="active"
 			type="button"
@@ -61,6 +62,13 @@ export default {
 		},
 	},
 	methods: {
+		chipText(group, option) {
+			if (option.count === null) {
+				return option.label
+			}
+			// "+" marks a lower bound: some cards have no reading for this group.
+			return `${option.label} (${option.count}${group.missing ? '+' : ''})`
+		},
 		onSearch(value) {
 			this.$emit('search', value)
 		},

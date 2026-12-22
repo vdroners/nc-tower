@@ -227,6 +227,27 @@ describe('DispatchBoard with filters (mount)', () => {
 		expect(group.textContent).toContain('no reading')
 	})
 
+	it.each([
+		['lane', 'lane', 'sonnet', 'opus', (card) => ({ ...card, queue_pos: null })],
+		['repo', 'repo', 'webmin', 'nc-tower', (card) => ({ ...card, repo: '' })],
+	])('marks %s counts incomplete when only some cards have a reading', async (key, param, saved, known, strip) => {
+		window.history.replaceState(null, '', `/?${param}=${saved}`)
+		const slices = [
+			slice('a-one', 'building', 'nc-tower', 'opus'),
+			strip(slice('b-two', 'building', 'nc-tower', 'opus')),
+		]
+		const w = mountBoard({ dispatch: { ...BOARD.dispatch, slices } })
+		const group = q(w, `[data-group="${key}"]`)
+		const text = (value) => group.querySelector(`[data-chip="${value}"]`).textContent.trim()
+		expect(text(saved)).toBe(`${saved} (0+)`)
+		expect(text(known)).toBe(`${known} (1+)`)
+		expect(group.textContent).toContain('1 with no reading')
+		await click(w, `[data-chip="${saved}"]`)
+		expect(shown(w)).toEqual(['a-one', 'b-two'])
+		expect(window.location.search).toBe('')
+		expect(text(known)).toBe(`${known} (1+)`)
+	})
+
 	it('shows no filters and "no reading" when the board has no snapshot', () => {
 		const w = mountBoard({})
 		expect(q(w, '[data-testid="dispatch-no-reading"]')).not.toBeNull()

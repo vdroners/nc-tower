@@ -148,16 +148,19 @@ export function filterColumns(columns, filters) {
  * Chip options per group, from the unfiltered board. Selected values that
  * the board no longer has (e.g. from an old URL) stay visible so they can
  * be cleared. When there are cards but none carries the group's field,
- * the group is `noReading` and its chips have a null count, not 0.
+ * the group is `noReading` and its chips have a null count, not 0. When
+ * only some cards lack it, `missing` says how many, and every count in the
+ * group is a lower bound.
  *
  * @param {Array<object>} columns unfiltered columns
  * @param {object} filters
- * @return {Array<{key: string, label: string, noReading: boolean, options: Array<{value: string, label: string, count: number|null, active: boolean}>}>}
+ * @return {Array<{key: string, label: string, noReading: boolean, missing: number, options: Array<{value: string, label: string, count: number|null, active: boolean}>}>}
  */
 export function filterGroups(columns, filters) {
 	return FILTER_GROUPS.map((group) => {
 		const counts = new Map()
 		const labels = new Map()
+		let missing = 0
 		if (group.key === 'column') {
 			for (const column of columns) {
 				counts.set(column.id, column.cards.length)
@@ -169,6 +172,8 @@ export function filterGroups(columns, filters) {
 					const value = card[group.field]
 					if (value) {
 						counts.set(value, (counts.get(value) || 0) + 1)
+					} else {
+						missing++
 					}
 				}
 			}
@@ -190,6 +195,6 @@ export function filterGroups(columns, filters) {
 			const order = columns.map((c) => c.id)
 			options.sort((a, b) => order.indexOf(a.value) - order.indexOf(b.value))
 		}
-		return { key: group.key, label: group.label, noReading, options }
+		return { key: group.key, label: group.label, noReading, missing, options }
 	})
 }
