@@ -301,6 +301,8 @@ export function sliceCard(raw) {
 		waitingText: waitingTextOf(raw.waiting),
 		priority: text(raw.priority),
 		branch: text(raw.branch),
+		repo: text(raw.repo),
+		lane: plainObject(raw.queue_pos) ? text(raw.queue_pos.lane) : '',
 		landState: land ? text(land.state) : '',
 		queuePosText: queuePosOf(raw.queue_pos),
 		rescued: rescue.rescued,

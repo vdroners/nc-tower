@@ -5,6 +5,13 @@
 		<p v-else class="nc-tower-dispatch-board__snapshot" :data-stale="model.stale ? 'true' : 'false'">
 			<template v-if="model.stale">snapshot stale — {{ model.ageText }}</template><template v-else>snapshot {{ model.ageText }}</template><span v-if="model.truncated" class="nc-tower-muted"> · truncated</span>
 		</p>
+		<DispatchFilters v-if="model.hasReading"
+			:groups="filterGroupList"
+			:filters="filters"
+			@toggle="onToggle"
+			@search="onSearch"
+			@clear="onClear" />
+		<p v-if="model.hasReading && filtersOn" class="nc-tower-muted nc-tower-dispatch-board__shown" data-testid="filter-shown">showing {{ shownCount }} of {{ model.count }}</p>
 		<div class="nc-tower-dispatch-board__lists">
 			<NeedsSargeList :rows="needsRows" :now-ms="nowMs" />
 			<LandedList :rows="landedRows" :now-ms="nowMs" />
@@ -41,7 +48,7 @@
 			</div>
 		</section>
 		<div class="nc-tower-dispatch-board__columns">
-			<section v-for="column in model.columns"
+			<section v-for="column in shownColumns"
 				:key="column.id"
 				class="nc-tower-dispatch-board__column"
 				:data-column="column.id"
@@ -60,6 +67,8 @@ import SliceCard from './SliceCard.vue'
 import NeedsSargeList from './NeedsSargeList.vue'
 import LandedList from './LandedList.vue'
 import AlertsList from './AlertsList.vue'
+import DispatchFilters from './DispatchFilters.vue'
+import { parseFilters, filtersToSearch, toggleChip, filterColumns, filterGroups, hasFilters, emptyFilters } from '../../services/dispatchFilters.js'
 
 /**
  * @param {*} value
@@ -96,7 +105,7 @@ function dispatchReading(dispatch, name) {
  */
 export default {
 	name: 'DispatchBoard',
-	components: { SliceCard, NeedsSargeList, LandedList, AlertsList },
+	components: { SliceCard, NeedsSargeList, LandedList, AlertsList, DispatchFilters },
 	props: {
 		board: {
 			type: Object,
@@ -109,9 +118,24 @@ export default {
 		},
 	},
 	data() {
-		return { showOlder: false }
+		return {
+			showOlder: false,
+			filters: parseFilters(typeof window !== 'undefined' ? window.location.search : ''),
+		}
 	},
 	computed: {
+		filtersOn() {
+			return hasFilters(this.filters)
+		},
+		shownColumns() {
+			return filterColumns(this.model.columns, this.filters)
+		},
+		shownCount() {
+			return this.shownColumns.reduce((sum, column) => sum + column.cards.length, 0)
+		},
+		filterGroupList() {
+			return filterGroups(this.model.columns, this.filters)
+		},
 		model() {
 			return dispatchBoard(this.board, this.nowMs)
 		},
@@ -131,6 +155,29 @@ export default {
 		},
 		alertRows() {
 			return dispatchReading(this.dispatch, 'alerts')
+		},
+	},
+	methods: {
+		onToggle(key, value) {
+			this.setFilters(toggleChip(this.filters, key, value))
+		},
+		onSearch(q) {
+			this.setFilters({ ...this.filters, q })
+		},
+		onClear() {
+			this.setFilters(emptyFilters())
+		},
+		/** Apply and mirror to the URL query (other params are kept). */
+		setFilters(next) {
+			this.filters = next
+			try {
+				const search = filtersToSearch(window.location.search, next)
+				if (search !== window.location.search) {
+					window.history.replaceState(window.history.state, '', window.location.pathname + search + window.location.hash)
+				}
+			} catch (error) {
+				// A sandboxed frame may refuse history writes; the view still filters.
+			}
 		},
 	},
 }
