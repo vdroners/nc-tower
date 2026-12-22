@@ -161,6 +161,9 @@ describe('DispatchBoard problems', () => {
 		['hold_text', 'retry if the gate fails'], ['hold_manual', 'install dependencies'],
 		['hold_manual', 'has not stalled'], ['hold_manual', 'fix stall detector'],
 		['hold_manual', 'raise the timeout to 30m'], ['hold_manual', "hasn't timed out"],
+		['hold_manual', 'timeout: 30m configured'], ['hold_manual', 'gate fail threshold changed'],
+		['hold_manual', 'configure gate fail'], ['gate_fail_threshold', ''],
+		['hold_manual', 'settings: timeout'], ['hold_manual', 'rate limit: 10 per minute'],
 		['hold_manual', 'waiting on overage approval'], ['hold_manual', 'add a rate limit to the API'],
 		['usage_gate', 'waiting on paid usage'], ['hold_manual', 'no commits until Monday'],
 	])('waiting %s / %s reports no failure: other', (kind, text) => {
@@ -169,7 +172,18 @@ describe('DispatchBoard problems', () => {
 	})
 
 	it.each([
-		['gate r2 failed on lint', 'gate fail'], ['gate verdict: FIX NEEDED', 'gate fail'], ['failed at the gate', 'gate fail'], ['gate failure on lint', 'gate fail'],
+		['timeout', 'timeout'], ['gate_fail', 'gate fail'], ['usage_stop', 'usage stop'],
+		['no_commits', 'no commits'], ['stalled', 'stalled'],
+	])('recognizes exact %s codes in waiting and alert kinds', (kind, cause) => {
+		const vm = mountBoard({
+			slices: [sl('wait', 'held', { waiting: { kind, text: '' } }), sl('alert', 'building')],
+			alerts: read([{ kind, slice: 'alert', text: '' }]),
+		})
+		expect(group(vm, cause).querySelectorAll('[data-slice]')).toHaveLength(2)
+	})
+
+	it.each([
+		['gate r2 failed on lint', 'gate fail'], ['gate verdict: FIX NEEDED', 'gate fail'], ['gate: FAIL', 'gate fail'], ['failed at the gate', 'gate fail'], ['gate failure on lint', 'gate fail'],
 		['builder stalled for 20m', 'stalled'], ['stall detected', 'stalled'],
 		['timeout after 45m', 'timeout'], ['exit 124: timeout', 'timeout'], ['build timed out', 'timeout'],
 		['daily quota exceeded', 'usage stop'], ['hit the rate limit', 'usage stop'], ['rate-limited', 'usage stop'],

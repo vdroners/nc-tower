@@ -30,44 +30,46 @@ function obj(value) {
 const HAPPENED = '(?:hit|reached|exceeded|exhausted|expired|triggered|detected)'
 
 /**
- * A noun such as "timeout" reports a failure only as a whole clause
- * ("exit 1, timeout") or next to a word saying it happened.
+ * A noun in prose needs an event verb or an explicit exit report.
+ * Punctuation alone can also introduce a setting such as "timeout: 30m".
  *
  * @param {string} noun regex source
  * @return {RegExp[]}
  */
 function reported(noun) {
 	return [
-		new RegExp(`(?:^|[,;:.(|] ?)(?:${noun})(?= ?(?:$|[,;:.)|]))`, 'g'),
+		new RegExp(`\\bexit \\d+[:,] ?(?:${noun})[.!]?$`, 'g'),
 		new RegExp(`\\b(?:${noun}) (?:is |was |has been )?${HAPPENED}\\b`, 'g'),
 		new RegExp(`\\b${HAPPENED} (?:the |a |its |your )?(?:${noun})\\b`, 'g'),
 	]
 }
 
-/** First cause that matches wins. Text is lower-cased, with _ and - as spaces. */
+/** First match wins. Match kinds as whole codes and prose as failure reports. */
 const CAUSE_RULES = [
-	['timeout', [
+	['timeout', /^(?:(?:job|build|gate|review|test|run) )?timed? ?out$/, [
 		/\btimed ?out\b/g,
 		/\btimeout (?:after|at) \d/g,
 		...reported('(?:(?:job|build|gate|review|test|run) )?time ?out'),
 	]],
-	['usage stop', [
+	['usage stop', /^(?:usage ?stop(?:ped)?|(?:daily |usage )?quota|(?:usage )?overage|rate limit(?:ed)?)$/, [
+		/^rate limit$/g,
 		/\brate limited\b/g,
 		/\busage stopped\b/g,
 		...reported('usage ?stop|(?:(?:daily|usage) )?quota|(?:usage )?overage|rate limit'),
 	]],
-	['no commits', [
+	['no commits', /^no ?commits?$/, [
 		/\b(?:made|produced|has|had|with) no commits?\b/g,
 		/\bno commits? (?:made|produced|found|on|in|after|since)\b/g,
 		...reported('no ?commits?'),
 	]],
-	['gate fail', [
-		/\bgate(?: r\d+)?(?: verdict| result)?:? (?:has |is |was )?(?:fail(?:ed|s)?|fix needed)\b/g,
+	['gate fail', /^gate ?fail(?:ed|ure)?$/, [
+		/\bgate(?: r\d+)?(?: (?:verdict|result):?|:) fail[.!]?$/g,
+		/\bgate(?: r\d+)?(?: verdict| result)?:? (?:has |is |was )?(?:failed|fails|fix needed)\b/g,
 		/\bfailed (?:at |on |in )?(?:the |its )?(?:review |merge )?gate\b/g,
 		/\bgate failure (?:on|in|at|after)\b/g,
 		...reported('gate ?fail(?:ure)?'),
 	]],
-	['stalled', [
+	['stalled', /^stall(?:ed)?$/, [
 		/\bstalled\b/g,
 		...reported('stall'),
 	]],
@@ -76,16 +78,8 @@ const CAUSE_RULES = [
 /** Wording right before a match that says it did not happen. */
 const DENIED = /(?:\b(?:not|never|no|without|if|unless)|n't)(?: (?:yet|been|the|a|it|its|has|is))* $/
 
-/**
- * @param {string[]} parts delivered text fields, each read on its own
- * @return {string}
- */
-function causeFromText(parts) {
-	const fields = parts.map((part) => part.toLowerCase().replace(/[_\s-]+/g, ' ').trim()).filter(Boolean)
-	const says = (pattern) => fields.some((field) => [...field.matchAll(pattern)]
-		.some((match) => !DENIED.test(field.slice(0, match.index))))
-	const rule = CAUSE_RULES.find(([, patterns]) => patterns.some(says))
-	return rule ? rule[0] : 'other'
+function normalize(value) {
+	return str(value).toLowerCase().replace(/[_\s-]+/g, ' ').trim()
 }
 
 /**
@@ -94,17 +88,19 @@ function causeFromText(parts) {
  * @return {string}
  */
 export function causeOf(raw, alerts) {
-	const parts = []
-	for (const alert of alerts) {
-		parts.push(str(alert.kind), str(alert.text))
-	}
+	const kinds = alerts.map((alert) => normalize(alert.kind))
+	const fields = alerts.map((alert) => normalize(alert.text))
 	if (obj(raw.waiting)) {
-		parts.push(str(raw.waiting.kind), str(raw.waiting.text))
+		kinds.push(normalize(raw.waiting.kind))
+		fields.push(normalize(raw.waiting.text))
 	}
 	if (obj(raw.step)) {
-		parts.push(str(raw.step.name), str(raw.step.label))
+		fields.push(normalize(raw.step.name), normalize(raw.step.label))
 	}
-	return causeFromText(parts)
+	const says = (pattern) => fields.some((field) => [...field.matchAll(pattern)]
+		.some((match) => !DENIED.test(field.slice(0, match.index))))
+	const rule = CAUSE_RULES.find(([, code, patterns]) => kinds.some((kind) => code.test(kind)) || patterns.some(says))
+	return rule ? rule[0] : 'other'
 }
 
 /**
