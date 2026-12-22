@@ -152,7 +152,7 @@ describe('DispatchBoard', () => {
 		expect(rescue.textContent).toContain('rescued')
 		expect(rescue.textContent).toContain('lane freed')
 		expect(building.querySelector('[data-rescued]')).toBeNull()
-		expect(vm.$el.querySelector('button')).toBeNull()
+	expect(vm.$el.querySelector('.nc-tower-slice-card button, .nc-tower-dispatch-board__columns button')).toBeNull() // TFS-17: filter chips are view toggles, not card actions
 		expect(vm.$el.querySelector('[data-testid="dispatch-no-reading"]')).toBeNull()
 		expect(vm.$el.textContent).toContain('snapshot 1m old')
 		expect(vm.$el.textContent).not.toContain('Not on this page yet')
