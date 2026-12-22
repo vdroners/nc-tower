@@ -100,6 +100,24 @@ describe('DispatchBoard problems', () => {
 		expect(group(vm, 'other')).toBeNull()
 	})
 
+	it.each([
+		['hold_manual', 'not superseded'], ['hold_manual', 'this slice has not been superseded'],
+		['hold_manual', 'retry if superseded'], ['hold_manual', 'superseded if the next job lands'],
+		['hold_manual', 'superseded by r2 only if approved'], ['not_superseded', ''],
+	])('keeps an untimestamped hold open for %s / %s', (kind, text) => {
+		const vm = mountBoard({ slices: [sl('current', 'held', { waiting: { kind, text } })] })
+		expect(vm.$el.querySelector('[data-cause="other"] [data-slice="current"]')).toBeTruthy()
+		expect(vm.$el.querySelector('[data-testid="dispatch-older-toggle"]')).toBeNull()
+	})
+
+	it.each(['Superseded', 'Superseded by c2', 'This slice has been superseded.'])('collapses an explicit statement %j', async (text) => {
+		const vm = mountBoard({ slices: [sl('prior', 'held', { waiting: { kind: 'hold_manual', text } })] })
+		expect(group(vm, 'other')).toBeNull()
+		vm.$el.querySelector('[data-testid="dispatch-older-toggle"]').click()
+		await Vue.nextTick()
+		expect(vm.$el.querySelector('[data-testid="dispatch-older"] [data-slice="prior"]')).toBeTruthy()
+	})
+
 	it('a problem with no timestamp stays open', () => {
 		const vm = mountBoard({ slices: [sl('nt', 'building')], alerts: read([{ id: 'x', kind: 'stalled', slice: 'nt', text: 'stalled' }]) })
 		expect(group(vm, 'stalled').querySelector('[data-slice="nt"]')).toBeTruthy()

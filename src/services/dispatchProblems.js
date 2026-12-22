@@ -103,6 +103,19 @@ export function causeOf(raw, alerts) {
 	return rule ? rule[0] : 'other'
 }
 
+// Only a status or a complete affirmative statement can hide a current hold.
+// Keep the optional replacement after "by" narrow so conditions stay visible.
+function isSuperseded(waiting) {
+	if (!obj(waiting)) {
+		return false
+	}
+	if (str(waiting.kind).toLowerCase() === 'superseded') {
+		return true
+	}
+	const text = str(waiting.text).replace(/\s+/g, ' ')
+	return /^(?:(?:this |the )?(?:slice|job|run|hold) |it )?(?:is |was |has been )?superseded(?: by [\w./#-]+)?[.!]?$/i.test(text)
+}
+
 /**
  * @param {object} dispatch dispatch block with a slices array
  * @param {{card: Function, parseTime: Function, now: number}} deps
@@ -149,10 +162,8 @@ export function buildProblems(dispatch, deps) {
 		if (stamp == null && obj(raw.free_rescue)) {
 			stamp = deps.parseTime(raw.free_rescue.at)
 		}
-		const waiting = obj(raw.waiting) ? `${str(raw.waiting.kind)} ${str(raw.waiting.text)}` : ''
-		const superseded = /superseded/i.test(waiting)
 		const old = stamp != null && deps.now - stamp > DAY_MS
-		buckets.get(causeOf(raw, named))[superseded || old ? 'older' : 'open'].push(problemCard)
+		buckets.get(causeOf(raw, named))[isSuperseded(raw.waiting) || old ? 'older' : 'open'].push(problemCard)
 	}
 	const groups = []
 	const older = []
