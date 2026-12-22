@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import Vue from 'vue'
 import DispatchBoard from '../components/work/DispatchBoard.vue'
 import Work from '../views/Work.vue'
@@ -19,11 +19,13 @@ const sl = (id, column, extra = {}) => ({
 	priority: 'normal', branch: `feat/${id}`, free_rescue: null, ...extra,
 })
 
-function mountBoard(dispatch) {
+const read = (items) => ({ read: true, items })
+
+function mountBoard(dispatch, nowMs = NOW) {
 	const el = document.createElement('div')
 	document.body.appendChild(el)
 	const board = dispatch === null ? {} : { dispatch: { read_at: Math.floor(NOW / 1000), ...dispatch } }
-	const vm = new Vue({ render: (h) => h(DispatchBoard, { props: { board, nowMs: NOW } }) }).$mount(el)
+	const vm = new Vue({ render: (h) => h(DispatchBoard, { props: { board, nowMs } }) }).$mount(el)
 	mounted.push(vm)
 	return vm
 }
@@ -50,11 +52,11 @@ describe('DispatchBoard problems', () => {
 				sl('t1', 'held', { waiting: { kind: 'x', text: 'timed out' } }),
 				sl('o1', 'held'),
 			],
-			alerts: [
+			alerts: read([
 				{ id: 'x1', kind: 'usage_stop', severity: 'warn', slice: 'u1', ts: iso(HOUR), text: 'usage stop hit' },
 				{ id: 'x2', kind: 'info', slice: 'u2', ts: iso(HOUR), text: 'rate limit' },
 				{ id: 'x3', kind: 'stalled', slice: 's1', ts: iso(HOUR), text: 'no progress' },
-			],
+			]),
 		})
 		const counts = {}
 		for (const el of vm.$el.querySelectorAll('[data-cause]')) {
@@ -70,7 +72,7 @@ describe('DispatchBoard problems', () => {
 	it('shows a held slice with its alert text', () => {
 		const vm = mountBoard({
 			slices: [sl('h', 'held')],
-			alerts: [{ id: 'x', kind: 'gate_fail', slice: 'h', ts: iso(HOUR), text: 'gate failed on lint' }],
+			alerts: read([{ id: 'x', kind: 'gate_fail', slice: 'h', ts: iso(HOUR), text: 'gate failed on lint' }]),
 		})
 		expect(group(vm, 'gate fail').textContent).toContain('alert: gate failed on lint')
 	})
@@ -78,7 +80,7 @@ describe('DispatchBoard problems', () => {
 	it('collapses a >24h alert and the button reveals it', async () => {
 		const vm = mountBoard({
 			slices: [sl('old', 'building'), sl('new', 'held')],
-			alerts: [{ id: 'x', kind: 'stalled', slice: 'old', ts: iso(30 * HOUR), text: 'stalled' }],
+			alerts: read([{ id: 'x', kind: 'stalled', slice: 'old', ts: iso(30 * HOUR), text: 'stalled' }]),
 		})
 		const problems = vm.$el.querySelector('[data-testid="dispatch-problems"]')
 		expect(problems.querySelector('[data-slice="old"]')).toBeNull()
@@ -99,7 +101,7 @@ describe('DispatchBoard problems', () => {
 	})
 
 	it('a problem with no timestamp stays open', () => {
-		const vm = mountBoard({ slices: [sl('nt', 'building')], alerts: [{ id: 'x', kind: 'stalled', slice: 'nt', text: 'stalled' }] })
+		const vm = mountBoard({ slices: [sl('nt', 'building')], alerts: read([{ id: 'x', kind: 'stalled', slice: 'nt', text: 'stalled' }]) })
 		expect(group(vm, 'stalled').querySelector('[data-slice="nt"]')).toBeTruthy()
 		expect(vm.$el.querySelector('[data-testid="dispatch-older-toggle"]')).toBeNull()
 	})
@@ -115,10 +117,51 @@ describe('DispatchBoard problems', () => {
 		const markup = '<img src=x onerror=alert(1)>'
 		const vm = mountBoard({
 			slices: [sl('h', 'held')],
-			alerts: [{ id: 'x', kind: 'stalled', slice: 'h', ts: iso(HOUR), text: markup }],
+			alerts: read([{ id: 'x', kind: 'stalled', slice: 'h', ts: iso(HOUR), text: markup }]),
 		})
 		expect(vm.$el.querySelector('img')).toBeNull()
 		expect(vm.$el.textContent).toContain(markup)
+	})
+
+	it('an unread alerts list names no slice', () => {
+		const vm = mountBoard({
+			slices: [sl('a', 'building')],
+			alerts: { read: false, items: null },
+		})
+		expect(vm.$el.querySelector('[data-testid="dispatch-problems"]')).toBeNull()
+	})
+
+	describe.each(['America/Los_Angeles', 'UTC', 'Asia/Kolkata'])('offsetless source times, viewer in %s', (zone) => {
+		const before = process.env.TZ
+		beforeEach(() => {
+			process.env.TZ = zone
+		})
+		afterEach(() => {
+			if (before === undefined) {
+				delete process.env.TZ
+			} else {
+				process.env.TZ = before
+			}
+		})
+
+		// 2026-12-15 10:00:00 Pacific (PST) is 18:00:00Z.
+		const cutoff = Date.parse('2026-12-16T18:00:00Z')
+		const inputs = {
+			'free_rescue.at': { slices: [sl('h', 'held', { free_rescue: { at: '2026-12-15 10:00:00' } })] },
+			'alert.ts': {
+				slices: [sl('h', 'held')],
+				alerts: read([{ kind: 'failed', slice: 'h', ts: '2026-12-15 10:00:00', text: 'timed out' }]),
+			},
+		}
+
+		it.each(Object.keys(inputs))('%s collapses only after 24h', (field) => {
+			const at = mountBoard(inputs[field], cutoff)
+			expect(at.$el.querySelector('[data-cause] [data-slice="h"]')).toBeTruthy()
+			expect(at.$el.querySelector('[data-testid="dispatch-older-toggle"]')).toBeNull()
+			const past = mountBoard(inputs[field], cutoff + 1000)
+			expect(past.$el.querySelector('[data-cause]')).toBeNull()
+			expect(past.$el.querySelector('[data-testid="dispatch-older-toggle"]')).toBeTruthy()
+		})
 	})
 
 	it('Work still exposes exactly one Pipeline tab', async () => {

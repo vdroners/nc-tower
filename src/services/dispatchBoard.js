@@ -57,6 +57,48 @@ function finiteNow(nowMs) {
 	return Number.isFinite(n) ? n : Date.now()
 }
 
+/** A date-time with no Z or offset, as the dispatcher writes it. */
+const OFFSETLESS = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2})(\.\d+)?)?$/
+
+const SOURCE_CLOCK = new Intl.DateTimeFormat('en-US', {
+	timeZone: 'America/Los_Angeles',
+	year: 'numeric',
+	month: '2-digit',
+	day: '2-digit',
+	hour: '2-digit',
+	minute: '2-digit',
+	second: '2-digit',
+	hourCycle: 'h23',
+})
+
+/**
+ * Pacific wall time minus UTC at one instant.
+ *
+ * @param {number} ms epoch ms, whole seconds
+ * @return {number}
+ */
+function sourceOffset(ms) {
+	const p = {}
+	for (const part of SOURCE_CLOCK.formatToParts(ms)) {
+		p[part.type] = Number(part.value)
+	}
+	return Date.UTC(p.year, p.month - 1, p.day, p.hour % 24, p.minute, p.second) - ms
+}
+
+/**
+ * Offsetless source times are Pacific (the dispatcher host's clock, as the
+ * collector reads them), never the viewer's zone.
+ *
+ * @param {string[]} match OFFSETLESS match
+ * @return {number} epoch ms
+ */
+function sourceTime(match) {
+	const [, year, month, day, hour, minute, second = 0, fraction = 0] = match
+	const wall = Date.UTC(year, month - 1, day, hour, minute, second)
+	const guess = wall - sourceOffset(wall)
+	return wall - sourceOffset(guess) + Math.floor(Number(fraction) * 1000)
+}
+
 /**
  * Snapshot read time as epoch ms. Accepts epoch seconds, epoch ms,
  * a numeric string, or a date string. Anything else is no reading.
@@ -78,6 +120,10 @@ export function parseReadAt(value) {
 		const trimmed = value.trim()
 		if (/^\d+$/.test(trimmed)) {
 			return parseReadAt(Number(trimmed))
+		}
+		const offsetless = OFFSETLESS.exec(trimmed)
+		if (offsetless) {
+			return sourceTime(offsetless)
 		}
 		const ms = Date.parse(trimmed)
 		return Number.isNaN(ms) ? null : ms

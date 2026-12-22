@@ -1,8 +1,8 @@
 /**
  * Problem grouping for the Pipeline board (fold of wp-u6).
  *
- * A slice is a problem when its column is held or fix, or an alerts[]
- * entry names it. The cause comes from explicit delivered text only
+ * A slice is a problem when its column is held or fix, or an entry in
+ * alerts.items names it. The cause comes from explicit delivered text only
  * (alert kind/text, waiting kind/text, step name/label); anything else
  * is 'other'. A problem with no timestamp is never old.
  */
@@ -74,7 +74,9 @@ export function causeOf(raw, alerts) {
  * @return {object}
  */
 export function buildProblems(dispatch, deps) {
-	const alerts = Array.isArray(dispatch.alerts) ? dispatch.alerts.filter(obj) : []
+	// Delivered shape (TFS-14): {read, items}. An unread list names no slice.
+	const list = obj(dispatch.alerts) && dispatch.alerts.read === true ? dispatch.alerts.items : null
+	const alerts = Array.isArray(list) ? list.filter(obj) : []
 	const byId = new Map()
 	for (const alert of alerts) {
 		const id = str(alert.slice)
