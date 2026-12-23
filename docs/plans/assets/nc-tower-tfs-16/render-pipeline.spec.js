@@ -1,7 +1,7 @@
 // Re-takes pipeline.png from the SHIPPED DispatchBoard component.
 // Copy to src/__tests__/zz_render_pipeline.spec.js, run
 //   TFS16_OUT=/media/4TB/tmp/r16 npx --no-install vitest run src/__tests__/zz_render_pipeline.spec.js
-// then: google-chrome --headless --window-size=1400,760 --screenshot=pipeline.png file://$TFS16_OUT/pipeline.html
+// then: google-chrome --headless --window-size=1400,1060 --screenshot=pipeline.png file://$TFS16_OUT/pipeline.html
 // Mock data only; no live board. Delete the copied spec afterwards.
 import { it } from 'vitest'
 import Vue from 'vue'
@@ -29,6 +29,18 @@ it('renders the pipeline board to html', () => {
 				sl('wb-tfs23-lambda', 'landed', 'Done', { land: { state: 'landed' } }),
 				sl('wb-tfs24-mu', 'held', 'Fix r3', { waiting: { kind: 'hold_manual', text: 'parked for review' }, free_rescue: { id: 'ftq-mu', why: 'lane freed', at: '2026-12-15 10:00' } }),
 			],
+			needs_sarge: {
+				read: true,
+				items: [{ kind: 'hold', slice: 'wb-tfs24-mu', detail: 'held for Sarge', since: '2026-12-15 10:00:00' }],
+			},
+			landed: {
+				read: true,
+				items: [{ slice: 'wb-tfs23-lambda', outcome: 'landed', branch: 'feat/wb-tfs23-lambda', ts: '2026-12-15 09:00:00' }],
+			},
+			alerts: { read: true, items: [
+				{ id: 'al1', kind: 'gate_fail', severity: 'warn', slice: 'wb-tfs21-iota', ts: '2026-12-15T18:00:00Z', text: 'gate failed on lint' },
+				{ id: 'al2', kind: 'stalled', severity: 'warn', slice: 'wb-tfs18-eta', ts: '2026-12-13T09:00:00Z', text: 'no progress 3h' },
+			] },
 		},
 	}
 	// Pin the clock only for the shot; Date.now is what the component uses when no nowMs prop is given.

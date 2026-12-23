@@ -18,6 +18,8 @@ export const DISPATCH_COLUMNS = Object.freeze([
 	{ id: 'held', label: 'Held' },
 ])
 
+import { buildProblems } from './dispatchProblems.js'
+
 /** A snapshot older than this is labelled stale. */
 export const STALE_AFTER_MS = 10 * 60 * 1000
 
@@ -56,8 +58,77 @@ function finiteNow(nowMs) {
 }
 
 /**
+ * ISO date with optional time and optional Z / offset: the shapes the
+ * collector's own reader (datetime.fromisoformat) takes.
+ */
+const ISO_TIME = /^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}):(\d{2})(?::(\d{2})(\.\d+)?)?(?: ?(?:(Z)|([+-])(\d{2}):?(\d{2})))?)?$/i
+
+const SOURCE_CLOCK = new Intl.DateTimeFormat('en-US', {
+	timeZone: 'America/Los_Angeles',
+	year: 'numeric',
+	month: '2-digit',
+	day: '2-digit',
+	hour: '2-digit',
+	minute: '2-digit',
+	second: '2-digit',
+	hourCycle: 'h23',
+})
+
+/**
+ * Pacific wall time minus UTC at one instant.
+ *
+ * @param {number} ms epoch ms, whole seconds
+ * @return {number}
+ */
+function sourceOffset(ms) {
+	const p = {}
+	for (const part of SOURCE_CLOCK.formatToParts(ms)) {
+		p[part.type] = Number(part.value)
+	}
+	return Date.UTC(p.year, p.month - 1, p.day, p.hour % 24, p.minute, p.second) - ms
+}
+
+/**
+ * A source time as epoch ms, or null when it is not a real calendar time.
+ * Date.UTC and Date.parse roll month 13 or February 30 into a later date, so
+ * the parts must read back unchanged. Offsetless times are Pacific (the
+ * dispatcher host's clock, as the collector reads them), never the viewer's
+ * zone.
+ *
+ * @param {string} value
+ * @return {number|null}
+ */
+function sourceTime(value) {
+	const match = ISO_TIME.exec(value)
+	if (!match) {
+		return null
+	}
+	const [, year, month, day, hour = '00', minute = '00', second = '00', fraction = 0, utc, sign, offHour, offMinute] = match
+	const wall = Date.UTC(year, month - 1, day, hour, minute, second)
+	if (new Date(wall).toISOString() !== `${year}-${month}-${day}T${hour}:${minute}:${second}.000Z`) {
+		return null
+	}
+	const ms = wall + Math.floor(Number(fraction) * 1000)
+	if (utc) {
+		return ms
+	}
+	if (sign) {
+		if (offHour > 23 || offMinute > 59) {
+			return null
+		}
+		const offset = (Number(offHour) * 60 + Number(offMinute)) * 60 * 1000
+		return sign === '-' ? ms + offset : ms - offset
+	}
+	// Resolve at whole-second precision, then verify the Pacific clock reads
+	// back the supplied time. Neither offset can represent a spring-forward gap.
+	const offset = sourceOffset(wall - sourceOffset(wall))
+	const resolved = wall - offset
+	return resolved + sourceOffset(resolved) === wall ? ms - offset : null
+}
+
+/**
  * Snapshot read time as epoch ms. Accepts epoch seconds, epoch ms,
- * a numeric string, or a date string. Anything else is no reading.
+ * a numeric string, or an ISO date string. Anything else is no reading.
  *
  * @param {*} value
  * @return {number|null}
@@ -77,8 +148,7 @@ export function parseReadAt(value) {
 		if (/^\d+$/.test(trimmed)) {
 			return parseReadAt(Number(trimmed))
 		}
-		const ms = Date.parse(trimmed)
-		return Number.isNaN(ms) ? null : ms
+		return sourceTime(trimmed)
 	}
 	return null
 }
@@ -273,6 +343,7 @@ export function dispatchBoard(board, nowMs) {
 		count: 0,
 		truncated: dispatch ? dispatch.truncated === true : false,
 		columns,
+		problems: { reported: false, groups: [], open: 0, older: [], olderCount: 0 },
 	}
 	if (!dispatch || dispatch.read === false || !Array.isArray(dispatch.slices)) {
 		return noReading
@@ -297,5 +368,6 @@ export function dispatchBoard(board, nowMs) {
 		count,
 		truncated: dispatch.truncated === true,
 		columns,
+		problems: buildProblems(dispatch, { card: sliceCard, parseTime: parseReadAt, now }),
 	}
 }
