@@ -179,16 +179,21 @@ describe('FreeRouteTab (WP-U5)', () => {
 	})
 })
 
-/** @return {object} the mounted Work instance */
-function workOf(vm) {
+/** @return {object|null} first mounted descendant matching component name */
+function findChild(vm, name) {
 	let found = null
 	const walk = (node) => {
 		if (found || !node) return
-		if (node.$options && node.$options.name === 'Work') { found = node; return }
+		if (node.$options && node.$options.name === name) { found = node; return }
 		for (const child of node.$children || []) walk(child)
 	}
 	walk(vm)
 	return found
+}
+
+/** @return {object} the mounted Work instance */
+function workOf(vm) {
+	return findChild(vm, 'Work')
 }
 
 /** Mount Work and wait for its board load (same convention as workView.spec.js). */
@@ -224,6 +229,8 @@ describe('Work view Free detail tab (TFS-2)', () => {
 		mounted.length = 0
 		document.body.replaceChildren()
 		window.history.replaceState(null, '', '/apps/nc_tower/work')
+		vi.restoreAllMocks()
+		vi.useRealTimers()
 	})
 
 	it('opens the Free tab from the strip and shows the tier body', async () => {
@@ -273,6 +280,54 @@ describe('Work view Free detail tab (TFS-2)', () => {
 		await Vue.nextTick()
 		expect(vm.$el.querySelector('.nc-tower-freeroute[data-tab="free"]')).not.toBeNull()
 		expect(vm.$el.querySelector('[data-tab-panel="queue"]')).toBeNull()
+	})
+
+	it('renders the ladder inside [data-ladder] on ?view=detail&tab=free and handles absent ladder cleanly', async () => {
+		fetchBoard.mockResolvedValue(board79({ summary: SUMMARY, ladder: LADDER }))
+		const vm = await mountWork('/apps/nc_tower/work?view=detail&tab=free')
+		const slot = vm.$el.querySelector('.nc-tower-freeroute[data-tab="free"] [data-ladder]')
+		expect(slot).not.toBeNull()
+		expect(slot.querySelector('[data-component="free-route-ladder"] .free-route-ladder__rung[data-lane="flint"]')).not.toBeNull()
+
+		fetchBoard.mockResolvedValue(board79({ summary: SUMMARY }))
+		const vmNoLadder = await mountWork('/apps/nc_tower/work?view=detail&tab=free')
+		const emptySlot = vmNoLadder.$el.querySelector('.nc-tower-freeroute[data-tab="free"] [data-ladder]')
+		expect(emptySlot).not.toBeNull()
+		expect(emptySlot.children.length).toBe(0)
+	})
+
+	it('cleans up the 1 s countdown ticker when switching away from the Free tab', async () => {
+		vi.useFakeTimers()
+		vi.setSystemTime(new Date('2026-12-03T19:48:30-08:00'))
+		window.history.replaceState(null, '', '/apps/nc_tower/work?view=detail&tab=free')
+		const el = document.createElement('div')
+		document.body.appendChild(el)
+		const vm = new Vue({ render: (h) => h(Work) }).$mount(el)
+		mounted.push(vm)
+		for (let i = 0; i < 8; i++) {
+			await Promise.resolve()
+		}
+		await Vue.nextTick()
+
+		const tabVm = findChild(vm, 'FreeRouteTab')
+		expect(tabVm).not.toBeNull()
+		const handle = tabVm.ticker
+		expect(handle).not.toBeNull()
+		const counter = vm.$el.querySelector('.nc-tower-freeroute__reset[data-provider="google"] .nc-tower-freeroute__reset-count')
+		expect(counter.textContent).toBe('1h 1m 30s')
+		await vi.advanceTimersByTimeAsync(2000)
+		expect(counter.textContent).toBe('1h 1m 28s')
+
+		const clearSpy = vi.spyOn(globalThis, 'clearInterval')
+		vm.$el.querySelector('.nc-tower-work-tabs__btn[data-tab="queue"]').click()
+		await Vue.nextTick()
+
+		expect(vm.$el.querySelector('.nc-tower-freeroute[data-tab="free"]')).toBeNull()
+		expect(tabVm.ticker).toBeNull()
+		expect(clearSpy).toHaveBeenCalledWith(handle)
+		const frozenNow = tabVm.nowMs
+		await vi.advanceTimersByTimeAsync(5000)
+		expect(tabVm.nowMs).toBe(frozenNow)
 	})
 })
 
