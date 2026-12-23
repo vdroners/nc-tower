@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """Work board ``accounts[]`` block (WP-D3).
 
-Accounts: p1, p2, codex, cursor, supergrok, free, plus codex_p2 when the lane
-policy or a live lock shows a second Codex profile. Derived from
+Accounts: p1, p2, codex, cursor, supergrok, free, plus codex_p2, google_agy and
+agy_p2 when the lane policy or a live lock shows that profile. Derived from
 inputs the collector already read. The file reads here are the checked-in rate
 table, the per-account overage approval files, the dispatcher's lane policy
 (slot settings) and the slot locks next to the approvals dir (which carry the
-Codex profile). All are bounded reads.
+Codex and Antigravity profiles). All are bounded reads.
 
 Real figures (``usage``, ``cost.today_usd/week_usd/overage_usd``) and the
 labelled API-equivalent ``cost.estimate_usd`` are separate keys and never
@@ -43,6 +43,9 @@ ACCOUNTS = (
     {"id": "codex", "label": "Codex", "plan": "Codex", "lanes": ("codex",), "capable": True},
     # capable None: whether profile 2 may use overage is not reported anywhere read here.
     {"id": "codex_p2", "label": "Codex p2", "plan": "Codex", "lanes": ("codex_p2",), "capable": None},
+    {"id": "google_agy", "label": "Antigravity", "plan": "Antigravity", "lanes": ("google_agy",),
+     "capable": None},
+    {"id": "agy_p2", "label": "Antigravity p2", "plan": "Antigravity", "lanes": ("agy_p2",), "capable": None},
     {"id": "cursor", "label": "Cursor", "plan": "Cursor", "lanes": ("cursor",), "capable": True},
     {"id": "supergrok", "label": "SuperGrok", "plan": "SuperGrok",
      "lanes": ("supergrok", "supergrok_p1"), "capable": False},
@@ -55,6 +58,10 @@ _PROVIDER = {"p1": "claude-p1", "p2": "claude-p2", "codex": "codex",
 # Stages of a job that finished successfully. ``verifying`` is a finished build
 # (or passed review) waiting for review, merge or handback.
 _ENDED_OK = ("verifying", "merged", "deployed")
+# Stages of a job that ended in failure. Stalled and orphaned jobs have not ended.
+_ENDED_FAILED = ("failed", "fix_needed")
+# Accounts known only from the lane policy and locks: finished jobs do not name them.
+_LOCK_ONLY = ("codex_p2", "google_agy", "agy_p2")
 
 
 def _num(value):
@@ -194,20 +201,35 @@ def _limit(lanes, names):
     return sum(counts) if counts and None not in counts else None
 
 
-def _codex_p2_running(jobs_dir):
-    """Live Codex profile 2 locks (``codex:p2:<job>``), or None with no jobs dir."""
+def _lock_running(jobs_dir):
+    """Live locks per lock-only account, or ``{}`` with no jobs dir.
+
+    Profile 2 tags are ``codex:p2:<job>`` and ``agy:p2:<job>``; ``agy:<job>`` is
+    Antigravity profile 1.
+    """
     if jobs_dir is None or not Path(jobs_dir).is_dir():
-        return None
-    return sum(slot["alive"] and slot["builder"] == "codex" and str(slot["job"]).startswith("p2:")
-               for slot in locks.read_slots(os.fspath(jobs_dir)))
+        return {}
+    counts = dict.fromkeys(_LOCK_ONLY, 0)
+    for slot in locks.read_slots(os.fspath(jobs_dir)):
+        second = str(slot["job"]).startswith("p2:")
+        key = None
+        if slot["builder"] == "codex":
+            key = "codex_p2" if second else None
+        elif slot["builder"] == "agy":
+            key = "agy_p2" if second else "google_agy"
+        if key and slot["alive"]:
+            counts[key] += 1
+    return counts
 
 
 def _reset_iso(text, now):
     """Cursor's ``Sat Dec 5 09:31 PT`` as ISO; other text is returned unchanged.
 
+    A note after ``PT`` (the collector's real value has one) is dropped.
+
     The text has no year: take the nearest one whose weekday matches.
     """
-    found = re.fullmatch(r"([A-Z][a-z]{2}) ([A-Z][a-z]{2} \d{1,2} \d{1,2}:\d{2}) PT", text.strip())
+    found = re.fullmatch(r"([A-Z][a-z]{2}) ([A-Z][a-z]{2} \d{1,2} \d{1,2}:\d{2}) PT(?:\s.*)?", text.strip())
     if not found:
         return text
     year = datetime.fromtimestamp(now, PT).year
@@ -256,7 +278,7 @@ def _windows(account, claude, pools, now):
         win = {"label": "pool", "pct": pct, "resets_at": resets, "source": "cursor-pool",
                "stale": bool(pool.get("stale")) or pct is None}
         return [win]
-    if account in ("codex", "codex_p2", "supergrok"):
+    if account in ("codex", "supergrok", *_LOCK_ONLY):
         return [_window("usage", None, None, None, True)]
     return []
 
@@ -275,19 +297,24 @@ def _items_by_account(items, now):
         if key == "codex" and str(item.get("id")).startswith("p2:"):
             continue
         date = datetime.fromtimestamp(started, PT).date()
-        if date.toordinal() >= week_start:
-            groups[key].append((date == today, item))
+        in_week = date.toordinal() >= week_start
+        # A job started Sunday night can still finish today.
+        if in_week or _finished_today(item, now):
+            groups[key].append((date == today, in_week, item))
     return groups
 
 
 def _finished_ok(item):
-    return item.get("stage") in _ENDED_OK and not item.get("problem") \
-        and not item.get("claimed_unverified")
+    """Landed or review-passed jobs are ok; unverified ticks only veto an unreviewed build."""
+    stage = item.get("stage")
+    if stage not in _ENDED_OK or item.get("problem"):
+        return False
+    return stage != "verifying" or item.get("verdict") == "PASS" or not item.get("claimed_unverified")
 
 
 def _finished_today(item, now):
     started, elapsed = _parse_time(item.get("started_at")), _num(item.get("elapsed_s"))
-    if elapsed is None or not _finished_ok(item):
+    if elapsed is None or not (_finished_ok(item) or item.get("stage") in _ENDED_FAILED):
         return False
     return datetime.fromtimestamp(started + elapsed, PT).date() == datetime.fromtimestamp(now, PT).date()
 
@@ -321,29 +348,29 @@ def build_accounts(now, claude=None, providers=None, pools=None, items=None,
     by_provider = {p.get("id"): p for p in providers or [] if isinstance(p, dict)}
     jobs_dir = None if approvals_dir is None else Path(approvals_dir).parent
     lanes = _lanes(jobs_dir)
-    p2_running = _codex_p2_running(jobs_dir)
+    locked = _lock_running(jobs_dir)
     used = {spec["id"]: int(running.get(spec["id"], 0)) for spec in ACCOUNTS}
     # The collector counts both Codex profiles as "codex".
-    used["codex"] = max(0, used["codex"] - (p2_running or 0))
-    used["codex_p2"] = p2_running
+    used["codex"] = max(0, used["codex"] - locked.get("codex_p2", 0))
+    used.update({aid: locked.get(aid) for aid in _LOCK_ONLY})
     rows = []
     for spec in ACCOUNTS:
         aid = spec["id"]
-        if aid == "codex_p2" and "codex_p2" not in lanes and not p2_running:
+        if aid in _LOCK_ONLY and aid not in lanes and not locked.get(aid):
             continue
         entries = groups[aid]
-        today_items = [item for is_today, item in entries if is_today]
+        today_items = [item for is_today, _, item in entries if is_today]
         windows = [_expire(w, now) for w in _windows(aid, claude, pools, now)]
         fresh = [w["pct"] for w in windows if w["pct"] is not None]
         t_in = _sum([(i.get("tokens") or {}).get("in") for i in today_items])
         t_out = _sum([(i.get("tokens") or {}).get("out") for i in today_items])
         tokens = {"in": int(t_in) if t_in is not None else None,
                   "out": int(t_out) if t_out is not None else None}
-        counted = [i for is_today, i in entries if is_today or _finished_today(i, now)]
+        counted = [i for is_today, _, i in entries if is_today or _finished_today(i, now)]
         jobs = {"today": len(counted),
                 "ok": sum(_finished_ok(i) for i in counted),
                 "failed": sum(bool(i.get("problem")) for i in counted)}
-        if aid == "codex_p2":  # finished jobs do not record their Codex profile
+        if aid in _LOCK_ONLY:  # finished jobs do not record these profiles
             jobs = dict.fromkeys(jobs)
         estimate = None if aid == "free" else _estimate(today_items, rates)
         if aid == "free":
@@ -365,7 +392,7 @@ def build_accounts(now, claude=None, providers=None, pools=None, items=None,
                       if tokens["in"] is not None or tokens["out"] is not None else None,
                       "overage_usd": None},
             "cost": {"today_usd": _sum([i.get("cost_usd") for i in today_items]),
-                     "week_usd": _sum([i.get("cost_usd") for _, i in entries]),
+                     "week_usd": _sum([i.get("cost_usd") for _, in_week, i in entries if in_week]),
                      "overage_usd": None,
                      "estimate_usd": estimate, "estimate_label": ESTIMATE_LABEL,
                      "basis": basis, "as_of": rates.get("as_of") if isinstance(rates.get("as_of"), str) else None},

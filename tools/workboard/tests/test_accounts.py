@@ -216,6 +216,57 @@ class AccountsTest(unittest.TestCase):
         early = item("p2", started_at="2026-12-02T08:00:00-08:00", elapsed_s=3600)
         self.assertEqual(self.build(items=[late, early])["p2"]["jobs"], {"today": 1, "ok": 1, "failed": 0})
 
+    def test_landed_or_passed_jobs_are_ok_whatever_the_checklist_says(self):
+        rows = self.build(items=[
+            item("p1", stage="merged", claimed_unverified=2, verdict="PASS"),
+            item("p1", stage="merged", claimed_unverified=2, verdict="pending"),
+            item("p1", stage="deployed", claimed_unverified=1),
+            item("p1", stage="verifying", claimed_unverified=2, verdict="PASS"),
+            item("p1", stage="verifying", claimed_unverified=2, verdict="pending")])
+        self.assertEqual(rows["p1"]["jobs"], {"today": 5, "ok": 4, "failed": 0})
+
+    def test_failure_that_ended_today_counts_though_started_yesterday(self):
+        late = {"started_at": "2026-12-02T23:00:00-08:00", "elapsed_s": 2 * 3600}
+        rows = self.build(items=[item("p2", stage=stage, problem=stage, **late)
+                                 for stage in ("failed", "fix_needed")])
+        self.assertEqual(rows["p2"]["jobs"], {"today": 2, "ok": 0, "failed": 2})
+        # A stalled job has not ended: its elapsed time just runs up to now.
+        stalled = item("p2", stage="stalled", problem="stalled", started_at="2026-12-02T23:00:00-08:00",
+                       elapsed_s=11 * 3600)
+        self.assertEqual(self.build(items=[stalled])["p2"]["jobs"], {"today": 0, "ok": 0, "failed": 0})
+
+    def test_sunday_night_job_that_ended_monday_counts_today_not_in_the_week_cost(self):
+        monday = datetime(2026, 11, 30, 10, 0, tzinfo=accounts.PT).timestamp()
+        late = {"started_at": "2026-11-29T23:00:00-08:00", "elapsed_s": 2 * 3600, "cost_usd": 3.0}
+        rows = by_id(accounts.build_accounts(monday, approvals_dir=self.dir, rates=RATES, items=[
+            item("p2", **late), item("p2", stage="failed", problem="failed", **late)]))
+        self.assertEqual(rows["p2"]["jobs"], {"today": 2, "ok": 1, "failed": 1})
+        self.assertIsNone(rows["p2"]["cost"]["week_usd"])
+
+    def test_antigravity_profiles_get_cards_from_lanes_and_locks(self):
+        self.assertNotIn("google_agy", self.build())
+        self.assertNotIn("agy_p2", self.build())
+        self.policy.write_text(POLICY + "  google_agy: {slots: {total: 1}}\n  agy_p2: {slots: {total: 1}}\n")
+        self.lock(".lock", "agy:p2:some-build")
+        rows = self.build()
+        self.assertEqual(rows["google_agy"]["concurrency"], {"used": 0, "max": 1})
+        self.assertEqual(rows["agy_p2"]["concurrency"], {"used": 1, "max": 1})
+        for aid in ("google_agy", "agy_p2"):
+            self.assertEqual(rows[aid]["jobs"], {"today": None, "ok": None, "failed": None})
+            self.assertIsNone(rows[aid]["overage"])
+            self.assertTrue(all(w["pct"] is None for w in rows[aid]["windows"]))
+        self.lock(".lock.s2", "agy:other-build")
+        self.policy.unlink()
+        self.assertEqual(self.build()["google_agy"]["concurrency"], {"used": 1, "max": None})
+
+    def test_real_cursor_reset_with_trailing_note_is_read_as_passed(self):
+        pools = [{"id": "cursor-pool", "pct": 76.5, "stale": False,
+                  "resets": "Sat Nov 28 09:31 PT (check CheckSubscriptionUsage for the live date)"}]
+        window = self.build(pools=pools)["cursor"]["windows"][0]
+        self.assertEqual(window["resets_at"], "2026-11-28T17:31:00+00:00")
+        self.assertIsNone(window["pct"])
+        self.assertTrue(window["stale"])
+
     def test_passed_reset_drops_the_percentage(self):
         pools = [{"id": "cursor-pool", "pct": 76.5, "resets": "Sat Nov 28 09:31 PT", "stale": False}]
         row = self.build(pools=pools)["cursor"]

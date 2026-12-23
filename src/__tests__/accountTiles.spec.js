@@ -140,6 +140,19 @@ describe('AccountTiles per-profile cards and honest readings', () => {
 		expect(tileOf(accounts(), 'codex').querySelector('[data-note]').textContent).toContain('both Codex profiles')
 	})
 
+	it('both Antigravity profiles get cards in order that read "no reading"', () => {
+		const card = (id, label) => ({ id, label, plan: 'Antigravity', concurrency: { used: 0, max: 1 }, windows: [{ label: 'usage', pct: null, resets_at: null }], jobs: { today: null, ok: null, failed: null }, usage: { jobs: null }, overage: null })
+		const list = [...accounts(), card('agy_p2', 'Antigravity p2'), card('google_agy', 'Antigravity')]
+		const el = mountTiles({ board: { accounts: list } }).$el
+		expect([...el.querySelectorAll('[data-account]')].map((t) => t.dataset.account))
+			.toEqual(['p1', 'p2', 'codex', 'codex_p2', 'google_agy', 'agy_p2', 'cursor', 'supergrok', 'free'])
+		for (const id of ['google_agy', 'agy_p2']) {
+			const t = el.querySelector(`[data-account="${id}"]`)
+			expect(t.querySelector('[data-fact="usage"]').textContent).toContain('Jobs no reading')
+			expect(t.querySelector('[data-fact="concurrency"]').textContent).toContain('0/1')
+		}
+	})
+
 	it('shows ok and failed job counts', () => {
 		const list = accounts().map((a) => (a.id === 'p2' ? { ...a, jobs: { today: 5, ok: 3, failed: 1 }, usage: { jobs: 5 } } : a))
 		expect(tileOf(list, 'p2').querySelector('[data-fact="usage"]').textContent).toContain('Jobs 5 (ok 3, failed 1)')

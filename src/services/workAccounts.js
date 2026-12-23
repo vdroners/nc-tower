@@ -10,7 +10,7 @@
 import { formatReset } from './workboard.js'
 
 const NO_READING = 'no reading'
-export const ACCOUNT_ORDER = Object.freeze(['p1', 'p2', 'codex', 'codex_p2', 'cursor', 'supergrok', 'free'])
+export const ACCOUNT_ORDER = Object.freeze(['p1', 'p2', 'codex', 'codex_p2', 'google_agy', 'agy_p2', 'cursor', 'supergrok', 'free'])
 
 /** Account state names (sidecar ACCOUNT_STATES) -> SeverityDot levels. */
 const STATE_LEVEL = Object.freeze({
