@@ -2,15 +2,15 @@
  * Work page Accounts tiles view-model (WP-U3-TILES).
  *
  * Reads `board.accounts[]` (collector WP-D3, sidecar ACCOUNT_SPEC). Every
- * block is optional: a missing figure is "not reported", never 0. Profile 1
+ * block is optional: a missing figure is "no reading", never 0. Profile 1
  * is "Overage: never" whatever the board says. This module has no overage
  * action; it only renders state. Times go through formatReset (PT).
  */
 
 import { formatReset } from './workboard.js'
 
-const NOT_REPORTED = 'not reported'
-export const ACCOUNT_ORDER = Object.freeze(['p1', 'p2', 'codex', 'cursor', 'supergrok', 'free'])
+const NO_READING = 'no reading'
+export const ACCOUNT_ORDER = Object.freeze(['p1', 'p2', 'codex', 'codex_p2', 'google_agy', 'agy_p2', 'cursor', 'supergrok', 'free'])
 
 /** Account state names (sidecar ACCOUNT_STATES) -> SeverityDot levels. */
 const STATE_LEVEL = Object.freeze({
@@ -27,26 +27,44 @@ function num(v) {
 	}
 	return typeof v === 'string' && v.trim() !== '' && Number.isFinite(Number(v)) ? Number(v) : null
 }
-const pctText = (v) => (num(v) == null ? NOT_REPORTED : `${Math.round(num(v) * 10) / 10}%`)
+const pctText = (v) => (num(v) == null ? NO_READING : `${Math.round(num(v) * 10) / 10}%`)
 
-function concurrencyText(used, max) {
+function concurrencyText(used, max, free) {
 	if (used == null) {
-		return NOT_REPORTED
+		return NO_READING
 	}
-	return max == null ? `${used} running` : `${used}/${max}`
+	if (max != null) {
+		return `${used}/${max}`
+	}
+	return free ? `${used} running` : `${used} running (limit: ${NO_READING})`
 }
 
-function windowRow(raw, boardStale) {
+function age(ms) {
+	const min = Math.floor(ms / 60000)
+	if (min < 60) {
+		return `${min} min`
+	}
+	return min < 48 * 60 ? `${Math.floor(min / 60)} h` : `${Math.floor(min / 1440)} d`
+}
+
+/** Text for a reset that already happened, else null. */
+function passedReset(resetsAt, now) {
+	const at = typeof resetsAt === 'string' ? Date.parse(resetsAt) : NaN
+	return Number.isFinite(at) && at <= now ? `reset passed, no new reading (${age(now - at)} ago)` : null
+}
+
+function windowRow(raw, boardStale, now) {
 	const w = obj(raw)
 	if (!w) {
 		return null
 	}
-	const pct = num(w.pct)
+	const passed = passedReset(w.resets_at, now)
+	const pct = passed ? null : num(w.pct)
 	return {
 		label: str(w.label) || 'Window',
 		percent: pct != null && pct >= 0 ? pct : null,
-		pctText: pctText(pct),
-		resetText: formatReset(w.resets_at),
+		pctText: passed || pctText(pct),
+		resetText: passed ? null : formatReset(w.resets_at),
 		stale: boardStale || w.stale === true,
 	}
 }
@@ -64,12 +82,12 @@ function countdown(seconds) {
 
 function usd(v) {
 	const n = num(v)
-	return n == null ? NOT_REPORTED : `$${n.toFixed(2)}`
+	return n == null ? NO_READING : `$${n.toFixed(2)}`
 }
 
 function countText(v) {
 	const n = num(v)
-	return n == null ? NOT_REPORTED : String(Math.round(n))
+	return n == null ? NO_READING : String(Math.round(n))
 }
 
 /** Real figures only; the labelled estimate is a separate line, label fixed. */
@@ -77,9 +95,14 @@ function figures(a, free) {
 	const u = obj(a.usage) || {}
 	const c = obj(a.cost) || {}
 	const est = num(c.estimate_usd)
+	const jobs = obj(a.jobs) || {}
+	const total = countText(u.jobs != null ? u.jobs : jobs.today)
+	const outcome = num(jobs.ok) == null || num(jobs.failed) == null
+		? ''
+		: ` (ok ${countText(jobs.ok)}, failed ${countText(jobs.failed)})`
 	return {
 		percentText: pctText(u.pct),
-		jobsText: countText(u.jobs != null ? u.jobs : (obj(a.jobs) || {}).today),
+		jobsText: total + outcome,
 		tokensText: countText(u.tokens),
 		todayText: usd(c.today_usd),
 		weekText: usd(c.week_usd),
@@ -98,7 +121,7 @@ function overageRow(id, raw, free, boardStale) {
 	const o = obj(raw) || {}
 	const state = ['never', 'off', 'on', 'expiring'].includes(o.state) ? o.state : null
 	const text = { never: 'Overage: never', off: 'Overage: off', on: 'Overage: on', expiring: 'Overage: ending soon' }[state]
-		|| `Overage: ${NOT_REPORTED}`
+		|| `Overage: ${NO_READING}`
 	const live = state === 'on' || state === 'expiring'
 	return {
 		state,
@@ -108,7 +131,7 @@ function overageRow(id, raw, free, boardStale) {
 	}
 }
 
-function tile(raw, boardStale) {
+function tile(raw, boardStale, now) {
 	const a = obj(raw)
 	const id = a && str(a.id)
 	if (!id || !ACCOUNT_ORDER.includes(id)) {
@@ -124,8 +147,8 @@ function tile(raw, boardStale) {
 		state,
 		level,
 		stateText: STATE_TEXT[level],
-		concurrencyText: concurrencyText(conc ? num(conc.used) : null, conc ? num(conc.max) : null),
-		windows: (Array.isArray(a.windows) ? a.windows : []).map((w) => windowRow(w, boardStale)).filter(Boolean),
+		concurrencyText: concurrencyText(conc ? num(conc.used) : null, conc ? num(conc.max) : null, id === 'free'),
+		windows: (Array.isArray(a.windows) ? a.windows : []).map((w) => windowRow(w, boardStale, now)).filter(Boolean),
 		overage: overageRow(id, a.overage, id === 'free', boardStale),
 		figures: figures(a, id === 'free'),
 	}
@@ -134,12 +157,13 @@ function tile(raw, boardStale) {
 /**
  * @param {object|null|undefined} board
  * @param {boolean} [stale]
+ * @param {number} [now] epoch ms, for reset times that have passed
  * @return {{tiles: Array<object>, any: boolean}}
  */
-export function accountTiles(board, stale = false) {
+export function accountTiles(board, stale = false, now = Date.now()) {
 	const list = board && Array.isArray(board.accounts) ? board.accounts : []
 	const seen = new Set()
-	const tiles = list.map((a) => tile(a, stale)).filter((t) => {
+	const tiles = list.map((a) => tile(a, stale, now)).filter((t) => {
 		if (!t || seen.has(t.id)) {
 			return false
 		}
@@ -147,6 +171,10 @@ export function accountTiles(board, stale = false) {
 		return true
 	})
 	tiles.sort((x, y) => ACCOUNT_ORDER.indexOf(x.id) - ACCOUNT_ORDER.indexOf(y.id))
+	const codex = tiles.find((t) => t.id === 'codex')
+	if (codex && seen.has('codex_p2')) {
+		codex.note = 'Finished jobs include both Codex profiles.'
+	}
 	return { tiles, any: tiles.length > 0 }
 }
 

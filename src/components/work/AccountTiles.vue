@@ -22,6 +22,9 @@
 				<p class="nc-tower-account-tile__figures" data-fact="usage">
 					Used {{ tile.figures.percentText }} · Jobs {{ tile.figures.jobsText }} · Tokens {{ tile.figures.tokensText }}
 				</p>
+				<p v-if="tile.note" class="nc-tower-muted nc-tower-account-tile__figures" data-note>
+					{{ tile.note }}
+				</p>
 				<p class="nc-tower-account-tile__figures" data-fact="cost">
 					Today {{ tile.figures.todayText }} · Week {{ tile.figures.weekText }}{{ tile.figures.overageUsdText ? " · Overage " + tile.figures.overageUsdText : "" }}
 				</p>
@@ -44,8 +47,7 @@ import SeverityDot from '../SeverityDot.vue'
 import UsageBar from '../UsageBar.vue'
 
 /**
- * Simple view Accounts tiles: three columns on desktop (two rows of six
- * tiles), one column on a phone. Read-only; the board carries no overage
+ * Simple view Accounts tiles: three columns on desktop, one on a phone. Read-only; the board carries no overage
  * approval verb yet, so there are no approve or revoke buttons.
  */
 export default {
@@ -55,10 +57,12 @@ export default {
 		board: { type: Object, default: null },
 		stale: { type: Boolean, default: false },
 		phone: { type: Boolean, default: false },
+		/** Epoch ms; null means the time the board is rendered. */
+		now: { type: Number, default: null },
 	},
 	computed: {
 		model() {
-			return accountTiles(this.board, this.stale)
+			return accountTiles(this.board, this.stale, this.now ?? Date.now())
 		},
 		columns() {
 			return this.phone ? 1 : 3
